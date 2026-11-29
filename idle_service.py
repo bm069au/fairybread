@@ -10,6 +10,7 @@ import shutil
 from typing import Any, Callable
 from uuid import uuid4
 
+from cost_service import emit_llm_cost
 from palace_config import (
     CONFIG_PATH,
     DEFAULT_IDLE_INSTRUCTION,
@@ -1455,11 +1456,20 @@ class IdleSessionManager:
                 break
             total_called += 1
 
-            # Meter token and USD credit usage
+            # Meter token and USD credit usage + emit to global billing ledger
             in_tok = max(1, len(prompt) // 4)
             out_tok = max(1, len(raw_reply) // 4)
             self.tokens_used_this_session += (in_tok + out_tok)
-            self.spend_usd_this_session += estimate_call_cost_usd(provider_id, in_tok, out_tok)
+            turn_cost = emit_llm_cost(
+                provider_id,
+                "",
+                in_tok,
+                out_tok,
+                prompt_text=prompt,
+                output_text=raw_reply,
+                source="idle",
+            )
+            self.spend_usd_this_session += (turn_cost or estimate_call_cost_usd(provider_id, in_tok, out_tok))
 
             cleaned_reply, saved = self.idle_memory.extract_and_save_from_response(
                 author=provider_id,
@@ -1694,6 +1704,19 @@ class IdleSessionManager:
         self.votes.clear()
         for provider_id, generate_fn in providers.items():
             raw = (generate_fn(vote_prompt) or "").strip()
+            v_in_tok = max(1, len(vote_prompt) // 4)
+            v_out_tok = max(1, len(raw) // 4)
+            self.tokens_used_this_session += (v_in_tok + v_out_tok)
+            v_cost = emit_llm_cost(
+                provider_id,
+                "",
+                v_in_tok,
+                v_out_tok,
+                prompt_text=vote_prompt,
+                output_text=raw,
+                source="idle_vote",
+            )
+            self.spend_usd_this_session += (v_cost or estimate_call_cost_usd(provider_id, v_in_tok, v_out_tok))
             upper = raw.upper()
             if "VOTE: NO" in upper or upper.startswith("NO"):
                 decision = False

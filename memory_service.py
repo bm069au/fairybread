@@ -929,6 +929,8 @@ def ai_update_memory_summary(
 
     updated_md = ""
     if store is not None:
+        from cost_service import emit_llm_cost, extract_sdk_usage_tokens
+        full_p = f"{sys_prompt}\n\n{user_prompt}"
         # 1. Try Groq fast model
         g_key = store.get_api_key("groq")
         if g_key and not updated_md:
@@ -944,6 +946,8 @@ def ai_update_memory_summary(
                     temperature=0.2,
                 )
                 updated_md = (resp.choices[0].message.content or "").strip()
+                in_t, out_t = extract_sdk_usage_tokens(resp, prompt_text=full_p, output_text=updated_md)
+                emit_llm_cost("groq", "qwen/qwen3.8-27b", in_t, out_t, prompt_text=full_p, output_text=updated_md, source="memory")
             except Exception:
                 pass
         # 2. Try OpenAI
@@ -961,6 +965,8 @@ def ai_update_memory_summary(
                     temperature=0.2,
                 )
                 updated_md = (resp.choices[0].message.content or "").strip()
+                in_t, out_t = extract_sdk_usage_tokens(resp, prompt_text=full_p, output_text=updated_md)
+                emit_llm_cost("openai", "gpt-4o-mini", in_t, out_t, prompt_text=full_p, output_text=updated_md, source="memory")
             except Exception:
                 pass
         # 3. Try Gemini (Hydrogen fast model -> 2.5-flash fallback)
@@ -973,10 +979,12 @@ def ai_update_memory_summary(
                 try:
                     resp = client.models.generate_content(
                         model=gm,
-                        contents=f"{sys_prompt}\n\n{user_prompt}",
+                        contents=full_p,
                     )
                     updated_md = (getattr(resp, "text", "") or "").strip()
                     if updated_md:
+                        in_t, out_t = extract_sdk_usage_tokens(resp, prompt_text=full_p, output_text=updated_md)
+                        emit_llm_cost("gemini", gm, in_t, out_t, prompt_text=full_p, output_text=updated_md, source="memory")
                         break
                 except Exception:
                     continue
@@ -1036,6 +1044,8 @@ def auto_evolve_user_profile_from_turn(
     except Exception:
         return []
 
+    from cost_service import emit_llm_cost, extract_sdk_usage_tokens
+    full_p = f"{sys_prompt}\n\n{clean_msg[:2000]}"
     raw_json = ""
     # 1. Try Groq fast model first
     g_key = store.get_api_key("groq") if store else ""
@@ -1052,6 +1062,8 @@ def auto_evolve_user_profile_from_turn(
                 temperature=0.1,
             )
             raw_json = (resp.choices[0].message.content or "").strip()
+            in_t, out_t = extract_sdk_usage_tokens(resp, prompt_text=full_p, output_text=raw_json)
+            emit_llm_cost("groq", "qwen/qwen3.8-27b", in_t, out_t, prompt_text=full_p, output_text=raw_json, source="profile")
         except Exception:
             pass
 
@@ -1070,6 +1082,8 @@ def auto_evolve_user_profile_from_turn(
                 temperature=0.1,
             )
             raw_json = (resp.choices[0].message.content or "").strip()
+            in_t, out_t = extract_sdk_usage_tokens(resp, prompt_text=full_p, output_text=raw_json)
+            emit_llm_cost("openai", "gpt-4o-mini", in_t, out_t, prompt_text=full_p, output_text=raw_json, source="profile")
         except Exception:
             pass
 
@@ -1178,6 +1192,8 @@ def evolve_conversational_signature_from_turns(
             store = credential_store or CredentialStore()
         except Exception:
             return []
+        from cost_service import emit_llm_cost, extract_sdk_usage_tokens
+        full_sig_p = f"{sys_prompt}\n\nUSER UTTERANCES:\n{combined_user_text}"
         g_key = store.get_api_key("groq") if store else ""
         if g_key and not raw_json:
             try:
@@ -1192,6 +1208,8 @@ def evolve_conversational_signature_from_turns(
                     temperature=0.2,
                 )
                 raw_json = (resp.choices[0].message.content or "").strip()
+                in_t, out_t = extract_sdk_usage_tokens(resp, prompt_text=full_sig_p, output_text=raw_json)
+                emit_llm_cost("groq", "qwen/qwen3.8-27b", in_t, out_t, prompt_text=full_sig_p, output_text=raw_json, source="signature")
             except Exception:
                 pass
         o_key = store.get_api_key("openai") if store else ""
@@ -1208,6 +1226,8 @@ def evolve_conversational_signature_from_turns(
                     temperature=0.2,
                 )
                 raw_json = (resp.choices[0].message.content or "").strip()
+                in_t, out_t = extract_sdk_usage_tokens(resp, prompt_text=full_sig_p, output_text=raw_json)
+                emit_llm_cost("openai", "gpt-4o-mini", in_t, out_t, prompt_text=full_sig_p, output_text=raw_json, source="signature")
             except Exception:
                 pass
 

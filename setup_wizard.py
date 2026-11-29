@@ -1286,6 +1286,14 @@ class SpendBillingDialog(QDialog):
                 info_lbl.setWordWrap(True)
                 r_lay.addWidget(info_lbl, 1)
 
+                sync_btn = QPushButton("✎ Set / Sync Amount…")
+                sync_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                sync_btn.setToolTip(
+                    f"Manually enter {disp}'s current cycle spend (USD) from your provider billing dashboard to calibrate your local ticker"
+                )
+                sync_btn.clicked.connect(lambda _c=False, p=pname, d=disp, cur=cyc: self._sync_provider_amount(p, d, cur))
+                r_lay.addWidget(sync_btn)
+
                 reset_btn = QPushButton("↺ Mark Paid / Reset")
                 reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                 reset_btn.setToolTip(f"Reset {disp}'s 'Since Last Paid' counter to $0.000 (keeps All-Time total & logs reset date)")
@@ -1318,10 +1326,14 @@ class SpendBillingDialog(QDialog):
         for pn, pd in prov_map.items():
             for h in pd.get("payment_history") or []:
                 ts = str(h.get("paid_at") or "")[:16].replace("T", " ")
-                clr = float(h.get("cleared_cycle_usd") or 0.0)
-                recent_resets.append(f"{ts} · {pn}: cleared {format_usd_compact(clr)}")
+                if "synced_to_usd" in h:
+                    s_to = float(h.get("synced_to_usd") or 0.0)
+                    recent_resets.append(f"{ts} · {pn}: synced to {format_usd_compact(s_to)}")
+                else:
+                    clr = float(h.get("cleared_cycle_usd") or 0.0)
+                    recent_resets.append(f"{ts} · {pn}: cleared {format_usd_compact(clr)}")
         if recent_resets:
-            rec_lbl = QLabel("Recent Payment Resets: " + "  |  ".join(sorted(recent_resets, reverse=True)[:5]))
+            rec_lbl = QLabel("Recent Payment Resets & Syncs: " + "  |  ".join(sorted(recent_resets, reverse=True)[:5]))
             rec_lbl.setWordWrap(True)
             rec_lbl.setStyleSheet("color:#8b949e; font-size:11.5px;")
             cm_lay.addWidget(rec_lbl)
@@ -1331,6 +1343,27 @@ class SpendBillingDialog(QDialog):
 
     def _mark_paid(self, provider_name: str) -> None:
         self.global_ledger.mark_provider_paid(provider_name, note=f"Reset at {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+        self.rebuild_view()
+
+    def _sync_provider_amount(self, provider_name: str, display_name: str, current_cycle_usd: float) -> None:
+        from PySide6.QtWidgets import QInputDialog
+        val, ok = QInputDialog.getDouble(
+            self,
+            f"Sync {display_name} Billing Cycle Spend",
+            f"Enter your current {display_name} billing cycle spend (USD) from your provider console:\n"
+            f"(Current tracked amount: ${current_cycle_usd:.4f} USD)",
+            float(current_cycle_usd or 0.0),
+            0.0,
+            1000000.0,
+            4,
+        )
+        if not ok:
+            return
+        self.global_ledger.set_provider_cycle_usd(
+            provider_name,
+            val,
+            note=f"Synced to ${val:.4f} at {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+        )
         self.rebuild_view()
 
     def _refresh_live_balances(self) -> None:

@@ -80,6 +80,7 @@ class GeminiProvider(AIProvider):
             if hist_lines:
                 hist_prefix = "\n\n".join(hist_lines) + "\n\nUser: "
         effective_prompt = f"{hist_prefix}{prompt}" if hist_prefix else prompt
+        full_prompt_for_est = f"{sys_clean}\n\n{effective_prompt}".strip() if sys_clean else effective_prompt
 
         cfg_kw: dict[str, Any] = {}
         if sys_clean and hasattr(types, "GenerateContentConfig"):
@@ -108,7 +109,7 @@ class GeminiProvider(AIProvider):
             txt = getattr(resp, "text", None) or ""
             if not txt.strip():
                 raise RuntimeError(f"gemini ({eff_model}) returned empty multimodal response")
-            in_tok, out_tok = extract_sdk_usage_tokens(resp, prompt_text=prompt, output_text=txt)
+            in_tok, out_tok = extract_sdk_usage_tokens(resp, prompt_text=full_prompt_for_est, output_text=txt)
             return ProviderResponse(
                 text=txt,
                 model=eff_model,
@@ -159,7 +160,7 @@ class GeminiProvider(AIProvider):
         if not out_txt.strip():
             raise RuntimeError(f"gemini ({eff_model}) returned empty output")
 
-        in_tok, out_tok = extract_sdk_usage_tokens(usage_src, prompt_text=prompt, output_text=out_txt)
+        in_tok, out_tok = extract_sdk_usage_tokens(usage_src, prompt_text=full_prompt_for_est, output_text=out_txt)
         return ProviderResponse(
             text=out_txt,
             model=eff_model,

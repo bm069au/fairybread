@@ -1344,7 +1344,7 @@ class WindowTests(unittest.TestCase):
         from palace_config import FAIRYBREAD_VERSION, bump_minor_letter_version
         from search_service import is_terse_patch_confirmation, parse_turn_commands
 
-        self.assertEqual(FAIRYBREAD_VERSION, '0.95h')
+        self.assertEqual(FAIRYBREAD_VERSION, '0.95i')
         gui_src = Path(__file__).with_name('palace_gui.py').read_text(encoding='utf-8')
         self.assertIn('Proprietary Source-Available Donationware (NOT Open Source)', gui_src)
         self.assertNotIn('open-source', gui_src.lower())
@@ -2878,7 +2878,7 @@ class VoiceUpgradeTests(unittest.TestCase):
         self.assertEqual(PROVIDER_CATALOG['mistral']['default_model'], 'mistral-medium-latest')
         self.assertEqual(
             set(DEFAULT_AI_SQUADS.keys()),
-            {'voice_1', 'voice_2', 'code', 'light_chat', 'deep_chat', 'generalist', 'graphics', 'work_mode'},
+            {'voice_1', 'voice_intermediate', 'voice_2', 'code', 'light_chat', 'intermediate_chat', 'deep_chat', 'generalist', 'graphics', 'work_mode'},
         )
         self.assertEqual(DEFAULT_AI_SQUADS['voice_1']['timing_profile'], 'quick')
         self.assertEqual(DEFAULT_AI_SQUADS['voice_1']['voice_mode'], 'full_conversation')
@@ -3337,14 +3337,16 @@ class VoiceUpgradeTests(unittest.TestCase):
             self.assertFalse(tray_cfg['single_click_tray_to_open'])
             self.assertTrue(tray_cfg['confirm_on_exit'])
 
-            # Removable (Deliberate ×) chip appears when peer deliberation is ON and hides when clicked/turned OFF
+            # Deliberate is a compact 28x22 icon-only toggle button with full hover instructions in tooltip
             win_p.deliberate_pill_btn.setChecked(True)
             win_p._sync_decluttered_option_chips()
             self.assertFalse(win_p.deliberate_pill_btn.isHidden())
-            self.assertIn('(Deliberate ×)', win_p.deliberate_pill_btn.text())
+            self.assertEqual(win_p.deliberate_pill_btn.text(), '')
+            self.assertIn('2-Round Peer Deliberation: ON', win_p.deliberate_pill_btn.toolTip())
             win_p.deliberate_pill_btn.setChecked(False)
             win_p._sync_decluttered_option_chips()
-            self.assertTrue(win_p.deliberate_pill_btn.isHidden())
+            self.assertFalse(win_p.deliberate_pill_btn.isHidden())
+            self.assertIn('2-Round Peer Deliberation: OFF', win_p.deliberate_pill_btn.toolTip())
 
             # Live IPC payload injection renders directly into the currently open conversation window
             win_p.handle_external_ipc_payload({

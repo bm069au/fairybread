@@ -298,6 +298,7 @@ def build_voice_code_context(
     blocks: list[str] = [
         f"FAIRYBREAD LIVE SOURCE CODE ACCESS (`{{ }} Code` is ON — Read-Only Mirror: `{src_dir}`):",
         f"LIVE VERSION & SOURCE SYNC VERIFICATION: {ver_info['status_badge']} | Windows Build {ver_info['windows_version']} ({ver_info['edition']} edition) | Defined in `palace_config.py` (`FAIRYBREAD_VERSION = \"{ver_info['raw_version']}\"`).",
+        "RELEASE & DISTRO PIPELINE: To promote sandbox patches to `E:\\Visual_studio\\Palace`, use `python palace_promote.py --promote`. To update all version tags, rebuild 64-bit Windows Setup.exe/.msix distros in `dist\\`, and update website `docs/index.html` + `docs/verify.html`, run `python palace_release_sync.py --version <VER> --build-installers [--publish-github-release] --notes \"...\"` in `E:\\Visual_studio\\Palace`.",
         f"Modules ({len(py_files)}): {manifest}",
         "CODEBASE SYMBOL MAP (Classes & Functions per Module):\n" + "\n".join(outline_rows[:24]),
     ]

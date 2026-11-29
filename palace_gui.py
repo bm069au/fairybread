@@ -1999,6 +1999,7 @@ class ManageAIsDialog(QDialog):
             'Voice & Audio': False,
             'Image Engine': False,
             'Memory Palace': False,
+            'Experimental Mode': False,
         }
         self._nav_rebuilding = False
         left_nav_col = QVBoxLayout()
@@ -2163,9 +2164,10 @@ class ManageAIsDialog(QDialog):
         elif target_idx in (
             self.SETTINGS_PAGES.index('Memory & Personalization'),
             self.SETTINGS_PAGES.index('Email & Notifications'),
-            self.SETTINGS_PAGES.index('Experimental Mode'),
         ):
             self._tree_expanded_groups['Memory Palace'] = True
+        elif target_idx == self.SETTINGS_PAGES.index('Experimental Mode'):
+            self._tree_expanded_groups['Experimental Mode'] = True
         self._rebuild_nav_list(target_page_idx=target_idx, voice_sub_idx=init_sub)
         if target_idx == voice_page_idx and hasattr(self, '_select_voice_subpage'):
             self._select_voice_subpage(init_sub)
@@ -2285,11 +2287,17 @@ class ManageAIsDialog(QDialog):
             ),
             (
                 'Memory Palace',
-                'Shared Memory Palace, Living User Profile, Email Connector, and Experimental Sandbox',
+                'Shared Memory Palace, Living User Profile, and Email Connector',
                 [
                     (p_idx('Memory & Personalization'), None, 'Memory & Profile', 'Living User Profile, tone/humor controls & reference photos', 'memory personalization living user profile photo tone style humor instructions'),
                     (p_idx('Email & Notifications'), None, 'Email & Alerts', 'Gmail/Outlook/IMAP email search connector & completion notifications', 'email notifications gmail outlook imap smtp toast alert'),
-                    (p_idx('Experimental Mode'), None, 'Experimental', 'Isolated Experimental Sandbox & idle autonomous workshop settings', 'experimental idle autonomous council mirror ethics token cap'),
+                ],
+            ),
+            (
+                'Experimental Mode',
+                'Isolated Experimental Sandbox, autonomous council workshop, source code mirror & ethics charter',
+                [
+                    (p_idx('Experimental Mode'), None, 'Experimental Sandbox & Charter', 'Isolated Experimental Sandbox & idle autonomous workshop settings', 'experimental idle autonomous council mirror ethics token cap'),
                 ],
             ),
         ]
@@ -10309,6 +10317,7 @@ class PalaceWindow(QMainWindow):
         # --- UNIFIED ROUNDED COMPOSER CARD ---
         composer_card = QFrame()
         composer_card.setObjectName('composerCard')
+        self.composer_card = composer_card
         card_layout = QVBoxLayout(composer_card)
         card_layout.setContentsMargins(12, 8, 12, 8)
         card_layout.setSpacing(6)
@@ -10555,20 +10564,24 @@ class PalaceWindow(QMainWindow):
         self.composer_options_btn.clicked.connect(self._show_composer_options_menu)
         controls.addWidget(self.composer_options_btn)
 
-        # Removable Active Override Chip: (Deliberate ×)
-        self.deliberate_pill_btn = QPushButton(' (Deliberate ×)')
+        # Compact Icon-Only Toggle Button for 2-Round Peer Deliberation (matching {} Code & ↗ Tangent)
+        self.deliberate_pill_btn = QPushButton('')
+        self.deliberate_pill_btn.setObjectName('deliberateIconButton')
         self.deliberate_pill_btn.setIcon(council_qicon(True))
-        self.deliberate_pill_btn.setIconSize(QSize(13, 13))
-        self.deliberate_pill_btn.setMinimumWidth(98)
-        self.deliberate_pill_btn.setFixedHeight(22)
+        self.deliberate_pill_btn.setIconSize(QSize(15, 15))
+        self.deliberate_pill_btn.setFixedSize(28, 22)
         self.deliberate_pill_btn.setCheckable(True)
         self.deliberate_pill_btn.setChecked(True)
         self.deliberate_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.deliberate_pill_btn.setToolTip('Active Override: 2-Round Peer Deliberation ON (click × to switch to Direct 1-Round, or re-enable in ⚙ Options ▾)')
+        self.deliberate_pill_btn.setToolTip(
+            '2-Round Peer Deliberation: ON — AIs review and critique each other\'s Round 1 answers before final synthesis. '
+            'Click to switch to Direct 1-Round mode (or configure in ⚙ Options ▾).'
+        )
         self.deliberate_pill_btn.setStyleSheet(
-            'QPushButton { background: #11281b; color: #4ade80; border: 1px solid #22c55e; '
-            'padding: 1px 7px; border-radius: 9px; font-size: 10.5px; font-weight: 700; } '
-            'QPushButton:hover { background: #163824; color: #ffffff; }'
+            'QPushButton { background: #161b22; color: #6e7681; border: 1px solid #21262d; '
+            'padding: 1px 4px; border-radius: 5px; font-size: 11px; font-weight: 600; } '
+            'QPushButton:hover { color: #c9d1d9; border-color: #a855f7; } '
+            'QPushButton:checked { background: #231536; color: #a855f7; border: 1px solid #a855f7; }'
         )
         self.deliberate_pill_btn.toggled.connect(self._on_deliberate_pill_toggled)
         controls.addWidget(self.deliberate_pill_btn)
@@ -13305,9 +13318,18 @@ class PalaceWindow(QMainWindow):
             self.no_history_btn.blockSignals(False)
         self.update_privacy_label()
 
+    def _deliberate_tooltip_text(self, checked: bool) -> str:
+        return (
+            '2-Round Peer Deliberation: ON — AIs review and critique each other\'s Round 1 answers before final synthesis. '
+            'Click to switch to Direct 1-Round mode (or configure in ⚙ Options ▾).'
+            if checked
+            else '2-Round Peer Deliberation: OFF (Direct 1-Round mode) — Click to enable 2-Round Peer Deliberation.'
+        )
+
     def _on_deliberate_pill_toggled(self, checked: bool):
         self.deliberate_pill_btn.setIcon(council_qicon(checked))
-        self.deliberate_pill_btn.setText(' (Deliberate ×)' if checked else ' Deliberate')
+        self.deliberate_pill_btn.setText('')
+        self.deliberate_pill_btn.setToolTip(self._deliberate_tooltip_text(checked))
         if self.peer_rounds_toggle.isChecked() != checked:
             self.peer_rounds_toggle.blockSignals(True)
             self.peer_rounds_toggle.setChecked(checked)
@@ -13320,7 +13342,8 @@ class PalaceWindow(QMainWindow):
             self.deliberate_pill_btn.blockSignals(True)
             self.deliberate_pill_btn.setChecked(checked)
             self.deliberate_pill_btn.setIcon(council_qicon(checked))
-            self.deliberate_pill_btn.setText(' (Deliberate ×)' if checked else ' Deliberate')
+            self.deliberate_pill_btn.setText('')
+            self.deliberate_pill_btn.setToolTip(self._deliberate_tooltip_text(checked))
             self.deliberate_pill_btn.blockSignals(False)
         if hasattr(self, '_sync_decluttered_option_chips'):
             self._sync_decluttered_option_chips()
@@ -14859,8 +14882,8 @@ class PalaceWindow(QMainWindow):
             c_bg, c_fg, c_bd = ('#f3e8ff', '#7e22ce', '#a855f7') if is_light else ('#231536', '#a855f7', '#a855f7')
             self.deliberate_pill_btn.setStyleSheet(
                 f'QPushButton {{ background: {bg_card}; color: {txt_mut}; border: 1px solid {border}; '
-                f'padding: 1px 7px; border-radius: 9px; font-size: 10.5px; font-weight: 600; }} '
-                f'QPushButton:hover {{ background: {bg_hover}; color: {txt_pri}; }} '
+                f'padding: 1px 4px; border-radius: 5px; font-size: 11px; font-weight: 600; }} '
+                f'QPushButton:hover {{ background: {bg_hover}; color: {txt_pri}; border-color: #a855f7; }} '
                 f'QPushButton:checked {{ background: {c_bg}; color: {c_fg}; border: 1px solid {c_bd}; }}'
             )
         if hasattr(self, 'tangent_btn'):
@@ -15190,9 +15213,90 @@ class PalaceWindow(QMainWindow):
                 self.right_status_grid.addWidget(self.status_label, 0, 0, align_r)
                 self.right_status_grid.addWidget(self.bottom_token_label, 1, 0, align_r)
 
+    def _relayout_composer_toolbar(self):
+        """Responsive composer toolbar layout so stationary left controls and moving right controls never collide or crush on narrow windows."""
+        if getattr(self, '_in_composer_toolbar_relayout', False):
+            return
+        if not hasattr(self, 'composer_options_btn') or not hasattr(self, 'chat_model_control_btn') or not hasattr(self, 'provider_states'):
+            return
+        self._in_composer_toolbar_relayout = True
+        try:
+            card_w = getattr(self, 'composer_card', None).width() if hasattr(self, 'composer_card') else 0
+            if card_w <= 120:
+                card_w = max(500, self.width() - 320)
+
+            is_busy = (
+                self.worker is not None
+                or bool(getattr(self, 'active_jobs', None))
+                or (hasattr(self, 'steer_button') and not self.steer_button.isHidden())
+            )
+            eff_p, m_id, full_pill_txt = self._active_brain_and_model_summary()
+            try:
+                from palace_config import format_short_model_version, provider_icon
+                short_m = format_short_model_version(eff_p, m_id)
+                p_icon = provider_icon(eff_p)
+            except Exception:
+                short_m = m_id or 'Model'
+                p_icon = '◆'
+
+            # Tier 0 (roomy): full labels | Tier 1 (medium/busy < 720px): compact model & busy pills | Tier 2 (tight < 560px): icon-compact pills
+            if card_w < 560 or (is_busy and card_w < 610):
+                tier = 2
+            elif card_w < 660 or (is_busy and card_w < 740):
+                tier = 1
+            else:
+                tier = 0
+
+            if tier == 0:
+                self.chat_model_control_btn.setText(full_pill_txt)
+                self.composer_options_btn.setText('⚙ Options ▾')
+            elif tier == 1:
+                self.chat_model_control_btn.setText(f'{p_icon} {short_m} ▾')
+                self.composer_options_btn.setText('⚙ Options ▾')
+            else:
+                self.chat_model_control_btn.setText(f'{p_icon} ▾')
+                self.composer_options_btn.setText('⚙ ▾')
+
+            if hasattr(self, 'ai_pill_button'):
+                self.ai_pill_button.setMinimumWidth(52 if tier >= 1 else 68)
+
+            if is_busy:
+                mode = getattr(self, '_busy_submit_mode', 'steer')
+                if mode not in {'steer', 'queue'}:
+                    mode = 'steer'
+                steer_n = len((getattr(self, 'active_steering_state', None) or {}).get('notes', [])) if self.worker is not None else 0
+                for jb in (getattr(self, 'active_jobs', None) or {}).values():
+                    steer_n += len((jb.get('steering_state') or {}).get('notes', []))
+                queue_n = len(getattr(self, 'queued_prompts', None) or [])
+
+                if hasattr(self, 'steer_button'):
+                    if tier >= 2:
+                        if mode == 'queue':
+                            self.steer_button.setText(f'⏳{queue_n}▾' if queue_n > 0 else '⏳▾')
+                        else:
+                            self.steer_button.setText(f'🧭{steer_n}▾' if steer_n > 0 else '🧭▾')
+                    elif tier == 1:
+                        if mode == 'queue':
+                            self.steer_button.setText(f'⏳ Queue ({queue_n}) ▾' if queue_n > 0 else '⏳ Queue ▾')
+                        else:
+                            self.steer_button.setText(f'🧭 Steer ({steer_n}) ▾' if steer_n > 0 else '🧭 Steer ▾')
+
+                if hasattr(self, 'parallel_launch_btn'):
+                    armed = bool(getattr(self, '_parallel_armed', False))
+                    if tier >= 2:
+                        self.parallel_launch_btn.setText('⚡ Armed' if armed else '⚡')
+                    else:
+                        self.parallel_launch_btn.setText('⚡ Parallel Armed' if armed else '⚡ Parallel')
+
+                if hasattr(self, 'stop_button'):
+                    self.stop_button.setText('■' if tier >= 2 else '■ Stop')
+        finally:
+            self._in_composer_toolbar_relayout = False
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._relayout_agent_bar()
+        self._relayout_composer_toolbar()
 
     def update_privacy_label(self):
         if self.history_toggle.isChecked():
@@ -15979,6 +16083,8 @@ class PalaceWindow(QMainWindow):
             f'padding: 1px 8px; border-radius: 5px; font-size: 11px; font-weight: 700; }} '
             f'QPushButton:hover {{ background: #1e293b; color: #ffffff; border-color: #60a5fa; }}'
         )
+        if hasattr(self, '_relayout_composer_toolbar'):
+            self._relayout_composer_toolbar()
 
     def _refresh_voice_bar_pills(self, active_tts_label: str = '', tts_fell_back: bool = False):
         try:
@@ -19098,14 +19204,18 @@ class PalaceWindow(QMainWindow):
             self.show_notice('✓ Live Steering: Fairybread Source Code attached to active turn.')
 
     def _sync_decluttered_option_chips(self):
-        """Keep the decluttered composer bar's removable active override chips synced with active settings."""
+        """Keep the decluttered composer bar's icon toggles and removable override chips synced with active settings."""
         if hasattr(self, 'deliberate_pill_btn'):
             is_delib = bool(self.deliberate_pill_btn.isChecked())
-            self.deliberate_pill_btn.setText(' (Deliberate ×)' if is_delib else ' Deliberate')
-            self.deliberate_pill_btn.setVisible(is_delib)
+            self.deliberate_pill_btn.setText('')
+            self.deliberate_pill_btn.setIcon(council_qicon(is_delib))
+            self.deliberate_pill_btn.setToolTip(self._deliberate_tooltip_text(is_delib))
+            self.deliberate_pill_btn.setVisible(True)
         if hasattr(self, 'search_depth_btn'):
             cur_d = str(getattr(self, 'current_search_depth', 'default') or 'default')
             self.search_depth_btn.setVisible(cur_d != 'default')
+        if hasattr(self, '_relayout_composer_toolbar'):
+            self._relayout_composer_toolbar()
 
     def _show_composer_options_menu(self):
         """Unified ⚙ Options ▾ menu on the decluttered composer bar (Deliberation, Search Depth, Permissions, Slash Commands)."""
@@ -19796,7 +19906,7 @@ class PalaceWindow(QMainWindow):
                 elif hasattr(self, '_neutral_busy_btn_style'):
                     self.steer_button.setStyleSheet(self._neutral_busy_btn_style)
         if hasattr(self, 'parallel_launch_btn'):
-            self.parallel_launch_btn.setVisible(True)
+            self.parallel_launch_btn.setVisible(bool(is_busy) or bool(getattr(self, '_parallel_armed', False)))
             if bool(getattr(self, '_parallel_armed', False)):
                 self.parallel_launch_btn.setText('⚡ Parallel Armed')
                 self.parallel_launch_btn.setStyleSheet(
@@ -19810,6 +19920,8 @@ class PalaceWindow(QMainWindow):
                     'padding: 1px 9px; border-radius: 5px; font-size: 11px; font-weight: 700; } '
                     'QPushButton:hover { background: #0284c7; color: #ffffff; border-color: #38bdf8; }'
                 )
+        if hasattr(self, '_relayout_composer_toolbar'):
+            self._relayout_composer_toolbar()
 
         if hasattr(self, 'composer') and getattr(self, 'current_profile', '') != 'Idle':
             if is_busy:
@@ -19832,40 +19944,33 @@ class PalaceWindow(QMainWindow):
                 self.send_button.setToolTip('Send message (Enter)')
 
     def _show_busy_action_menu(self):
-        cur_mode = getattr(self, '_busy_submit_mode', 'parallel')
+        cur_mode = getattr(self, '_busy_submit_mode', 'steer')
+        if cur_mode not in {'steer', 'steer_explicit', 'queue', 'parallel'}:
+            cur_mode = 'steer'
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
-        par_act = menu.addAction('⚡ Launch as Parallel Query (Default for Enter / ↑)')
-        par_act.setCheckable(True)
-        par_act.setChecked(cur_mode not in {'steer_explicit', 'queue'})
-        par_act.setToolTip('Pressing Enter or ↑ while a task is running launches a new independent parallel query')
-        steer_act = menu.addAction('🧭 Steer Active Turn (Arm for Next Enter / ↑)')
+        steer_act = menu.addAction('🧭 Steer Active Turn (Default for Enter / ↑)')
         steer_act.setCheckable(True)
-        steer_act.setChecked(cur_mode == 'steer_explicit')
+        steer_act.setChecked(cur_mode in {'steer', 'steer_explicit'})
         steer_act.setToolTip('Pressing Enter or ↑ injects your message directly into the running turn')
         queue_act = menu.addAction('⏳ Queue for Next Turn (Default for Enter / ↑)')
         queue_act.setCheckable(True)
         queue_act.setChecked(cur_mode == 'queue')
         queue_act.setToolTip('Pressing Enter or ↑ saves your message to run right after the current turn finishes')
+        par_act = menu.addAction('⚡ Launch as Parallel Query on Enter / ↑ (Or Click ⚡ Parallel Button)')
+        par_act.setCheckable(True)
+        par_act.setChecked(cur_mode == 'parallel')
+        par_act.setToolTip('Only when selected: pressing Enter or ↑ while a task is running launches a new parallel query')
         chosen = menu.exec(self.steer_button.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
-        if chosen == par_act:
-            self._busy_submit_mode = 'parallel'
+        if chosen == steer_act:
+            self._busy_submit_mode = 'steer'
             try:
-                save_ui_settings({'busy_submit_mode': 'parallel'}, config_path=self.config_path)
+                save_ui_settings({'busy_submit_mode': 'steer'}, config_path=self.config_path)
             except Exception:
                 pass
             self._refresh_busy_mode_controls()
             self.composer.setFocus()
-            self.show_notice('Parallel mode selected — Enter / ↑ while busy launches a new Parallel Query.')
-        elif chosen == steer_act:
-            self._busy_submit_mode = 'steer_explicit'
-            try:
-                save_ui_settings({'busy_submit_mode': 'steer_explicit'}, config_path=self.config_path)
-            except Exception:
-                pass
-            self._refresh_busy_mode_controls()
-            self.composer.setFocus()
-            self.show_notice('Live Steer armed — your next Enter / ↑ will steer the working turn.')
+            self.show_notice('Live Steer selected — Enter / ↑ while busy steers the active turn.')
         elif chosen == queue_act:
             self._busy_submit_mode = 'queue'
             try:
@@ -19875,6 +19980,15 @@ class PalaceWindow(QMainWindow):
             self._refresh_busy_mode_controls()
             self.composer.setFocus()
             self.show_notice('Queue mode selected — Enter / ↑ will queue your next turn.')
+        elif chosen == par_act:
+            self._busy_submit_mode = 'parallel'
+            try:
+                save_ui_settings({'busy_submit_mode': 'parallel'}, config_path=self.config_path)
+            except Exception:
+                pass
+            self._refresh_busy_mode_controls()
+            self.composer.setFocus()
+            self.show_notice('Parallel mode selected — Enter / ↑ while busy launches a new Parallel Query.')
 
     @Slot()
     def stop_active_turn(self):
@@ -20196,29 +20310,31 @@ class PalaceWindow(QMainWindow):
                 )
                 return
         if self.worker is not None:
-            mode = getattr(self, '_busy_submit_mode', 'parallel')
+            mode = getattr(self, '_busy_submit_mode', 'steer')
             if mode == 'queue':
                 self.queue_next_turn()
-            elif mode == 'steer_explicit':
-                self._busy_submit_mode = 'parallel'
-                self.steer_active_turn()
-            else:
+            elif mode == 'parallel':
                 self.send_parallel_message()
+            else:
+                if mode == 'steer_explicit':
+                    self._busy_submit_mode = 'steer'
+                self.steer_active_turn()
             return
         if getattr(self, 'active_jobs', None):
             running_any = any(jb.get('state') != 'awaiting_input' for jb in self.active_jobs.values())
             if running_any:
-                mode = getattr(self, '_busy_submit_mode', 'parallel')
+                mode = getattr(self, '_busy_submit_mode', 'steer')
                 if mode == 'queue':
                     self.queue_next_turn()
-                elif mode == 'steer_explicit':
-                    self._busy_submit_mode = 'parallel'
+                elif mode == 'parallel':
+                    self.send_parallel_message()
+                else:
+                    if mode == 'steer_explicit':
+                        self._busy_submit_mode = 'steer'
                     latest_jid = max(
                         jid for jid, jb in self.active_jobs.items() if jb.get('state') != 'awaiting_input'
                     )
                     self.steer_parallel_job(latest_jid)
-                else:
-                    self.send_parallel_message()
                 return
         question = self.composer.toPlainText().strip()
         if not question and self.attachments:
@@ -20841,6 +20957,8 @@ class PalaceWindow(QMainWindow):
                 self.send_button.setEnabled(False)
         self._rebuild_parallel_ops_bar()
         self._refresh_busy_mode_controls()
+        if hasattr(self, '_relayout_composer_toolbar'):
+            self._relayout_composer_toolbar()
         self._sync_composer_live_bar_visibility()
 
     @Slot(str)

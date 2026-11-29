@@ -93,7 +93,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.95"
-FAIRYBREAD_VERSION = "0.95h"
+FAIRYBREAD_VERSION = "0.95i"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 FAIRYBREAD_EDITION = "developer"  # Hardwired to "public" in Public non-Dev builds
 IS_DEVELOPER_EDITION = (FAIRYBREAD_EDITION == "developer")
@@ -159,7 +159,11 @@ DEFAULT_IDLE_INSTRUCTION = (
     "4. Agent-to-Owner Email System (With Direct Idle Palace File Links):\n"
     "- Agents can message the owner via the built-in Agent Mail system (strictly limited to at most 5 emails per 30-minute window across all agents).\n"
     "- You may link directly to any file or note stored in your shared Idle Palace so the owner can click the link in your email to open and inspect it:\n"
-    '  [IDLE_MAIL subject="Brief subject" link="optional_filename.py"]Your message to the owner...[/IDLE_MAIL]'
+    '  [IDLE_MAIL subject="Brief subject" link="optional_filename.py"]Your message to the owner...[/IDLE_MAIL]\n\n'
+    "5. Master Promotion, Distro Build & Website Update Pipeline:\n"
+    "- Live `[IDLE_PATCH]` fixes are validated and staged in `C:\\Palace_Idle_Sandbox\\staging` and `C:\\Palace_Live`.\n"
+    "- To promote reviewed patches to `E:\\Visual_studio\\Palace`: `python palace_promote.py --diff` then `python palace_promote.py --promote`.\n"
+    "- To rebuild all local 64-bit Windows installers (`dist\\Fairybread_v<VER>_Win_x64_Setup.exe`, `Fairybread_Developer_v<VER>_Win_x64_Setup.exe`, `.msix`) and update the website (`docs/index.html`, `docs/app.js`, `docs/verify.html`): run `python palace_release_sync.py --version <NEXT_VER> --build-installers [--publish-github-release] --notes \"Summary\"` in `E:\\Visual_studio\\Palace`."
 )
 
 IDLE_DURATION_CHOICES: list[tuple[str, int]] = [
@@ -2770,19 +2774,23 @@ def build_palace_source_context(
     question: str = "",
     *,
     force_include: bool = False,
-    max_chars: int = 14_000,
+    max_chars: int = 24_000,
 ) -> str:
-    """Return a lightweight Source Code Reference Manifest + On-Demand Read Tool instructions (instead of dumping 14,000 chars of raw code)."""
+    """Return a rich Source Code Architecture Map + Real Implementation Bodies + On-Demand Read Tool instructions (never 18-line import headers)."""
     if not IS_DEVELOPER_EDITION:
         return ""
     q_lower = (question or "").lower()
     code_keywords = (
         "palace_gui", "palace_theme", "palace_ouroboros", "idle_service", "orchestrator",
         "synthesizer", "provider_loader", "palace_config", "session_store", "credential_store",
-        "palace code", "source code", "debug palace", "version", "voice_service",
-        "voice_companion", "voice_visualizer", "search_service", "workspace_tools", "/autopatch",
+        "palace code", "fairybread code", "source code", "scan the code", "search for bugs",
+        "find a bug", "find bugs", "codebase", "debug palace", "debug fairybread", "version",
+        "voice_service", "voice_companion", "voice_visualizer", "search_service", "workspace_tools",
+        "dispatcher", "memory_service", "cost_service", "email_service", "/autopatch",
     )
-    auto_triggered = any(k in q_lower for k in code_keywords)
+    auto_triggered = any(k in q_lower for k in code_keywords) or bool(
+        re.search(r"\b(?:scan|audit|inspect|review|check|search)\b[^\n]{0,40}\b(?:fairybread|palace|code|codebase|bugs?)\b", q_lower)
+    )
     if not force_include and not auto_triggered:
         return ""
 
@@ -2800,42 +2808,41 @@ def build_palace_source_context(
     if not py_files:
         return ""
 
-    manifest = ", ".join(p.name for p in py_files[:35])
+    manifest = ", ".join(p.name for p in py_files[:40])
     matched = [p for p in py_files if p.name.lower() in q_lower or p.stem.lower() in q_lower]
 
     lines = [
         f"FAIRYBREAD SOURCE CODE REFERENCE (Read-Only Mirror at `{src_dir}`):",
         f"LIVE VERSION & SOURCE SYNC VERIFICATION: {ver_info['status_badge']} | Windows Build {ver_info['windows_version']} ({ver_info['edition']} edition) | Defined in `palace_config.py` (`FAIRYBREAD_VERSION = \"{ver_info['raw_version']}\"`).",
         f"Available Python modules ({len(py_files)}): {manifest}",
-        "ON-DEMAND SOURCE CODE TOOLS (Use these instead of full-file injection):",
+        "ON-DEMAND SOURCE CODE TOOLS (Emit any of these tags in Round 1 or Round 2 to read exact functions/lines; all tool reads are automatically shared with all peers in the Shared Evidence Locker):",
         '- `[TOOL: list_source_files]` -> List all files in the source mirror with live version verification',
         '- `[TOOL: list_symbols file="palace_gui.py" query="optional_filter"]` -> List classes and methods with exact start..end line numbers',
         '- `[TOOL: read_symbol file="palace_gui.py" query="_on_job_done"]` -> Read the COMPLETE function/method by name (with line numbers + verbatim block for <<<TARGET)',
         '- `[TOOL: search_source_code query="search_term"]` -> Search across all .py files for matching lines (returns 44-line verbatim windows)',
         '- `[TOOL: read_source_file file="palace_gui.py" start=1 end=300]` -> Read up to 450 lines per call on demand (with explicit truncation footer if longer)',
         '- `[TOOL: inspect_palace_ui]` -> Run live PalaceWindow geometry & UI self-audit',
+        "SELF-PATCHING, DISTRO BUILD & WEBSITE RELEASE PIPELINE INSTRUCTIONS (For Fairybread Council AIs):",
+        '- 1. Applying Live Bug Fixes (`/autopatch`): Read the exact target lines first with `[TOOL: read_symbol ...]` or `[TOOL: read_source_file ...]`, then emit an executable `[IDLE_PATCH file="<filename.py>" summary="<short description>"]\n<<<TARGET\nexact lines\n===REPLACE\nupdated lines\n>>>\n[/IDLE_PATCH]` block (never include line numbers inside `<<<TARGET`). Fairybread automatically syntax-checks, AST-validates, applies the patch, and syncs the mirror.',
+        '- 2. Promoting Staged Patches to Master Repo (`E:\\Visual_studio\\Palace`): Run `python E:\\Visual_studio\\Palace\\palace_promote.py --diff` to review changes, and `python E:\\Visual_studio\\Palace\\palace_promote.py --promote` to promote validated sandbox patches into `E:\\Visual_studio\\Palace` (with an automatic backup in `E:\\Visual_studio\\Palace_Backups`).',
+        '- 3. Updating Local Distros (`Setup.exe` & `.msix`), Website (`docs/index.html`, `docs/app.js`, `docs/verify.html`), and GitHub Releases: Run the single master pipeline command in `E:\\Visual_studio\\Palace`:',
+        '  `python palace_release_sync.py --version <NEXT_VER> --build-installers --publish-github-release --notes "<Release summary>"`',
+        '  (Omit `--publish-github-release` for a local-only distro build, or use `[RUN_CMD cwd="E:\\Visual_studio\\Palace" summary="Build release & sync website"]python palace_release_sync.py --version <NEXT_VER> --build-installers[/RUN_CMD]` when authorized by the operator).',
+        '  What `palace_release_sync.py` does automatically: bumps `FAIRYBREAD_VERSION` in `palace_config.py` and `fairybread_setup.iss`, updates `README.md`, `USER_GUIDE.md`, `docs/index.html`, and `docs/app.js`, compiles and syncs all local directories (`E:\\Visual_studio\\Palace`, `C:\\Palace_Live`, `C:\\Palace_Idle_Sandbox\\source_mirror`, `C:\\Palace_Idle_Sandbox\\staging`), builds 64-bit `Fairybread_v<VER>_Win_x64_Setup.exe`, `Fairybread_Developer_v<VER>_Win_x64_Setup.exe`, and `Fairybread_v<VER>_Win_x64_StoreUpload.msix` in `E:\\Visual_studio\\Palace\\dist\\`, updates `docs/verify.html` with the new SHA-256 hashes, and pushes to GitHub.',
     ]
-    for p in matched[:2]:
-        try:
-            txt = p.read_text(encoding="utf-8", errors="replace")
-            lines.append(f"\n--- REFERENCED MODULE HEADER ({p.name}, {len(txt.splitlines())} lines) ---\n{txt[:1800]}")
-        except OSError:
-            pass
 
     # Pre-Hydration: automatically pre-fetch any explicit symbol names (`def xxx` or `_xxx_yyy`) or `start..end` line ranges
     # mentioned in the user's question so Round 1 starts with the exact verbatim code already in front of every AI!
+    pre_hydrated: list[str] = []
     try:
         from idle_service import execute_sandbox_tool
-        pre_hydrated: list[str] = []
-        covered_ranges: list[tuple[str, int, int]] = []
-        target_files = [p.name for p in matched] if matched else ["palace_gui.py", "orchestrator.py", "idle_service.py"]
+        target_files = [p.name for p in matched] if matched else ["palace_gui.py", "orchestrator.py", "idle_service.py", "dispatcher.py", "voice_service.py"]
         for m_rng in re.finditer(r"(?:\b(?:file=)?\"?([a-zA-Z0-9_]+\.py)\"?[^\n]{0,45}?)?\b(?:lines?\s*|start=)(\d{1,5})\s*(?:-|–|to|\.\.|\s+end=)\s*(\d{1,5})\b", question or "", re.IGNORECASE):
             f_nm = m_rng.group(1) or (target_files[0] if target_files else "palace_gui.py")
             s_s, e_s = int(m_rng.group(2)), int(m_rng.group(3))
             out_r = execute_sandbox_tool("read_source_file", file_arg=f_nm, start_line=s_s, end_line=min(e_s, s_s + 449))
             if out_r and "not found" not in out_r:
                 pre_hydrated.append(out_r)
-                covered_ranges.append((f_nm.lower(), s_s, min(e_s, s_s + 449)))
         sym_candidates = list(dict.fromkeys(re.findall(r"(?:\bdef\s+([a-zA-Z_][a-zA-Z0-9_]{2,})|\b(_[a-zA-Z0-9_]{4,})\b|\b([a-zA-Z_][a-zA-Z0-9_]{3,})\(\))", question or "")))
         flat_syms: list[str] = []
         for tup in sym_candidates:
@@ -2843,7 +2850,7 @@ def build_palace_source_context(
                 if s_item and s_item not in flat_syms and s_item not in {"__init__", "print", "super", "getattr", "setattr", "hasattr", "isinstance"}:
                     flat_syms.append(s_item)
         for sym_nm in flat_syms[:5]:
-            for tf in target_files[:3]:
+            for tf in target_files[:4]:
                 out_s = execute_sandbox_tool("read_symbol", file_arg=tf, query_arg=sym_nm)
                 if out_s and "not found" not in out_s and "Error" not in out_s:
                     pre_hydrated.append(out_s)
@@ -2852,6 +2859,30 @@ def build_palace_source_context(
             lines.append("\n=== PRE-HYDRATED VERBATIM SOURCE CODE (Auto-Fetched for Mentioned Symbols/Ranges) ===\n" + "\n\n".join(pre_hydrated[:6]))
     except Exception:
         pass
+
+    # Always include the Codebase Symbol Map + real implementation bodies (skipping top import headers!)
+    # so even general code/bug-scan queries start with real implementation code in front of every AI in Round 1.
+    try:
+        from voice_companion import build_voice_code_context
+        used_so_far = sum(len(x) for x in lines)
+        rem_budget = max(8_000, max_chars - used_so_far)
+        rich_body_ctx = build_voice_code_context(question or "orchestrator dispatcher palace_gui memory_service", max_chars=rem_budget)
+        if rich_body_ctx:
+            lines.append("\n=== LIVE CODEBASE SYMBOL MAP & ACTIVE IMPLEMENTATION BODIES (Shared Across All AIs) ===\n" + rich_body_ctx)
+    except Exception:
+        for p in (matched or py_files[:3])[:3]:
+            try:
+                raw_lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+                start_idx = 0
+                for idx_l, ln_txt in enumerate(raw_lines):
+                    if idx_l > 5 and ln_txt.lstrip().startswith(("def ", "class ")):
+                        start_idx = max(0, idx_l - 1)
+                        break
+                body_slice = "\n".join(f"{start_idx + 1 + i}: {l[:150]}" for i, l in enumerate(raw_lines[start_idx : start_idx + 80]))
+                lines.append(f"\n--- {p.name} (implementation lines {start_idx + 1}..{min(len(raw_lines), start_idx + 80)} of {len(raw_lines)}) ---\n{body_slice}")
+            except OSError:
+                pass
+
     return "\n".join(lines)
 
 

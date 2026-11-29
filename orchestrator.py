@@ -522,7 +522,8 @@ _TECHNICAL_USER_REQUEST_RE = re.compile(
     r"(?:^|\s)/(?:autopatch|authpatch|auto-patch|code)\b"
     r"|\b(?:"
     r"python|javascript|typescript|c\+\+|rust|sql|html|css|json|yaml|regex|script|"
-    r"source\s*code|codebase|stack\s*trace|traceback|unit\s*test|refactor|patch(?:es|ing)?|"
+    r"source\s*code|codebase|fairybread\s+code|palace\s+code|scan\s+the\s+code|search\s+for\s+bugs?|"
+    r"find\s+(?:a\s+)?bugs?|stack\s*trace|traceback|unit\s*test|refactor|patch(?:es|ing)?|"
     r"function|class|method|endpoint|module|powershell|bash|terminal|cmd|command\s*line|"
     r"write\s+(?:me\s+)?(?:a\s+)?(?:function|script|code|program|query)|"
     r"show\s+(?:me\s+)?(?:the\s+)?(?:code|source)|"
@@ -550,11 +551,14 @@ def _is_technical_or_code_request(
     *,
     is_autopatch: bool = False,
     project_folder: str = "",
+    include_palace_code: bool = False,
 ) -> bool:
-    if is_autopatch:
+    if is_autopatch or include_palace_code:
         return True
     q_clean = (question or "").split("\n\nATTACHED FILE EXCERPTS (user-provided reference material):", 1)[0]
     if _TECHNICAL_USER_REQUEST_RE.search(q_clean):
+        return True
+    if _CODE_OR_ARCH_EXCLUSION_RE.search(q_clean) and re.search(r"\b(?:code|bug|bugs|file|files|line|lines|module|modules|function|class|method|scan|audit)\b", q_clean, re.IGNORECASE):
         return True
     if project_folder and _CODE_OR_ARCH_EXCLUSION_RE.search(q_clean):
         return True
@@ -2400,6 +2404,7 @@ Instructions:
             effective_question,
             is_autopatch=is_autopatch,
             project_folder=project_folder,
+            include_palace_code=bool(include_palace_code or palace_src),
         )
 
         def _dispatch_internal_followup(target_p: str, fu_prompt: str) -> ProviderResult | None:
@@ -2524,26 +2529,53 @@ Instructions:
                     project_folder=project_folder,
                     allow_code_tools=bool(IS_DEVELOPER_EDITION),
                 )
+                if _did_run and _tool_out and (
+                    "[ON-DEMAND SOURCE CODE TOOL RESULT]" in _tool_out
+                    or "[WORKSPACE READ TOOL RESULT]" in _tool_out
+                ):
+                    if _tool_out not in shared_evidence_locker:
+                        shared_evidence_locker.append(_tool_out)
                 _clean_txt = ""
                 if not (cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set()):
                     if _did_run and _tool_out:
                         _lang_rule = (
-                            "- Answer accurately with technical detail if requested.\n"
+                            "- Answer accurately with exact technical detail, file names, function names, and line numbers when reviewing code or bugs.\n"
                             if is_technical_turn
                             else "- Reply ONLY in clear, everyday, non-technical language. Do NOT include source code blocks, regexes, internal filenames, config keys, or tool tags.\n"
                         )
                         _fu_prompt = (
                             f"RECENT CONVERSATION:\n{effective_session_context or 'None'}\n\n"
                             f"USER QUESTION:\n{effective_question}\n\n"
-                            f"LIVE INTERNAL RESULT:\n{_tool_out[:14_000]}\n\n"
+                            f"YOUR INITIAL ANALYSIS & TOOL CALLS:\n{_p_txt}\n\n"
+                            f"LIVE INTERNAL RESULT:\n{_tool_out[:24_000]}\n\n"
                             "Instructions:\n"
-                            "- Answer the user directly using ONLY the verified facts in the live result above.\n"
+                            "- Answer the user directly using ONLY the verified facts and exact code lines in the live result above.\n"
                             f"{_lang_rule}"
                             "- NEVER emit `[EMAIL_*]`, `[TOOL: ...]`, or `[FILE_*]` tags in this final reply."
                         )
                         _fu_res = _dispatch_internal_followup(_p_name, _fu_prompt)
                         if _fu_res is not None and _fu_res.succeeded and _fu_res.response is not None:
-                            _clean_txt = _strip_internal_tool_plumbing(_fu_res.response.text or "", keep_code_tools=False)
+                            _fu_txt = _fu_res.response.text or ""
+                            if is_technical_turn and "[TOOL:" in _fu_txt:
+                                _t_hop2, _did_hop2 = _execute_internal_agent_tools(
+                                    _fu_txt,
+                                    user_question=effective_question,
+                                    session_context=effective_session_context,
+                                    project_folder=project_folder,
+                                    allow_code_tools=bool(IS_DEVELOPER_EDITION),
+                                )
+                                if _did_hop2 and _t_hop2:
+                                    if _t_hop2 not in shared_evidence_locker:
+                                        shared_evidence_locker.append(_t_hop2)
+                                    _hop2_res = _dispatch_internal_followup(
+                                        _p_name,
+                                        f"USER QUESTION:\n{effective_question}\n\n"
+                                        f"COMBINED VERIFIED CODE & TOOL RESULTS:\n{_tool_out[:14_000]}\n\n{_t_hop2[:14_000]}\n\n"
+                                        "Provide your complete findings using only the verified code above (no further `[TOOL: ...]` tags).",
+                                    )
+                                    if _hop2_res is not None and _hop2_res.succeeded and _hop2_res.response is not None:
+                                        _fu_txt = _hop2_res.response.text or ""
+                            _clean_txt = _strip_internal_tool_plumbing(_fu_txt, keep_code_tools=False)
                 if not _clean_txt:
                     _stripped = _strip_internal_tool_plumbing(_p_txt, keep_code_tools=False)
                     if _tool_out:
@@ -2763,10 +2795,20 @@ Instructions:
                             )
                             _r2_clean = ""
                             if _r2_did and _r2_tool_out:
+                                if (
+                                    "[ON-DEMAND SOURCE CODE TOOL RESULT]" in _r2_tool_out
+                                    or "[WORKSPACE READ TOOL RESULT]" in _r2_tool_out
+                                ) and _r2_tool_out not in shared_evidence_locker:
+                                    shared_evidence_locker.append(_r2_tool_out)
+                                _r2_rule = (
+                                    "Complete your Round 2 peer critique and verification using the exact file names, line numbers, and code facts above (without emitting new `[TOOL: ...]` tags)."
+                                    if is_technical_turn
+                                    else "Summarize the finding cleanly in plain everyday language without raw code or tool tags."
+                                )
                                 _r2_fu = _dispatch_internal_followup(
                                     r_name,
-                                    f"USER QUESTION:\n{effective_question}\n\nLIVE INTERNAL RESULT:\n{_r2_tool_out[:12_000]}\n\n"
-                                    "Summarize the finding cleanly in plain everyday language without raw code or tool tags.",
+                                    f"USER QUESTION:\n{effective_question}\n\nYOUR ROUND 2 DRAFT:\n{txt}\n\nLIVE INTERNAL RESULT:\n{_r2_tool_out[:18_000]}\n\n"
+                                    f"{_r2_rule}",
                                 )
                                 if _r2_fu is not None and _r2_fu.succeeded and _r2_fu.response is not None:
                                     _r2_clean = _strip_internal_tool_plumbing(_r2_fu.response.text or "", keep_code_tools=False)
@@ -2832,6 +2874,9 @@ Instructions:
                             break
                 except Exception:
                     pass
+        if shared_evidence_locker and not is_autopatch:
+            locker_syn = "\n\n".join(shared_evidence_locker)[:24000]
+            synth_question += f"\n\n=== SHARED VERIFIED SOURCE CODE EVIDENCE LOCKER (Retrieved by Council Tools) ===\n{locker_syn}"
         if is_autopatch:
             synth_question += (
                 "\n\n[CRITICAL /AUTOPATCH SYNTHESIS REQUIREMENT]: "

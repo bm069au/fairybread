@@ -184,6 +184,12 @@ def extract_sdk_usage_tokens(
                 "prompt_token_count",
                 "total_input_tokens",
             )
+            tool_prompt_tok = _usage_attr_int(
+                usage,
+                "tool_use_prompt_token_count",
+            )
+            if tool_prompt_tok > 0:
+                in_tok += tool_prompt_tok
             out_tok = _usage_attr_int(
                 usage,
                 "output_tokens",
@@ -192,6 +198,22 @@ def extract_sdk_usage_tokens(
                 "response_token_count",
                 "total_output_tokens",
             )
+            # Google Gemini bills thoughts_token_count at the output token rate alongside candidates_token_count
+            thoughts_tok = _usage_attr_int(
+                usage,
+                "thoughts_token_count",
+            )
+            if thoughts_tok > 0:
+                out_tok += thoughts_tok
+            # If total_token_count exceeds in_tok + out_tok (e.g. unlabelled thinking/reasoning tokens),
+            # reconcile out_tok so billed tokens are never silently dropped.
+            total_tok = _usage_attr_int(
+                usage,
+                "total_token_count",
+                "total_tokens",
+            )
+            if total_tok > (in_tok + out_tok) and in_tok > 0:
+                out_tok = max(out_tok, total_tok - in_tok)
 
     if in_tok <= 0 and prompt_text:
         in_tok = estimate_tokens_from_text(prompt_text)
@@ -306,6 +328,11 @@ def unregister_cost_listener(callback: Callable[[dict[str, Any]], None]) -> None
 def emit_cost_event(event: dict[str, Any]) -> None:
     if not isinstance(event, dict):
         return
+    # Ensure the persistent global billing ledger is attached even in headless/MCP/CLI worker processes
+    try:
+        get_global_billing_ledger()
+    except Exception:
+        pass
     with _LISTENER_LOCK:
         listeners = list(_COST_LISTENERS)
     for cb in listeners:
@@ -623,6 +650,7 @@ class GlobalBillingLedger:
         cost = max(0.0, float(event.get("cost_usd", 0.0) or 0.0))
         prov = str(event.get("provider") or "other").strip().lower() or "other"
         with self._lock:
+            self.load()
             self.lifetime_total_usd += cost
             entry = self._ensure_provider_unlocked(prov)
             entry["cycle_usd"] = round(float(entry.get("cycle_usd", 0.0)) + cost, 8)
@@ -647,6 +675,7 @@ class GlobalBillingLedger:
         if not pn:
             raise ValueError("Provider name required.")
         with self._lock:
+            self.load()
             entry = self._ensure_provider_unlocked(pn)
             prev_cycle = float(entry.get("cycle_usd", 0.0) or 0.0)
             now_iso = datetime.now().astimezone().isoformat()
@@ -665,8 +694,47 @@ class GlobalBillingLedger:
             self.save()
             return dict(entry)
 
+    def set_provider_cycle_usd(self, provider_name: str, new_cycle_usd: float, note: str = "") -> dict[str, Any]:
+        """Manually calibrate/sync a provider's current cycle spend to match actual provider console billing."""
+        pn = (provider_name or "").strip().lower()
+        if not pn:
+            raise ValueError("Provider name required.")
+        target = round(max(0.0, float(new_cycle_usd or 0.0)), 8)
+        with self._lock:
+            self.load()
+            entry = self._ensure_provider_unlocked(pn)
+            prev_cycle = float(entry.get("cycle_usd", 0.0) or 0.0)
+            delta = round(target - prev_cycle, 8)
+            now_iso = datetime.now().astimezone().isoformat()
+            entry["cycle_usd"] = target
+            if delta >= 0.0:
+                entry["cycle_llm_usd"] = round(float(entry.get("cycle_llm_usd", 0.0)) + delta, 8)
+                entry["lifetime_usd"] = round(float(entry.get("lifetime_usd", 0.0)) + delta, 8)
+                self.lifetime_llm_usd = round(self.lifetime_llm_usd + delta, 8)
+                self.lifetime_total_usd = round(self.lifetime_total_usd + delta, 8)
+            else:
+                # Scale sub-buckets proportionally when syncing downward
+                if prev_cycle > 0.0:
+                    ratio = target / prev_cycle
+                    entry["cycle_llm_usd"] = round(float(entry.get("cycle_llm_usd", 0.0)) * ratio, 8)
+                    entry["cycle_image_usd"] = round(float(entry.get("cycle_image_usd", 0.0)) * ratio, 8)
+                    entry["cycle_voice_usd"] = round(float(entry.get("cycle_voice_usd", 0.0)) * ratio, 8)
+                else:
+                    entry["cycle_llm_usd"] = target
+            hist = list(entry.get("payment_history") or [])
+            hist.append({
+                "paid_at": now_iso,
+                "synced_from_usd": round(prev_cycle, 8),
+                "synced_to_usd": target,
+                "note": str(note or "Manual console sync").strip()[:160],
+            })
+            entry["payment_history"] = hist[-20:]
+            self.save()
+            return dict(entry)
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
+            self.load()
             return {
                 "lifetime_total_usd": self.lifetime_total_usd,
                 "lifetime_llm_usd": self.lifetime_llm_usd,

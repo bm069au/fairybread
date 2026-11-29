@@ -125,6 +125,8 @@ class OpenAIProvider(AIProvider):
                 content = str(m.get("content") or "").strip()
                 if content:
                     clean_hist.append({"role": role, "content": content})
+        hist_text_for_est = "\n\n".join(f"{m['role']}: {m['content']}" for m in clean_hist)
+        full_prompt_for_est = "\n\n".join(p for p in (sys_clean, hist_text_for_est, prompt) if p)
 
         if self.base_url:
             chat_image_items: list[dict[str, Any]] = []
@@ -200,7 +202,7 @@ class OpenAIProvider(AIProvider):
                     f"{self.provider_name} ({eff_model}) returned empty output "
                     f"(finish_reason={finish_reason}, reasoning_chars={len(str(reasoning or ''))}, max_tokens={self.max_tokens})"
                 )
-            in_tok, out_tok = extract_sdk_usage_tokens(completion, prompt_text=prompt, output_text=text)
+            in_tok, out_tok = extract_sdk_usage_tokens(completion, prompt_text=full_prompt_for_est, output_text=text)
             return ProviderResponse(
                 text=text,
                 model=eff_model,
@@ -258,7 +260,7 @@ class OpenAIProvider(AIProvider):
         if not out_text.strip():
             raise RuntimeError(f"{self.provider_name} ({eff_model}) returned empty output")
 
-        in_tok, out_tok = extract_sdk_usage_tokens(response, prompt_text=prompt, output_text=out_text)
+        in_tok, out_tok = extract_sdk_usage_tokens(response, prompt_text=full_prompt_for_est, output_text=out_text)
         return ProviderResponse(
             text=out_text,
             model=eff_model,
