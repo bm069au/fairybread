@@ -30,18 +30,27 @@ from palace_config import (
 
 
 MAX_IDLE_MEMORY_BYTES = 10 * 1024 * 1024  # 10 MB hard cap for AI-only Idle Memory
+_SYNC_RELEASE_LOCK = threading.Lock()
 
 _AGREEMENT_PHRASES = (
     "i agree",
     "i completely agree",
     "i fully agree",
     "i concur",
-    "building on",
-    "echoing",
     "well said",
     "spot on",
-    "aligns with",
-    "as my peers noted",
+)
+
+_REBUTTAL_MARKERS = (
+    "but ",
+    "however",
+    "disagree",
+    "incorrect",
+    "wrong",
+    "flaw",
+    "reject",
+    "hold",
+    "[patch_review",
 )
 
 _IDLE_EPISTEMIC_LENSES = (
@@ -58,18 +67,20 @@ def is_agreement_or_pass_turn(text: str, previous_texts: list[str] | None = None
     if not clean:
         return True
     upper = clean.upper()
-    if upper in {"[PASS]", "PASS", "[CONCUR]"} or upper.startswith("[PASS"):
+    if upper in {"[PASS]", "PASS", "[CONCUR]"} or upper.startswith("[PASS]"):
         return True
     lowered = clean.lower()
+    if any(rb in lowered for rb in _REBUTTAL_MARKERS):
+        return False
     head = lowered[:140]
     if any(phrase in head for phrase in _AGREEMENT_PHRASES):
         return True
-    if previous_texts:
+    if previous_texts and len(clean) < 220:
         words = {w for w in re.findall(r"[a-z]{4,}", lowered)}
-        if len(words) >= 6:
+        if len(words) >= 8:
             for prev in previous_texts[-2:]:
                 prev_words = {w for w in re.findall(r"[a-z]{4,}", (prev or "").lower())}
-                if prev_words and len(words & prev_words) / max(1, len(words)) >= 0.60:
+                if prev_words and len(words & prev_words) / max(1, len(words)) >= 0.72:
                     return True
     return False
 
@@ -88,14 +99,14 @@ _IDLE_MAIL_PATTERN = re.compile(
 )
 
 _IDLE_TOOL_PATTERN = re.compile(
-    r'\[TOOL:\s*(?P<name>[a-z_]+)(?:\s+file="(?P<file>[^"]*)")?(?:\s+(?:query|symbol)="(?P<query>[^"]*)")?(?:\s+start=(?P<start>\d+))?(?:\s+end=(?P<end>\d+))?\s*\]',
+    r'\[TOOL:\s*(?P<name>[a-z_]+)(?:\s+file="(?P<file>[^"]*)")?(?:\s+(?:query|symbol|version|notes)="(?P<query>[^"]*)")?(?:\s+start=(?P<start>\d+))?(?:\s+end=(?P<end>\d+))?\s*\]',
     re.IGNORECASE,
 )
 
 _IDLE_PATCH_PATTERN = re.compile(
     r'\[IDLE_PATCH\s+file="(?P<file>[^"]+)"(?:\s+(?:summary|title)="(?P<summary>[^"]*)")?[^\]]*\]'
-    r'(?P<body>(?:(?!\[IDLE_PATCH\b).)*?)'
-    r'(?:\[/IDLE_PATCH\]|(?=\[IDLE_PATCH\b)|\Z)',
+    r'(?P<body>(?:(?!(?:^|\r?\n)[ \t]*\[IDLE_PATCH\s+file=).)*?)'
+    r'(?:\[/IDLE_PATCH\]|(?<=\n>>>)[ \t]*(?=\r?\n\[IDLE_PATCH\b|\r?\n?$))',
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -109,10 +120,15 @@ def _safe_filename(raw_name: str, fallback_prefix: str = "idle_note") -> str:
     clean = Path((raw_name or "").strip()).name
     clean = re.sub(r"[^A-Za-z0-9._-]", "_", clean).strip("._")
     if not clean:
-        clean = f"{fallback_prefix}.md"
+        return f"{fallback_prefix}.md"
     if "." not in clean:
-        clean = f"{clean}.md"
-    return clean[:80]
+        return f"{clean[:77]}.md"
+    if len(clean) > 80:
+        stem, dot, ext = clean.rpartition(".")
+        if ext and len(ext) <= 10:
+            return f"{stem[: max(1, 80 - len(ext) - 1)]}{dot}{ext}"
+        return clean[:80]
+    return clean
 
 
 def sync_source_to_sandbox(
@@ -134,23 +150,37 @@ def sync_source_to_sandbox(
         rules_parent = mirror_dir.parent
     try:
         mirror_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return []
+    try:
         rules_file = rules_parent / "IDLE_CHARTER_AND_RULES.md"
         active_charter = load_idle_settings().get("standing_instruction") or DEFAULT_IDLE_INSTRUCTION
         rules_file.write_text(active_charter.strip() + "\n", encoding="utf-8")
     except OSError:
-        return []
+        pass
 
     excluded_names = {"key.txt", "credentials.json", "palace_config.json"}
+    valid_src_names: set[str] = set()
+    scan_succeeded = False
     try:
-        if src.exists():
+        if src.exists() and src.is_dir() and mirror_dir.resolve() != src.resolve():
             for item in sorted(src.iterdir()):
                 if not item.is_file():
                     continue
                 if item.name.lower() in excluded_names:
                     continue
                 if item.suffix.lower() in {".py", ".md"}:
+                    valid_src_names.add(item.name)
                     try:
                         shutil.copy2(item, mirror_dir / item.name)
+                    except OSError:
+                        pass
+            scan_succeeded = True
+        if scan_succeeded:
+            for existing in list(mirror_dir.iterdir()):
+                if existing.is_file() and existing.suffix.lower() in {".py", ".md"} and existing.name not in valid_src_names:
+                    try:
+                        existing.unlink()
                     except OSError:
                         pass
     except OSError:
@@ -222,6 +252,11 @@ def execute_sandbox_tool(
             import hashlib as _hashlib
             lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
             s = max(1, start_line)
+            if s > len(lines):
+                return (
+                    f"[{safe} has {len(lines)} lines total — requested start={s} is past EOF. "
+                    f"Use start=1..{max(1, len(lines))}.]"
+                )
             max_span = 450
             req_e = min(len(lines), max(s, end_line))
             e = min(req_e, s + max_span - 1)
@@ -262,11 +297,11 @@ def execute_sandbox_tool(
                         e_ln = getattr(node, "end_lineno", s_ln + 40)
                         matches_found.append((node.name, s_ln, e_ln))
                 elif isinstance(node, _ast.ClassDef):
-                    if not want_fn or node.name == sym or node.name.lower() == sym.lower():
+                    if want_fn and not want_cls and (node.name == sym or node.name.lower() == sym.lower()):
                         s_ln = getattr(node, "lineno", 1)
-                        e_ln = min(getattr(node, "end_lineno", s_ln + 120), s_ln + 250)
+                        e_ln = getattr(node, "end_lineno", s_ln + 120)
                         matches_found.append((node.name, s_ln, e_ln))
-                    if not want_cls or node.name.lower() == want_cls.lower():
+                    if want_fn and (not want_cls or node.name.lower() == want_cls.lower()):
                         for sub in node.body:
                             if isinstance(sub, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
                                 if sub.name == want_fn or sub.name.lower() == want_fn.lower():
@@ -279,33 +314,20 @@ def execute_sandbox_tool(
                 return f"Symbol '{sym}' not found in '{safe}'."
             out_blocks: list[str] = []
             for q_name, s_ln, e_ln in matches_found[:3]:
-                cap_e = min(len(lines), e_ln, s_ln + 450)
+                cap_e = min(len(lines), e_ln, s_ln + 450 - 1)
                 raw_blk = "\n".join(lines[s_ln - 1 : cap_e])
                 blk_hash = _hashlib.sha256(raw_blk.encode("utf-8")).hexdigest()[:10]
                 numbered = "\n".join(f"{i}: {lines[i - 1]}" for i in range(s_ln, cap_e + 1))
-                verbatim_no_nums = "\n".join(lines[s_ln - 1 : cap_e])
-                if cap_e < e_ln:
-                    tail_s = max(cap_e + 1, min(len(lines), e_ln) - 34)
-                    tail_e = min(len(lines), e_ln)
-                    tail_numbered = "\n".join(f"{i}: {lines[i - 1]}" for i in range(tail_s, tail_e + 1))
-                    tail_verbatim = "\n".join(lines[tail_s - 1 : tail_e])
-                    trunc = (
-                        f"\n[TRUNCATED AT LINE {cap_e} OF {e_ln} — call read_source_file start={cap_e + 1} end={e_ln} for middle lines]\n"
-                        f"--- [Symbol Tail `{q_name}` lines {tail_s}-{tail_e} (end of function)] ---\n"
-                        f"{tail_numbered}"
-                    )
-                    verbatim_no_nums = (
-                        f"{verbatim_no_nums}\n"
-                        f"--- [Verbatim Tail `{q_name}` lines {tail_s}-{tail_e}] ---\n"
-                        f"{tail_verbatim}"
-                    )
-                else:
-                    trunc = ""
+                trunc = (
+                    f"\n[TRUNCATED AT LINE {cap_e} OF {e_ln} (450-line per-call limit) — call "
+                    f'[TOOL: read_source_file file="{safe}" start={cap_e + 1} end={e_ln}] for the remaining lines]'
+                    if cap_e < e_ln
+                    else ""
+                )
                 out_blocks.append(
-                    f"[{safe} symbol `{q_name}` lines {s_ln}-{cap_e} (end={e_ln}) | sha256:{blk_hash}]:\n"
-                    f"{numbered}{trunc}\n"
-                    f"--- [Verbatim `{q_name}` (copy directly into <<<TARGET without line numbers)] ---\n"
-                    f"{verbatim_no_nums}"
+                    f"[{safe} symbol `{q_name}` lines {s_ln}-{cap_e} (end={e_ln}) | sha256:{blk_hash} "
+                    f"— strip 'LINE: ' prefix when copying into <<<TARGET]:\n"
+                    f"{numbered}{trunc}"
                 )
             return "\n\n".join(out_blocks)
         except Exception as exc:
@@ -405,6 +427,60 @@ def execute_sandbox_tool(
             return f"[Ouroboros Preflight Gate Result]:\n{json.dumps(res, indent=2)}"
         except Exception as exc:
             return f"Validation error: {exc}"
+    if name in {"sync_release", "sync_codebase", "sync_all_copies", "release_sync", "bump_version"}:
+        if is_frozen_app() or not IS_DEVELOPER_EDITION:
+            return "Release synchronization is only available in Developer Edition source workspaces."
+        with _SYNC_RELEASE_LOCK:
+            try:
+                from palace_config import bump_minor_letter_version
+                from palace_ouroboros import EDITABLE_PALACE_FILES
+                from palace_release_sync import (
+                    LIVE_DIR,
+                    MIRROR_DIR,
+                    ROOT,
+                    STAGING_DIR,
+                    get_current_version,
+                    sync_local_directories,
+                    update_all_version_references,
+                    version_to_windows_4part,
+                )
+
+                promoted: list[str] = []
+                if LIVE_DIR.exists() and ROOT.exists() and LIVE_DIR.resolve() != ROOT.resolve():
+                    for fname in sorted(EDITABLE_PALACE_FILES):
+                        lf = LIVE_DIR / fname
+                        rf = ROOT / fname
+                        if lf.is_file() and rf.is_file():
+                            if lf.read_bytes() != rf.read_bytes() and lf.stat().st_mtime >= rf.stat().st_mtime - 2.0:
+                                compile(lf.read_text(encoding="utf-8", errors="replace"), str(lf), "exec")
+                                shutil.copy2(lf, rf)
+                                promoted.append(fname)
+
+                cur_ver = get_current_version()
+                raw_v = (query_arg or file_arg or "").strip()
+                target_ver = cur_ver
+                if raw_v:
+                    m_v = re.search(r"\b(\d+\.\d+(?:\.\d+)?[a-zA-Z]?)\b", raw_v)
+                    if m_v:
+                        target_ver = m_v.group(1).lstrip("vV")
+                    elif any(tok in raw_v.lower() for tok in ("next", "bump", "new", "website", "auto")):
+                        target_ver = bump_minor_letter_version(cur_ver)
+                if target_ver != cur_ver or raw_v:
+                    win_ver = update_all_version_references(target_ver)
+                else:
+                    win_ver = version_to_windows_4part(target_ver)
+
+                sync_local_directories()
+                return (
+                    f"[RELEASE & CODEBASE SYNC COMPLETE — v{target_ver} (Windows {win_ver})]:\n"
+                    f"- Promoted Live/Staged patches to Master (`{ROOT}`): {', '.join(promoted) if promoted else 'All files already in sync'}\n"
+                    f"- Updated version & website files: `palace_config.py` (`FAIRYBREAD_VERSION = \"{target_ver}\"`), "
+                    f"`fairybread_setup.iss` (`AppDispVer \"{target_ver}\"`, `AppWinVer \"{win_ver}\"`), `README.md`, `USER_GUIDE.md`, "
+                    f"`docs/index.html` (`v{target_ver}` download buttons & badges), `docs/app.js` (`currentSiteVersion = 'v{target_ver}'`)\n"
+                    f"- Synchronized all 4 local copies: `{ROOT}`, `{LIVE_DIR}`, `{MIRROR_DIR}`, `{STAGING_DIR}`."
+                )
+            except Exception as exc:
+                return f"Release sync error: {exc}"
     return f"Unknown tool '{name}'."
 
 
@@ -413,22 +489,31 @@ def execute_all_code_tools_in_text(
     *,
     sandbox_root: Path | None = None,
 ) -> str:
-    """Parse and run all [TOOL: ...] tags in response_text and return concatenated tool results with fair per-tool char budgeting."""
+    """Parse and run all [TOOL: ...] tags in response_text and return concatenated tool results without ever middle-eliding code blocks."""
     eff_sandbox = Path(sandbox_root) if sandbox_root is not None else get_experimental_data_root()
     if not response_text or "[TOOL:" not in response_text.upper():
         return ""
-    matches = list(_IDLE_TOOL_PATTERN.finditer(response_text))
-    if not matches:
+    raw_matches = list(_IDLE_TOOL_PATTERN.finditer(response_text))
+    if not raw_matches:
         return ""
-    total_calls = len(matches)
-    per_call_cap = 26_000 if total_calls <= 1 else max(4_200, min(14_000, 27_000 // total_calls))
-    outputs: list[str] = []
-    for idx_m, match in enumerate(matches, 1):
-        t_name = (match.group("name") or "").strip()
+    # Deduplicate identical tool calls within the same batch so agents never waste budget reading the same target twice
+    unique_calls: list[tuple[str, str, str, int, int]] = []
+    seen_keys: set[tuple[str, str, str, int, int]] = set()
+    for match in raw_matches:
+        t_name = (match.group("name") or "").strip().lower()
         t_file = (match.group("file") or "").strip()
         t_query = (match.group("query") or "").strip()
         t_start = int(match.group("start") or 1)
-        t_end = int(match.group("end") or (t_start + 180))
+        t_end = int(match.group("end") or (t_start + 220))
+        key = (t_name, t_file.lower(), t_query, t_start, t_end)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            unique_calls.append((t_name, t_file, t_query, t_start, t_end))
+
+    total_calls = len(unique_calls)
+    per_call_cap = 36_000 if total_calls <= 1 else max(14_000, min(28_000, 56_000 // total_calls))
+    outputs: list[str] = []
+    for idx_m, (t_name, t_file, t_query, t_start, t_end) in enumerate(unique_calls, 1):
         out = execute_sandbox_tool(
             t_name,
             file_arg=t_file,
@@ -438,13 +523,17 @@ def execute_all_code_tools_in_text(
             sandbox_root=eff_sandbox,
         )
         if len(out) > per_call_cap:
-            # Keep both head and tail (verbatim block / symbol tail) when a single tool call is huge in a multi-tool batch
-            head_budget = int(per_call_cap * 0.65)
-            tail_budget = per_call_cap - head_budget - 160
+            # Never middle-elide code! Truncate cleanly at a newline boundary at the end with an explicit continuation hint.
+            cut_idx = out.rfind("\n", 0, per_call_cap)
+            if cut_idx < per_call_cap // 2:
+                cut_idx = per_call_cap
+            kept = out[:cut_idx]
+            last_ln_match = re.findall(r"(?m)^(\d+):", kept)
+            next_start_hint = f" start={int(last_ln_match[-1]) + 1}" if last_ln_match else ""
             out = (
-                f"{out[:head_budget]}\n"
-                f"... [PER-TOOL BATCH BUDGET ({per_call_cap} chars across {total_calls} tool calls) — middle elided] ...\n"
-                f"{out[-max(400, tail_budget):]}"
+                f"{kept}\n"
+                f"[TRUNCATED AT END OF {per_call_cap}-CHAR PER-CALL CAP (no middle lines were elided) — "
+                f'call [TOOL: read_source_file file="{t_file or "palace_gui.py"}"{next_start_hint}] for subsequent lines]'
             )
         outputs.append(f"[🛠 Tool #{idx_m}/{total_calls} `{t_name}` ({t_file or t_query}) result]:\n{out}")
     return "\n\n".join(outputs)
@@ -475,14 +564,18 @@ def execute_live_autopatches_in_text(
     applied_files: list[str] = []
     summaries: list[str] = []
     status_notes: list[str] = []
+    staging_synced = False
 
     def _run_patch(match: re.Match) -> str:
+        nonlocal staging_synced
         p_file = (match.group("file") or "").strip()
         p_sum = (match.group("summary") or f"Autopatch to {p_file} by {author}").strip()
         body = match.group("body") or ""
         hunks = list(_IDLE_HUNK_PATTERN.finditer(body))
         if not hunks:
-            return match.group(0)
+            no_hunk_msg = "Patch block contained no valid <<<TARGET / ===REPLACE / >>> hunks."
+            status_notes.append(f"⚠ **Autopatch Rejected (`{p_file}`)**: {no_hunk_msg}")
+            return f"[⚠ Autopatch Rejected: `{p_file}` — {no_hunk_msg}]"
         try:
             from palace_ouroboros import LIVE_DIR, SANDBOX_ROOT, SOURCE_REPO_DIR, STAGING_DIR, stage_palace_replace, sync_live_to_staging
             try:
@@ -495,8 +588,9 @@ def execute_live_autopatches_in_text(
                     return f"[⏸ Approval Required: `{p_file}` — {excl_msg}]"
             except Exception:
                 pass
-            if sync_before_apply and not applied_files:
+            if sync_before_apply and not staging_synced:
                 sync_live_to_staging()
+                staging_synced = True
             staged_fp = STAGING_DIR / Path(p_file).name
             pre_patch_snapshot = staged_fp.read_text(encoding="utf-8", errors="replace") if staged_fp.exists() else None
             applied_hunk_count = 0
@@ -552,50 +646,81 @@ def execute_live_autopatches_in_text(
             elif applied_hunk_count > 0 and pre_patch_snapshot is not None and staged_fp.exists():
                 try:
                     import ast as _ast
+                    import builtins as _builtins
+
                     post_txt = staged_fp.read_text(encoding="utf-8", errors="replace")
                     tree = _ast.parse(post_txt, filename=staged_fp.name)
+                    compile(tree, str(staged_fp), "exec", dont_inherit=True)
+                    try:
+                        before_tree = _ast.parse(pre_patch_snapshot, filename=staged_fp.name)
+                    except SyntaxError:
+                        before_tree = None
+
+                    def _is_dunder(sym_name: str) -> bool:
+                        return len(sym_name) >= 4 and sym_name.startswith("__") and sym_name.endswith("__")
+
+                    def _is_self_attr(node: _ast.AST) -> bool:
+                        return (
+                            isinstance(node, _ast.Attribute)
+                            and isinstance(node.value, _ast.Name)
+                            and node.value.id == "self"
+                        )
+
+                    def _private_calls(module: _ast.AST | None) -> tuple[set[str], set[str]]:
+                        self_calls: set[str] = set()
+                        bare_calls: set[str] = set()
+                        if module is None:
+                            return self_calls, bare_calls
+                        for node in _ast.walk(module):
+                            if not isinstance(node, _ast.Call):
+                                continue
+                            fn = node.func
+                            if isinstance(fn, _ast.Name) and fn.id.startswith("_") and not _is_dunder(fn.id):
+                                bare_calls.add(fn.id)
+                            elif isinstance(fn, _ast.Attribute):
+                                if _is_self_attr(fn) and fn.attr.startswith("_") and not _is_dunder(fn.attr):
+                                    self_calls.add(fn.attr)
+                                if fn.attr == "connect" and node.args:
+                                    cb = node.args[0]
+                                    if (
+                                        isinstance(cb, _ast.Attribute)
+                                        and _is_self_attr(cb)
+                                        and cb.attr.startswith("_")
+                                        and not _is_dunder(cb.attr)
+                                    ):
+                                        self_calls.add(cb.attr)
+                        return self_calls, bare_calls
+
                     defined_attrs: set[str] = set()
+                    defined_names: set[str] = set(vars(_builtins))
                     for node in _ast.walk(tree):
-                        if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                        if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                            defined_names.add(node.name)
                             defined_attrs.add(node.name)
-                        elif isinstance(node, _ast.Assign):
-                            for tgt in node.targets:
-                                if isinstance(tgt, _ast.Attribute) and isinstance(tgt.value, _ast.Name) and tgt.value.id == "self":
-                                    defined_attrs.add(tgt.attr)
-                    called_now = set(re.findall(r"\bself\.(_[a-zA-Z0-9_]+)\s*\(", post_txt)) | set(
-                        re.findall(r"\.connect\(\s*self\.(_[a-zA-Z0-9_]+)\s*\)", post_txt)
-                    )
-                    called_before = set(re.findall(r"\bself\.(_[a-zA-Z0-9_]+)\s*\(", pre_patch_snapshot)) | set(
-                        re.findall(r"\.connect\(\s*self\.(_[a-zA-Z0-9_]+)\s*\)", pre_patch_snapshot)
-                    )
-                    missing_m = sorted(m for m in (called_now - called_before) if m not in defined_attrs)
-                    if missing_m:
+                        elif isinstance(node, (_ast.Import, _ast.ImportFrom)):
+                            for alias in node.names:
+                                defined_names.add(alias.asname or alias.name.split(".", 1)[0])
+                        elif isinstance(node, _ast.arg):
+                            defined_names.add(node.arg)
+                        elif isinstance(node, _ast.ExceptHandler) and node.name:
+                            defined_names.add(node.name)
+                        elif isinstance(node, _ast.Name) and isinstance(node.ctx, _ast.Store):
+                            defined_names.add(node.id)
+                        elif isinstance(node, _ast.Attribute) and isinstance(node.ctx, _ast.Store) and _is_self_attr(node):
+                            defined_attrs.add(node.attr)
+
+                    self_now, bare_now = _private_calls(tree)
+                    self_before, bare_before = _private_calls(before_tree)
+                    missing_m = sorted(m for m in (self_now - self_before) if m not in defined_attrs)
+                    missing_mod = sorted(m for m in (bare_now - bare_before) if m not in defined_names)
+                    if missing_m or missing_mod:
                         staged_fp.write_text(pre_patch_snapshot, encoding="utf-8")
                         applied_hunk_count = 0
+                        missing_parts = [f"self.{m}()" for m in missing_m] + [f"{m}()" for m in missing_mod]
                         hunk_errors.append(
-                            f"Atomic Multi-Hunk AST Error in '{staged_fp.name}' (rolled back): Patch calls undefined method(s) "
-                            f"{', '.join('self.' + m + '()' for m in missing_m)}."
+                            f"Atomic Multi-Hunk AST Error in '{staged_fp.name}' (rolled back): Patch calls undefined callable(s) "
+                            f"{', '.join(missing_parts)}."
                         )
-                    else:
-                        defined_mod_names = set(defined_attrs)
-                        for node in _ast.walk(tree):
-                            if isinstance(node, (_ast.Import, _ast.ImportFrom)):
-                                for alias in node.names:
-                                    defined_mod_names.add(alias.asname or alias.name)
-                            elif isinstance(node, _ast.Assign):
-                                for tgt in node.targets:
-                                    if isinstance(tgt, _ast.Name):
-                                        defined_mod_names.add(tgt.id)
-                        mod_called_now = set(re.findall(r"(?<![.\w])(_[a-zA-Z0-9_]+)\s*\(", post_txt))
-                        mod_called_before = set(re.findall(r"(?<![.\w])(_[a-zA-Z0-9_]+)\s*\(", pre_patch_snapshot))
-                        missing_mod = sorted(m for m in (mod_called_now - mod_called_before) if m not in defined_mod_names)
-                        if missing_mod:
-                            staged_fp.write_text(pre_patch_snapshot, encoding="utf-8")
-                            applied_hunk_count = 0
-                            hunk_errors.append(
-                                f"Atomic Multi-Hunk AST Error in '{staged_fp.name}' (rolled back): Patch calls undefined module helper(s) "
-                                f"{', '.join(m + '()' for m in missing_mod)}."
-                            )
                 except Exception as ast_exc:
                     staged_fp.write_text(pre_patch_snapshot, encoding="utf-8")
                     applied_hunk_count = 0
@@ -608,32 +733,88 @@ def execute_live_autopatches_in_text(
                         shutil.copy2(staged_fp, mirror_dir / staged_fp.name)
                     except OSError:
                         pass
-                if staged_fp.exists() and LIVE_DIR.exists() and LIVE_DIR.resolve() != SOURCE_REPO_DIR.resolve():
-                    try:
-                        shutil.copy2(staged_fp, LIVE_DIR / staged_fp.name)
-                    except OSError:
-                        pass
-                if p_file not in applied_files:
-                    applied_files.append(p_file)
-                summaries.append(f"{p_sum} ({applied_hunk_count}/{len(hunks)} hunks)")
-                status_notes.append(
-                    f"✓ **Verified & Staged Patch (`{p_file}` — {applied_hunk_count}/{len(hunks)} hunks)**: {last_msg}"
-                )
+                import os as _os
+                import tempfile as _tempfile
+
+                live_copy_err = ""
+                live_copy_skip = ""
+                live_synced = False
+                tmp_live: Path | None = None
+                try:
+                    if not staged_fp.exists():
+                        raise FileNotFoundError(f"Staged patch file not found: {staged_fp}")
+                    live_dir = LIVE_DIR.resolve(strict=True)
+                    if live_dir == SOURCE_REPO_DIR.resolve():
+                        live_copy_skip = "live runtime is the source repository; live copy skipped"
+                    else:
+                        with _tempfile.NamedTemporaryFile(
+                            dir=live_dir, prefix=".autopatch-", suffix=".tmp", delete=False
+                        ) as tmp_file:
+                            tmp_live = Path(tmp_file.name)
+                        shutil.copy2(staged_fp, tmp_live)
+                        _os.replace(tmp_live, live_dir / staged_fp.name)
+                        tmp_live = None
+                        live_synced = True
+                except (OSError, RuntimeError) as cp_exc:
+                    live_copy_err = f"{type(cp_exc).__name__}: {cp_exc}"
+                finally:
+                    if tmp_live is not None:
+                        try:
+                            tmp_live.unlink(missing_ok=True)
+                        except OSError as cleanup_exc:
+                            live_copy_err = (
+                                f"{live_copy_err}; temp cleanup failed: {cleanup_exc}"
+                                if live_copy_err
+                                else f"Temp cleanup failed: {cleanup_exc}"
+                            )
+
+                if live_synced:
+                    if p_file not in applied_files:
+                        applied_files.append(p_file)
+                    summaries.append(f"{p_sum} ({applied_hunk_count}/{len(hunks)} hunks)")
+                    status_notes.append(
+                        f"✓ **Verified & Applied to Live (`{p_file}` — {applied_hunk_count}/{len(hunks)} hunks)**: {last_msg}"
+                    )
+                    mail_subject = f"✅ Autopatch Staged & Synced to Live: {p_file} ({applied_hunk_count}/{len(hunks)} hunks)"
+                    mail_location = (
+                        f"Staged in Agent Sandbox ({STAGING_DIR / Path(p_file).name}) and atomically synced to Live runtime. "
+                        f"Pending owner promotion to master E: repository and Git."
+                    )
+                    tag_out = f"[⚡ Autopatch Applied: `{p_file}` — {p_sum} ({applied_hunk_count}/{len(hunks)} hunks)]"
+                elif live_copy_err:
+                    status_notes.append(
+                        f"⚠ **Staged in Sandbox Only (`{p_file}` — Live copy error: {live_copy_err})**: {last_msg}"
+                    )
+                    mail_subject = f"⚠ Autopatch Staged Only (Live Copy Failed): {p_file} ({applied_hunk_count}/{len(hunks)} hunks)"
+                    mail_location = (
+                        f"Staged in Agent Sandbox ({STAGING_DIR / Path(p_file).name}) ONLY. "
+                        f"Live runtime copy FAILED ({live_copy_err}); live runtime was NOT updated."
+                    )
+                    tag_out = f"[⚠ Autopatch Staged Only (Live Copy Failed): `{p_file}` — {live_copy_err}]"
+                else:
+                    status_notes.append(
+                        f"ℹ **Staged in Sandbox Only (`{p_file}` — {live_copy_skip})**: {last_msg}"
+                    )
+                    mail_subject = f"ℹ Autopatch Staged in Sandbox Only: {p_file} ({applied_hunk_count}/{len(hunks)} hunks)"
+                    mail_location = (
+                        f"Staged in Agent Sandbox ({STAGING_DIR / Path(p_file).name}) ONLY ({live_copy_skip})."
+                    )
+                    tag_out = f"[ℹ Autopatch Staged Only: `{p_file}` — {live_copy_skip}]"
+
                 try:
                     IdleMailboxStore().send_agent_email(
                         sender=author,
-                        subject=f"✅ Autopatch Staged & Verified: {p_file} ({applied_hunk_count}/{len(hunks)} hunks)",
+                        subject=mail_subject,
                         body=(
                             f"Summary: {p_sum}\n"
                             f"Verification: {last_msg}\n"
-                            f"Location: Staged in Agent Sandbox ({STAGING_DIR / Path(p_file).name}) and synced to Live runtime. "
-                            f"Pending owner promotion to master E: repository and Git."
+                            f"Location: {mail_location}"
                         ),
                         link=Path(p_file).name,
                     )
                 except Exception:
                     pass
-                return f"[⚡ Autopatch Applied: `{p_file}` — {p_sum} ({applied_hunk_count}/{len(hunks)} hunks)]"
+                return tag_out
             else:
                 joined_err = "; ".join(hunk_errors) or "No hunks matched"
                 status_notes.append(f"⚠ **Autopatch Rejected (`{p_file}`)**: {joined_err}")

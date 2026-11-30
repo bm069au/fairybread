@@ -424,16 +424,17 @@ def download_and_verify_installer(
     dest_root.mkdir(parents=True, exist_ok=True)
     final_name = _safe_filename_from_url(clean_url)
     final_path = dest_root / final_name
-    part_path = dest_root / f".{final_name}.part"
+    part_path: Path | None = None
 
     try:
-        if part_path.exists():
-            part_path.unlink()
+        import tempfile
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{final_name}.", suffix=".part", dir=str(dest_root))
+        os.close(fd)
+        part_path = Path(tmp_name)
         dl_fn = downloader or _default_downloader
         dl_fn(clean_url, part_path, float(timeout_sec))
         if not part_path.is_file() or part_path.stat().st_size == 0:
-            if part_path.exists():
-                part_path.unlink()
+            part_path.unlink(missing_ok=True)
             return False, "Downloaded installer file was empty.", None
 
         h = hashlib.sha256()
@@ -457,10 +458,11 @@ def download_and_verify_installer(
         sha_note = f" (SHA-256 verified: {actual_sha[:12]}…)" if exp_sha else f" (SHA-256: {actual_sha[:12]}…)"
         return True, f"Downloaded to {final_path}{sha_note}", final_path
     except Exception as exc:
-        try:
-            part_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if part_path is not None:
+            try:
+                part_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         return False, f"Download failed: {exc}", None
 
 

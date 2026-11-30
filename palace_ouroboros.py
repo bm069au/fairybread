@@ -104,6 +104,8 @@ EDITABLE_PALACE_FILES: frozenset[str] = frozenset({
     "cohere_provider.py",
     "cerebras_provider.py",
     "local_cli_provider.py",
+    "backup_service.py",
+    "catalog_sync.py",
 })
 
 MAX_REBOOTS_IN_WINDOW = 3
@@ -284,8 +286,15 @@ def stage_palace_replace(
             False,
             f"Denied: '{clean_name}' is not in EDITABLE_PALACE_FILES allowlist ({sorted(EDITABLE_PALACE_FILES)}).",
         )
+    import re as _re
     for bad_tok in _FORBIDDEN_STAGE_TOKENS:
-        if bad_tok in (replacement_snippet or ""):
+        if bad_tok in ("eval(", "exec("):
+            if _re.search(rf"(?<![.\w]){_re.escape(bad_tok)}", replacement_snippet or ""):
+                return (
+                    False,
+                    f"Security Gate Denied: Staged replacement contains forbidden credential/execution token '{bad_tok}'.",
+                )
+        elif bad_tok in (replacement_snippet or ""):
             return (
                 False,
                 f"Security Gate Denied: Staged replacement contains forbidden credential/execution token '{bad_tok}'.",

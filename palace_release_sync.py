@@ -169,7 +169,7 @@ def sync_local_directories() -> None:
         if not src_f.is_file() or src_f.name in EXCLUDED_FILES:
             continue
         if src_f.suffix == ".py":
-            py_compile.compile(str(src_f), doraise=True)
+            compile(src_f.read_text(encoding="utf-8", errors="replace"), str(src_f), "exec")
         if src_f.suffix in (".py", ".md", ".iss", ".txt", ".ico", ".png", ".json"):
             for dst_root in (LIVE_DIR, MIRROR_DIR, STAGING_DIR):
                 if dst_root.exists():

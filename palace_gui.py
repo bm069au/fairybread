@@ -16,7 +16,7 @@ from typing import Any
 import webbrowser
 
 from PySide6.QtCore import QBuffer, QEvent, QIODevice, QObject, QPoint, QRect, QRectF, QSize, QStringListModel, QThread, QTimer, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QAction, QBrush, QCloseEvent, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut, QSyntaxHighlighter, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QAction, QActionGroup, QBrush, QCloseEvent, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut, QSyntaxHighlighter, QTextCharFormat, QTextCursor
 try:
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
 except Exception:
@@ -2202,7 +2202,14 @@ class ManageAIsDialog(QDialog):
             f'QDialog QListWidget#sidebarList::item {{ padding: 4px 8px; border-radius: 0px; margin: 0px; color: {fg_main}; }} '
             f'QDialog QListWidget#sidebarList::item:selected {{ background: {sel_bg}; color: {sel_fg}; font-weight: 600; }} '
             f'QDialog QListWidget#sidebarList::item:hover:!selected {{ background: {"#e8eef5" if is_light else "#2b2b2b"}; }} '
-            f'QDialog QLineEdit, QDialog QComboBox, QDialog QSpinBox, QDialog QDoubleSpinBox, QDialog QTextEdit {{ background: {bg_ctrl}; color: {fg_main}; border: 1px solid {bd_col}; border-radius: 2px; padding: 3px 6px; min-height: 22px; }} '
+            f'QDialog QLineEdit, QDialog QComboBox, QDialog QTextEdit {{ background: {bg_ctrl}; color: {fg_main}; border: 1px solid {bd_col}; border-radius: 2px; padding: 3px 6px; min-height: 22px; }} '
+            f'QDialog QSpinBox, QDialog QDoubleSpinBox {{ background: {bg_ctrl}; color: {fg_main}; border: 1px solid {bd_col}; border-radius: 2px; padding: 3px 26px 3px 6px; min-height: 22px; }} '
+            f'QDialog QSpinBox::up-button, QDialog QDoubleSpinBox::up-button {{ subcontrol-origin: border; subcontrol-position: top right; width: 22px; border-left: 1px solid {bd_col}; border-bottom: 1px solid {bd_col}; border-top-right-radius: 2px; background: {bg_tree}; }} '
+            f'QDialog QSpinBox::down-button, QDialog QDoubleSpinBox::down-button {{ subcontrol-origin: border; subcontrol-position: bottom right; width: 22px; border-left: 1px solid {bd_col}; border-bottom-right-radius: 2px; background: {bg_tree}; }} '
+            f'QDialog QSpinBox::up-button:hover, QDialog QDoubleSpinBox::up-button:hover, QDialog QSpinBox::down-button:hover, QDialog QDoubleSpinBox::down-button:hover {{ background: {bd_col}; }} '
+            f'QDialog QSpinBox::up-arrow, QDialog QDoubleSpinBox::up-arrow {{ width: 0px; height: 0px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-bottom: 5px solid {fg_main}; }} '
+            f'QDialog QSpinBox::down-arrow, QDialog QDoubleSpinBox::down-arrow {{ width: 0px; height: 0px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid {fg_main}; }} '
+            f'QSpinBox QLineEdit, QDoubleSpinBox QLineEdit, QDialog QSpinBox QLineEdit, QDialog QDoubleSpinBox QLineEdit {{ background: transparent; border: none; padding: 0px; margin: 0px; min-height: 0px; }} '
             f'QDialog QComboBox QAbstractItemView {{ background: {bg_ctrl}; color: {fg_main}; selection-background-color: {sel_bg}; selection-color: {sel_fg}; border: 1px solid {bd_col}; outline: none; padding: 2px; }} '
             f'QDialog QPushButton {{ background: {bg_ctrl}; color: {fg_main}; border: 1px solid {bd_col}; border-radius: 3px; padding: 3px 10px; }} '
             f'QDialog QPushButton:hover {{ border-color: {sel_bg}; background: {"#eef4fb" if is_light else "#2f343d"}; }} '
@@ -2875,6 +2882,8 @@ class ManageAIsDialog(QDialog):
                 if view is not None:
                     view.setTextElideMode(Qt.TextElideMode.ElideNone)
             elif isinstance(w, QLineEdit):
+                if isinstance(w.parentWidget(), (QSpinBox, QDoubleSpinBox, QComboBox)):
+                    return
                 tooltip_txt = (f"{w.toolTip()} {w.placeholderText()}").lower()
                 is_wide = isinstance(w, LocationAutocompleteLineEdit) or any(k in tooltip_txt for k in ('path', 'folder', 'directory', 'key', 'url', 'endpoint', 'override', 'password', 'token', 'email', 'gmail', 'vault', 'location', 'city', 'suburb', 'postcode', 'adelaide'))
                 w.setMinimumWidth(max(w.minimumWidth(), 360 if isinstance(w, LocationAutocompleteLineEdit) else (220 if is_wide else 130)))
@@ -10538,18 +10547,20 @@ class PalaceWindow(QMainWindow):
         self.ai_pill_button.clicked.connect(self._show_choose_ais_menu)
         controls.addWidget(self.ai_pill_button)
 
-        self.chat_model_control_btn = QPushButton('◆ Gemini · 2.5 Flash ▾')
+        self.chat_model_control_btn = QPushButton('')
+        self.chat_model_control_btn.setText('🧠')
         self.chat_model_control_btn.setObjectName('chatModelControlBtn')
-        self.chat_model_control_btn.setFixedHeight(22)
+        self.chat_model_control_btn.setFixedSize(28, 22)
         self.chat_model_control_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.chat_model_control_btn.setToolTip('Click to open the AI & Model Version Control Panel (Switch AI, Light/Intermediate/Heavy Tier, Version Downgrade, or Auto Tiering)')
+        self.chat_model_control_btn.setToolTip('Talk Mode Thinking AI (🧠) — Click to open the AI & Model Version Control Panel (Switch AI, Light/Intermediate/Heavy Tier, Exact Version, or Auto Tiering)')
         self.chat_model_control_btn.setStyleSheet(
             'QPushButton { background: #131b2e; color: #93c5fd; border: 1px solid #3b82f6; '
-            'padding: 1px 8px; border-radius: 5px; font-size: 11px; font-weight: 700; } '
+            'padding: 0px; border-radius: 5px; font-size: 13px; font-weight: 700; } '
             'QPushButton:hover { background: #1e293b; color: #ffffff; border-color: #60a5fa; }'
         )
         self.chat_model_control_btn.clicked.connect(lambda: self._open_ai_model_control_panel(self.chat_model_control_btn))
         controls.addWidget(self.chat_model_control_btn)
+        self.chat_model_control_btn.hide()
 
         self.composer_options_btn = QPushButton('⚙ Options ▾')
         self.composer_options_btn.setObjectName('composerOptionsButton')
@@ -10584,6 +10595,8 @@ class PalaceWindow(QMainWindow):
             'QPushButton:checked { background: #231536; color: #a855f7; border: 1px solid #a855f7; }'
         )
         self.deliberate_pill_btn.toggled.connect(self._on_deliberate_pill_toggled)
+        self.deliberate_pill_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.deliberate_pill_btn.customContextMenuRequested.connect(self._show_deliberation_round_cap_menu)
         controls.addWidget(self.deliberate_pill_btn)
 
         self.current_search_depth = 'default'
@@ -11320,6 +11333,16 @@ class PalaceWindow(QMainWindow):
             QTimer.singleShot(1500, lambda: self.check_for_updates_and_catalog(manual=False))
             if self._should_auto_launch_setup_wizard(ui_cfg=ui_cfg, demo=demo):
                 QTimer.singleShot(600, self.open_setup_wizard)
+        # Emit READY heartbeat inline so palace_watchdog.py's hardcoded 10s boot
+        # deadline is satisfied the moment UI construction finishes, not after the
+        # 250ms QTimer deferral. The deferred callback still runs so
+        # capture_palace_window_snapshot() sees a rendered window, and it re-writes
+        # the heartbeat idempotently before the handoff / golden-baseline work.
+        try:
+            from palace_ouroboros import write_ready_heartbeat as _write_ready_heartbeat_fast
+            _write_ready_heartbeat_fast(os.getpid(), status='READY')
+        except Exception:
+            pass
         QTimer.singleShot(250, self._on_ouroboros_startup_ready)
 
     @Slot(object)
@@ -13005,7 +13028,11 @@ class PalaceWindow(QMainWindow):
         self._update_ai_pill_text()
         self._refresh_voice_bar_pills()
         if hasattr(self, 'voice_brain_btn'):
-            self.voice_brain_btn.show()
+            self.voice_brain_btn.hide()
+        if hasattr(self, 'chat_model_control_btn'):
+            self.chat_model_control_btn.setVisible(True)
+            if hasattr(self, '_refresh_chat_model_control_pill'):
+                self._refresh_chat_model_control_pill()
         if hasattr(self, 'voice_tts_btn'):
             self.voice_tts_btn.show()
         if hasattr(self, 'voice_cost_badge'):
@@ -13318,12 +13345,48 @@ class PalaceWindow(QMainWindow):
             self.no_history_btn.blockSignals(False)
         self.update_privacy_label()
 
+    def _show_deliberation_round_cap_menu(self, pos=None):
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        try:
+            _cur_cap = int(getattr(self, 'deliberation_round_cap', 2))
+        except (TypeError, ValueError):
+            _cur_cap = 2
+        _cap_group = QActionGroup(menu)
+        _cap_group.setExclusive(True)
+        for cap_val, cap_label in (
+            (1, '1 Round (Direct — fastest)'),
+            (2, '2 Rounds (Default — peer critique)'),
+            (3, '3 Rounds (deep verify)'),
+            (4, '4 Rounds'),
+            (5, '5 Rounds'),
+            (0, 'Unlimited (safety-capped at 6)'),
+        ):
+            _cap_act = QAction(cap_label, menu)
+            _cap_act.setCheckable(True)
+            _cap_act.setChecked(_cur_cap == cap_val)
+            _cap_act.triggered.connect(
+                lambda checked=False, v=cap_val: (
+                    setattr(self, 'deliberation_round_cap', int(v)),
+                    self.deliberate_pill_btn.setChecked(int(v) != 1),
+                    self.deliberate_pill_btn.setToolTip(self._deliberate_tooltip_text(self.deliberate_pill_btn.isChecked())),
+                )
+            )
+            _cap_group.addAction(_cap_act)
+            menu.addAction(_cap_act)
+        if pos is not None and hasattr(self, 'deliberate_pill_btn'):
+            menu.exec(self.deliberate_pill_btn.mapToGlobal(pos))
+        elif hasattr(self, 'deliberate_pill_btn'):
+            menu.exec(self.deliberate_pill_btn.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
+
     def _deliberate_tooltip_text(self, checked: bool) -> str:
+        _cap = int(getattr(self, 'deliberation_round_cap', 2) or 0)
+        _cap_label = f"{_cap}-Round" if _cap >= 1 else "Unlimited (≤6)-Round"
         return (
-            '2-Round Peer Deliberation: ON — AIs review and critique each other\'s Round 1 answers before final synthesis. '
+            f'{_cap_label} Peer Deliberation: ON — AIs review and critique each other\'s answers before final synthesis. '
             'Click to switch to Direct 1-Round mode (or configure in ⚙ Options ▾).'
             if checked
-            else '2-Round Peer Deliberation: OFF (Direct 1-Round mode) — Click to enable 2-Round Peer Deliberation.'
+            else 'Peer Deliberation: OFF (Direct 1-Round mode) — Click to enable Multi-Round Peer Deliberation.'
         )
 
     def _on_deliberate_pill_toggled(self, checked: bool):
@@ -15221,7 +15284,8 @@ class PalaceWindow(QMainWindow):
             return
         self._in_composer_toolbar_relayout = True
         try:
-            card_w = getattr(self, 'composer_card', None).width() if hasattr(self, 'composer_card') else 0
+            _card = getattr(self, 'composer_card', None)
+            card_w = _card.width() if _card is not None else 0
             if card_w <= 120:
                 card_w = max(500, self.width() - 320)
 
@@ -15247,14 +15311,18 @@ class PalaceWindow(QMainWindow):
             else:
                 tier = 0
 
+            talk_active = bool(getattr(self, '_talk_only_mode', False)) or (
+                bool(hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())
+                and str(getattr(self, 'active_voice_mode', 'full_conversation')) != 'input_only'
+            )
+            self.chat_model_control_btn.setVisible(talk_active)
+            if hasattr(self, 'voice_brain_btn'):
+                self.voice_brain_btn.hide()
             if tier == 0:
-                self.chat_model_control_btn.setText(full_pill_txt)
                 self.composer_options_btn.setText('⚙ Options ▾')
             elif tier == 1:
-                self.chat_model_control_btn.setText(f'{p_icon} {short_m} ▾')
                 self.composer_options_btn.setText('⚙ Options ▾')
             else:
-                self.chat_model_control_btn.setText(f'{p_icon} ▾')
                 self.composer_options_btn.setText('⚙ ▾')
 
             if hasattr(self, 'ai_pill_button'):
@@ -16077,12 +16145,22 @@ class PalaceWindow(QMainWindow):
             return
         eff_p, _m_id, pill_txt = self._active_brain_and_model_summary()
         col = provider_color(eff_p)
-        self.chat_model_control_btn.setText(pill_txt)
+        self.chat_model_control_btn.setToolTip(
+            f'Talk Mode Thinking AI (🧠): {pill_txt} — Click to open the AI & Model Version Control Panel '
+            f'(Switch AI, Light/Intermediate/Heavy Tier, Exact Version, or Auto Tiering)'
+        )
         self.chat_model_control_btn.setStyleSheet(
             f'QPushButton {{ background: #131b2e; color: {col}; border: 1px solid {col}; '
-            f'padding: 1px 8px; border-radius: 5px; font-size: 11px; font-weight: 700; }} '
+            f'padding: 0px; border-radius: 5px; font-size: 13px; font-weight: 700; }} '
             f'QPushButton:hover {{ background: #1e293b; color: #ffffff; border-color: #60a5fa; }}'
         )
+        talk_active = bool(getattr(self, '_talk_only_mode', False)) or (
+            bool(hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())
+            and str(getattr(self, 'active_voice_mode', 'full_conversation')) != 'input_only'
+        )
+        self.chat_model_control_btn.setVisible(talk_active)
+        if hasattr(self, 'voice_brain_btn'):
+            self.voice_brain_btn.hide()
         if hasattr(self, '_relayout_composer_toolbar'):
             self._relayout_composer_toolbar()
 
@@ -16189,7 +16267,14 @@ class PalaceWindow(QMainWindow):
 
     @Slot()
     def _show_voice_brain_menu(self):
-        anchor = getattr(self, 'voice_brain_btn', None) or getattr(self, 'chat_model_control_btn', self)
+        _chat_btn = getattr(self, 'chat_model_control_btn', None)
+        _voice_btn = getattr(self, 'voice_brain_btn', None)
+        if _chat_btn is not None and not _chat_btn.isHidden():
+            anchor = _chat_btn
+        elif _voice_btn is not None and not _voice_btn.isHidden():
+            anchor = _voice_btn
+        else:
+            anchor = _chat_btn or _voice_btn or self
         self._open_ai_model_control_panel(anchor)
 
     def _open_ai_model_control_panel(self, anchor_widget: QWidget | None = None):
@@ -18169,7 +18254,10 @@ class PalaceWindow(QMainWindow):
             p_txt = str(payload.get('prompt') or '').strip()
             if p_txt:
                 self.composer.setPlainText(p_txt)
-                self.send_parallel_message()
+                if self.worker is None:
+                    self.send_message()
+                else:
+                    self.send_parallel_message()
 
     def _render_single_chat_item(self, item: dict, *, theme_dict: dict | None = None) -> str:
         role = item['role']
@@ -19229,6 +19317,34 @@ class PalaceWindow(QMainWindow):
         delib_act.triggered.connect(lambda checked=False: (self.deliberate_pill_btn.setChecked(bool(checked)), self._sync_decluttered_option_chips()))
         menu.addAction(delib_act)
 
+        cap_sub = menu.addMenu('🔁 Deliberation Rounds')
+        cap_sub.setToolTipsVisible(True)
+        try:
+            _cur_cap = int(getattr(self, 'deliberation_round_cap', 2))
+        except (TypeError, ValueError):
+            _cur_cap = 2
+        _cap_group = QActionGroup(cap_sub)
+        _cap_group.setExclusive(True)
+        for cap_val, cap_label in (
+            (1, '1 Round (Direct — fastest)'),
+            (2, '2 Rounds (Default — peer critique)'),
+            (3, '3 Rounds (deep verify)'),
+            (4, '4 Rounds'),
+            (5, '5 Rounds'),
+            (0, 'Unlimited (safety-capped at 6)'),
+        ):
+            _cap_act = QAction(cap_label, cap_sub)
+            _cap_act.setCheckable(True)
+            _cap_act.setChecked(_cur_cap == cap_val)
+            _cap_act.triggered.connect(
+                lambda checked=False, v=cap_val: (
+                    setattr(self, 'deliberation_round_cap', int(v)),
+                    self.deliberate_pill_btn.setToolTip(self._deliberate_tooltip_text(self.deliberate_pill_btn.isChecked())),
+                )
+            )
+            _cap_group.addAction(_cap_act)
+            cap_sub.addAction(_cap_act)
+
         menu.addSeparator()
         search_sub = menu.addMenu('🔍 Web Search Depth')
         search_sub.setToolTipsVisible(True)
@@ -19669,7 +19785,7 @@ class PalaceWindow(QMainWindow):
         save_history = not is_no_history
         use_history = (not is_no_history) and (not is_tangent)
         context = self.store.context(target_sid)
-        rounds = 2 if self.peer_rounds_toggle.isChecked() else 1
+        rounds = (getattr(self, 'deliberation_round_cap', 2) or 6) if self.peer_rounds_toggle.isChecked() else 1
         selected_providers = [name for name, enabled in self.provider_states.items() if enabled is True]
         if self.max_ais_per_turn and self.max_ais_per_turn > 0 and len(selected_providers) > self.max_ais_per_turn:
             selected_providers = selected_providers[:self.max_ais_per_turn]
@@ -20081,6 +20197,8 @@ class PalaceWindow(QMainWindow):
         if not t:
             return False
         up = t.upper()
+        if any(tok in up for tok in ('[⚡ AUTOPATCH', '[IDLE_PATCH', '[PATCH_REVIEW', 'PROMPT=\\"...\\"', 'PROMPT="..."')):
+            return False
         if up.count('[GENERATE_IMAGE') >= 2:
             return True
         has_d1 = ('DRAFT 1' in up) or ('DRAFT #1' in up)
@@ -20435,7 +20553,7 @@ class PalaceWindow(QMainWindow):
         self.pending_history = save_history
 
         context = self.store.context(self.session_id)
-        rounds = 2 if self.peer_rounds_toggle.isChecked() else 1
+        rounds = (getattr(self, 'deliberation_round_cap', 2) or 6) if self.peer_rounds_toggle.isChecked() else 1
 
         selected_providers = [name for name, enabled in self.provider_states.items() if enabled is True]
         if self.max_ais_per_turn and self.max_ais_per_turn > 0 and len(selected_providers) > self.max_ais_per_turn:

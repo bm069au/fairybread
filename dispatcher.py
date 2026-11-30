@@ -42,22 +42,21 @@ class ProviderDispatcher:
         history_messages: list[dict[str, str]] | None = None,
         model_override: str | None = None,
         on_activity: Callable[[], None] | None = None,
+        on_heartbeat: Callable[[], None] | None = None,
         heartbeat_enabled: bool = True,
         heartbeat_interval_sec: float = 15.0,
     ) -> ProviderResult:
         hb_stop = threading.Event()
         hb_thread: threading.Thread | None = None
         try:
-            if on_activity is not None:
-                on_activity()
             provider = self.registry.get(name)
-            if heartbeat_enabled and on_activity is not None and heartbeat_interval_sec > 0:
+            if heartbeat_enabled and on_heartbeat is not None and heartbeat_interval_sec > 0:
                 interval = max(1.0, min(60.0, float(heartbeat_interval_sec)))
 
                 def _heartbeat_pulse() -> None:
                     while not hb_stop.wait(timeout=interval):
                         try:
-                            on_activity()
+                            on_heartbeat()
                         except Exception:
                             break
 
@@ -150,17 +149,21 @@ class ProviderDispatcher:
         start_ts = time.monotonic()
         activity_ts: dict[str, float] = {name: start_ts for name in provider_names}
         heartbeat_seen: dict[str, bool] = {name: False for name in provider_names}
+        worker_heartbeat_ts: dict[str, float] = {name: start_ts for name in provider_names}
         quorum_met_at: float | None = None
         quorum_target = max(2, (len(provider_names) + 1) // 2)
         timed_out_any = False
 
         def _make_activity_cb(p_name: str) -> Callable[[], None]:
             def _touch() -> None:
-                now_t = time.monotonic()
-                if now_t - start_ts > 0.05:
-                    heartbeat_seen[p_name] = True
-                activity_ts[p_name] = now_t
+                heartbeat_seen[p_name] = True
+                activity_ts[p_name] = time.monotonic()
             return _touch
+
+        def _make_heartbeat_cb(p_name: str) -> Callable[[], None]:
+            def _pulse() -> None:
+                worker_heartbeat_ts[p_name] = time.monotonic()
+            return _pulse
 
         executor = ThreadPoolExecutor(max_workers=worker_count)
         try:
@@ -174,6 +177,7 @@ class ProviderDispatcher:
                     history_messages=history_messages,
                     model_override=(model_overrides or {}).get(name),
                     on_activity=_make_activity_cb(name),
+                    on_heartbeat=_make_heartbeat_cb(name),
                     heartbeat_enabled=heartbeat_enabled,
                     heartbeat_interval_sec=heartbeat_interval_sec,
                 ): name

@@ -50,7 +50,7 @@ _NATURAL_MOD_SEARCH_RE = re.compile(
 
 _WEATHER_QUERY_RE = re.compile(
     r"\b(?:"
-    r"weather|forecast|temperature|temp\b|temps|rain(?:fall|ing)?|humidity|"
+    r"weather|forecast|temperature|temps|rain(?:fall|ing)?|humidity|"
     r"uv\s+index|wind\s+speed|bom\.gov|radar|storm(?:s|y)?|hail|thunderstorm|heatwave|muggy|freezing|outside\s+today"
     r")\b",
     re.IGNORECASE,
@@ -689,7 +689,11 @@ def _deg_to_compass(deg: float | int | None) -> str:
 
 
 def is_weather_query(question: str) -> bool:
-    return bool(_WEATHER_QUERY_RE.search(question or ""))
+    text = question or ""
+    lowered = text.casefold()
+    if any(marker in lowered for marker in ("/autopatch", "[idle_patch", "[tool:", ".py")):
+        return False
+    return bool(_WEATHER_QUERY_RE.search(text))
 
 
 _BUILTIN_CITY_SUGGESTIONS: tuple[str, ...] = (

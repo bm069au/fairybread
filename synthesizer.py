@@ -139,11 +139,25 @@ class PalaceSynthesizer:
                 contributors=contributors,
             )
 
+        scale_key = (conversational_scale or "balanced").strip().lower()
+
         def _clip_for_synthesis(txt: str, limit: int = 5500) -> str:
+            upper = (txt or "").upper()
+            if (
+                scale_key == "deep"
+                or "[IDLE_PATCH" in upper
+                or "[PATCH_REVIEW" in upper
+                or "[ON-DEMAND SOURCE CODE TOOL RESULT]" in upper
+                or "```" in (txt or "")
+                or "sha256:" in (txt or "")
+            ):
+                code_limit = 28000
+                if len(txt) <= code_limit:
+                    return txt
+                return txt[:20000] + "\n...[truncated]...\n" + txt[-8000:]
             if len(txt) <= limit:
                 return txt
-            upper = txt.upper()
-            if "[IDLE_PATCH" in upper or "[GENERATE_IMAGE" in upper:
+            if "[GENERATE_IMAGE" in upper:
                 # Keep full executable tags intact while clipping surrounding prose if massive
                 return txt[:limit] + "\n...[truncated]...\n" + txt[-2500:] if len(txt) > limit + 2500 else txt
             return txt[:limit] + "\n...[truncated for synthesis budget]"
@@ -155,7 +169,6 @@ class PalaceSynthesizer:
 
         detail_block = f"\n\n{detail_directive}" if detail_directive else ""
         pers_block = f"\n\n{personalization_context.strip()}" if (personalization_context or "").strip() else ""
-        scale_key = (conversational_scale or "balanced").strip().lower()
         if scale_key == "casual":
             scale_rule = (
                 "- CONVERSATIONAL ENERGY (CASUAL / BANTER): Match the user's casual energy with a warm, quick, witty, "

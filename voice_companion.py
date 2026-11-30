@@ -33,7 +33,7 @@ from palace_config import (
 )
 
 _VOICE_CLIENT_LOCK = threading.Lock()
-_VOICE_OPENAI_CLIENTS: dict[tuple[str, str, float], Any] = {}
+_VOICE_OPENAI_CLIENTS: dict[tuple[Any, ...], Any] = {}
 _VOICE_GEMINI_CLIENTS: dict[tuple[str, int], Any] = {}
 
 
@@ -46,7 +46,8 @@ def _get_cached_openai_client(
 ):
     from openai import OpenAI
 
-    key_tup = (str(base_url or ""), str(api_key or ""), float(timeout))
+    _hdr_key = tuple(sorted((str(_hk), str(_hv)) for _hk, _hv in (default_headers or {}).items()))
+    key_tup = (str(base_url or ""), str(api_key or ""), float(timeout), _hdr_key)
     with _VOICE_CLIENT_LOCK:
         cli = _VOICE_OPENAI_CLIENTS.get(key_tup)
         if cli is None:
@@ -121,21 +122,24 @@ def _extract_significant_code_bodies(lines: list[str], max_lines: int = 110) -> 
 
 
 def _get_cached_source_index(src_dir: Path, py_files: list[Path]) -> tuple[dict[str, list[str]], list[str], str]:
-    """Return cached (file_lines_cache, outline_rows, manifest) keyed by directory path and latest file mtime."""
+    """Return cached (file_lines_cache, outline_rows, manifest) keyed by directory path and per-file (name, mtime_ns, size) fingerprint."""
     max_mt = 0.0
+    sig_items: list[tuple[str, int, int]] = []
     for p in py_files:
         try:
-            mt = p.stat().st_mtime
-            if mt > max_mt:
-                max_mt = mt
+            st = p.stat()
+            if st.st_mtime > max_mt:
+                max_mt = st.st_mtime
+            sig_items.append((p.name, int(st.st_mtime_ns), int(st.st_size)))
         except OSError:
             pass
+    file_sig = tuple(sorted(sig_items))
     dir_str = str(src_dir)
     with _SOURCE_INDEX_LOCK:
         if (
             _SOURCE_INDEX_CACHE["src_dir"] == dir_str
             and _SOURCE_INDEX_CACHE["file_count"] == len(py_files)
-            and abs(float(_SOURCE_INDEX_CACHE["max_mtime"]) - max_mt) < 1e-6
+            and _SOURCE_INDEX_CACHE.get("file_sig") == file_sig
             and _SOURCE_INDEX_CACHE["file_lines"]
         ):
             return (
@@ -160,6 +164,7 @@ def _get_cached_source_index(src_dir: Path, py_files: list[Path]) -> tuple[dict[
         _SOURCE_INDEX_CACHE["src_dir"] = dir_str
         _SOURCE_INDEX_CACHE["max_mtime"] = max_mt
         _SOURCE_INDEX_CACHE["file_count"] = len(py_files)
+        _SOURCE_INDEX_CACHE["file_sig"] = file_sig
         _SOURCE_INDEX_CACHE["file_lines"] = file_lines_cache
         _SOURCE_INDEX_CACHE["outline_rows"] = outline_rows
         _SOURCE_INDEX_CACHE["manifest"] = manifest
@@ -945,7 +950,25 @@ class VoiceCompanion:
                         if low_latency and not om.lower().startswith("gpt-4o"):
                             try:
                                 r = cli.responses.create(**kw, reasoning={"effort": "low"})
-                            except Exception:
+                            except Exception as reasoning_exc:
+                                status_code = getattr(reasoning_exc, "status_code", None)
+                                err_l = str(reasoning_exc).lower()
+                                is_param_err = isinstance(reasoning_exc, TypeError) or (
+                                    status_code == 400
+                                    and any(
+                                        tok in err_l
+                                        for tok in (
+                                            "reasoning",
+                                            "unknown parameter",
+                                            "unrecognized",
+                                            "unsupported parameter",
+                                            "extra_forbidden",
+                                            "unexpected keyword",
+                                        )
+                                    )
+                                )
+                                if not is_param_err:
+                                    raise
                                 r = cli.responses.create(**kw)
                         else:
                             r = cli.responses.create(**kw)

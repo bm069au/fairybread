@@ -3382,12 +3382,18 @@ QDialog QPushButton {{ background: {bg_card}; border: 1px solid {border}; border
 QDialog QPushButton:hover {{ background: {bg_hover}; }}
 QDialog QListWidget {{ background: {bg_card}; border: 1px solid {border}; border-radius: 3px; padding: 4px; color: {txt}; font-size: 11.5px; }}
 QDialog QTextEdit {{ background: {bg_card}; border: 1px solid {border}; border-radius: 3px; padding: 5px 8px; color: {txt}; font-size: 11.5px; }}
-QSpinBox {{ background: {bg_card}; border: 1px solid {border}; border-radius: 6px; padding: 5px 28px 5px 8px; color: {txt}; min-height: 22px; selection-background-color: #1f4b8e; selection-color: #ffffff; }}
-QSpinBox::up-button {{ subcontrol-origin: border; subcontrol-position: top right; width: 22px; border-left: 1px solid {border}; border-bottom: 1px solid {border}; border-top-right-radius: 5px; background: {bg_hover}; }}
-QSpinBox::down-button {{ subcontrol-origin: border; subcontrol-position: bottom right; width: 22px; border-left: 1px solid {border}; border-bottom-right-radius: 5px; background: {bg_hover}; }}
-QSpinBox::up-button:hover, QSpinBox::down-button:hover {{ background: {border}; }}
-QSpinBox::up-arrow {{ width: 0px; height: 0px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-bottom: 5px solid {txt}; }}
-QSpinBox::down-arrow {{ width: 0px; height: 0px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid {txt}; }}
+QSpinBox, QDoubleSpinBox {{ background: {bg_card}; border: 1px solid {border}; border-radius: 6px; padding: 5px 28px 5px 8px; color: {txt}; min-height: 22px; selection-background-color: #1f4b8e; selection-color: #ffffff; }}
+QDialog QSpinBox, QDialog QDoubleSpinBox {{ padding: 3px 26px 3px 6px; }}
+QSpinBox QLineEdit, QDoubleSpinBox QLineEdit, QDialog QSpinBox QLineEdit, QDialog QDoubleSpinBox QLineEdit {{ background: transparent; border: none; padding: 0px; margin: 0px; min-height: 0px; min-width: 0px; }}
+QDialog QSpinBox::up-button, QDialog QDoubleSpinBox::up-button {{ subcontrol-origin: border; subcontrol-position: top right; width: 22px; border-left: 1px solid {border}; border-bottom: 1px solid {border}; border-top-right-radius: 5px; background: {bg_hover}; }}
+QDialog QSpinBox::down-button, QDialog QDoubleSpinBox::down-button {{ subcontrol-origin: border; subcontrol-position: bottom right; width: 22px; border-left: 1px solid {border}; border-bottom-right-radius: 5px; background: {bg_hover}; }}
+QDialog QSpinBox::up-arrow, QDialog QDoubleSpinBox::up-arrow {{ width: 0px; height: 0px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-bottom: 5px solid {txt}; }}
+QDialog QSpinBox::down-arrow, QDialog QDoubleSpinBox::down-arrow {{ width: 0px; height: 0px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid {txt}; }}
+QSpinBox::up-button, QDoubleSpinBox::up-button {{ subcontrol-origin: border; subcontrol-position: top right; width: 22px; border-left: 1px solid {border}; border-bottom: 1px solid {border}; border-top-right-radius: 5px; background: {bg_hover}; }}
+QSpinBox::down-button, QDoubleSpinBox::down-button {{ subcontrol-origin: border; subcontrol-position: bottom right; width: 22px; border-left: 1px solid {border}; border-bottom-right-radius: 5px; background: {bg_hover}; }}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover, QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {{ background: {border}; }}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ width: 0px; height: 0px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-bottom: 5px solid {txt}; }}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ width: 0px; height: 0px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid {txt}; }}
 QComboBox QAbstractItemView {{ background: {bg_card}; color: {txt}; border: 1px solid {border}; selection-background-color: #1f4b8e; selection-color: #ffffff; padding: 4px; outline: none; }}
 QComboBox QAbstractItemView::item {{ min-height: 26px; padding: 4px 10px; }}
 QPushButton {{ background: {bg_card}; border: 1px solid {border}; border-radius: 6px; padding: 5px 10px; color: {txt_sec}; }}

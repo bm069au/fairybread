@@ -93,7 +93,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.95"
-FAIRYBREAD_VERSION = "0.95i"
+FAIRYBREAD_VERSION = "0.95j"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 FAIRYBREAD_EDITION = "developer"  # Hardwired to "public" in Public non-Dev builds
 IS_DEVELOPER_EDITION = (FAIRYBREAD_EDITION == "developer")
@@ -113,8 +113,9 @@ def bump_minor_letter_version(version_str: str = FAIRYBREAD_VERSION) -> str:
         if low == "z":
             next_ch = "A" if is_upper else "a"
             parts = base.split(".")
-            if len(parts) == 3 and parts[2].isdigit():
-                return f"{parts[0]}.{parts[1]}.{int(parts[2]) + 1}{next_ch}"
+            if len(parts) in (2, 3) and parts[-1].isdigit():
+                parts[-1] = str(int(parts[-1]) + 1)
+                return f"{'.'.join(parts)}{next_ch}"
             return f"{base}{next_ch}"
         return f"{base}{chr(ord(last_ch) + 1)}"
     return f"{v}a"
@@ -2822,10 +2823,11 @@ def build_palace_source_context(
         '- `[TOOL: search_source_code query="search_term"]` -> Search across all .py files for matching lines (returns 44-line verbatim windows)',
         '- `[TOOL: read_source_file file="palace_gui.py" start=1 end=300]` -> Read up to 450 lines per call on demand (with explicit truncation footer if longer)',
         '- `[TOOL: inspect_palace_ui]` -> Run live PalaceWindow geometry & UI self-audit',
+        '- `[TOOL: sync_release query="next"]` (or `[TOOL: sync_release query="0.95j"]` / `[TOOL: sync_codebase]`) -> Promote validated Live/Sandbox patches into Master (`E:\\Visual_studio\\Palace`), bump `FAIRYBREAD_VERSION` across `palace_config.py`, `fairybread_setup.iss`, `README.md`, `USER_GUIDE.md`, and the website (`docs/index.html` & `docs/app.js`), and synchronize all 4 local copies (`E:\\Visual_studio\\Palace`, `C:\\Palace_Live`, `C:\\Palace_Idle_Sandbox\\source_mirror`, `C:\\Palace_Idle_Sandbox\\staging`).',
         "SELF-PATCHING, DISTRO BUILD & WEBSITE RELEASE PIPELINE INSTRUCTIONS (For Fairybread Council AIs):",
-        '- 1. Applying Live Bug Fixes (`/autopatch`): Read the exact target lines first with `[TOOL: read_symbol ...]` or `[TOOL: read_source_file ...]`, then emit an executable `[IDLE_PATCH file="<filename.py>" summary="<short description>"]\n<<<TARGET\nexact lines\n===REPLACE\nupdated lines\n>>>\n[/IDLE_PATCH]` block (never include line numbers inside `<<<TARGET`). Fairybread automatically syntax-checks, AST-validates, applies the patch, and syncs the mirror.',
-        '- 2. Promoting Staged Patches to Master Repo (`E:\\Visual_studio\\Palace`): Run `python E:\\Visual_studio\\Palace\\palace_promote.py --diff` to review changes, and `python E:\\Visual_studio\\Palace\\palace_promote.py --promote` to promote validated sandbox patches into `E:\\Visual_studio\\Palace` (with an automatic backup in `E:\\Visual_studio\\Palace_Backups`).',
-        '- 3. Updating Local Distros (`Setup.exe` & `.msix`), Website (`docs/index.html`, `docs/app.js`, `docs/verify.html`), and GitHub Releases: Run the single master pipeline command in `E:\\Visual_studio\\Palace`:',
+        '- 1. Applying Live Bug Fixes (`/autopatch`): Read the exact target lines first with `[TOOL: read_symbol ...]` or `[TOOL: read_source_file ...]`, verify with at least one peer via `[PATCH_REVIEW file="<filename.py>" verdict="CONFIRMED" reason="..."]`, then emit an executable `[IDLE_PATCH file="<filename.py>" summary="<short description>"]\n<<<TARGET\nexact lines\n===REPLACE\nupdated lines\n>>>\n[/IDLE_PATCH]` block (never include line numbers inside `<<<TARGET`). Fairybread automatically syntax-checks, AST-validates, applies the patch, and syncs the mirror.',
+        '- 2. Syncing All 4 Local Copies & Bumping the Website Version In-Chat: Emit `[TOOL: sync_release query="next"]` (to auto-bump the minor letter, e.g. `0.95i` -> `0.95j`, update `docs/index.html` and `docs/app.js`, and sync all 4 directories) or `[TOOL: sync_release]` (to sync all 4 directories at the current version).',
+        '- 3. Building Full 64-Bit Windows Installers (`Setup.exe` & `.msix`), `docs/verify.html`, and Publishing to GitHub Releases: Run the single master pipeline command in `E:\\Visual_studio\\Palace`:',
         '  `python palace_release_sync.py --version <NEXT_VER> --build-installers --publish-github-release --notes "<Release summary>"`',
         '  (Omit `--publish-github-release` for a local-only distro build, or use `[RUN_CMD cwd="E:\\Visual_studio\\Palace" summary="Build release & sync website"]python palace_release_sync.py --version <NEXT_VER> --build-installers[/RUN_CMD]` when authorized by the operator).',
         '  What `palace_release_sync.py` does automatically: bumps `FAIRYBREAD_VERSION` in `palace_config.py` and `fairybread_setup.iss`, updates `README.md`, `USER_GUIDE.md`, `docs/index.html`, and `docs/app.js`, compiles and syncs all local directories (`E:\\Visual_studio\\Palace`, `C:\\Palace_Live`, `C:\\Palace_Idle_Sandbox\\source_mirror`, `C:\\Palace_Idle_Sandbox\\staging`), builds 64-bit `Fairybread_v<VER>_Win_x64_Setup.exe`, `Fairybread_Developer_v<VER>_Win_x64_Setup.exe`, and `Fairybread_v<VER>_Win_x64_StoreUpload.msix` in `E:\\Visual_studio\\Palace\\dist\\`, updates `docs/verify.html` with the new SHA-256 hashes, and pushes to GitHub.',

@@ -397,7 +397,8 @@ def restore_full_backup_zip(
                 target = Path(config_path)
             elif arc_rel == "appdata/credentials.json":
                 if not same_machine:
-                    skipped_credentials = True
+                    if unlocked_vault is None:
+                        skipped_credentials = True
                     continue
                 target = (root / "credentials.json") if appdata_root is not None else (get_appdata_root() / "credentials.json")
             elif arc_rel.startswith("appdata/themes/"):
@@ -420,6 +421,8 @@ def restore_full_backup_zip(
             restored_count += 1
 
         # 4. Re-encrypt unlocked API keys into local machine's Windows DPAPI
+        email_password_restored = False
+        partial_warnings: list[str] = []
         if unlocked_vault is not None:
             api_keys = unlocked_vault.get("api_keys", {})
             if isinstance(api_keys, dict) and api_keys:
@@ -431,18 +434,39 @@ def restore_full_backup_zip(
                         restored_keys_count += 1
                 restored_count += 1
             email_pw = str(unlocked_vault.get("email_password") or "").strip()
-            if email_pw and Path(config_path).exists():
-                try:
-                    cfg_data = json.loads(Path(config_path).read_text(encoding="utf-8"))
-                    if isinstance(cfg_data, dict):
+            if email_pw:
+                cfg_path = Path(config_path)
+                if not cfg_path.exists():
+                    partial_warnings.append(
+                        "Email password present in vault, but palace_config.json does not exist to receive it."
+                    )
+                else:
+                    tmp_cfg = cfg_path.with_suffix(cfg_path.suffix + ".restore_tmp")
+                    try:
+                        cfg_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                        if not isinstance(cfg_data, dict):
+                            raise ValueError("palace_config.json root must be a JSON object")
                         email_block = cfg_data.get("email_and_notifications")
                         if not isinstance(email_block, dict):
                             email_block = cfg_data.get("email_settings")
                         if isinstance(email_block, dict):
                             email_block["password_dpapi"] = dpapi_encrypt(email_pw)
-                            Path(config_path).write_text(json.dumps(cfg_data, indent=2) + "\n", encoding="utf-8")
-                except Exception:
-                    pass
+                            tmp_cfg.write_text(json.dumps(cfg_data, indent=2) + "\n", encoding="utf-8")
+                            os.replace(tmp_cfg, cfg_path)
+                            email_password_restored = True
+                        else:
+                            partial_warnings.append(
+                                "Email password present in vault, but no email configuration section was found in palace_config.json."
+                            )
+                    except Exception as exc:
+                        try:
+                            tmp_cfg.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        raise RuntimeError(
+                            f"Partial restore: restored {restored_count} files and {restored_keys_count} API keys, "
+                            f"but failed to restore email password to {cfg_path}: {exc}"
+                        ) from exc
 
         return {
             "restored_files": restored_count,
@@ -450,5 +474,8 @@ def restore_full_backup_zip(
             "password_unlocked": unlocked_vault is not None,
             "same_machine": same_machine,
             "skipped_credentials": skipped_credentials,
+            "email_password_restored": email_password_restored,
+            "partial_restore": bool(partial_warnings),
+            "warnings": partial_warnings,
             "created_at": manifest.get("created_at", ""),
         }

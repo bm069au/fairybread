@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 import inspect
+from pathlib import Path
 import re
 from typing import Any, Callable, Optional
 from uuid import uuid4
@@ -1088,7 +1089,7 @@ Rules:
         roster = format_democratic_roster(list(peer_outputs.keys()))
         is_technical_q = _is_technical_or_code_request(question)
         plain_peer_rule = (
-            ""
+            "- Multi-Agent Redundancy & Structured Code Verification: When a peer identifies a bug or proposes a code fix / `[IDLE_PATCH]`, cross-check their exact target lines and logic against the Shared Verified Source Code Evidence Locker. Emit an explicit verification tag `[PATCH_REVIEW file=\"<filename.py>\" verdict=\"CONFIRMED\" reason=\"Verified lines X-Y and edge cases\"]` (or `verdict=\"HOLD\"` / `verdict=\"REJECTED\"` with the specific flaw). Never give a bare binary \"yes\" without citing the exact file, lines, and logic you verified.\n"
             if is_technical_q
             else "- Plain Non-Technical Language by Default: Keep explanations in clear, everyday, non-technical language (no source code blocks, raw regexes, internal filenames, or config keys) unless the user explicitly asked for technical/code detail.\n"
         )
@@ -1379,7 +1380,7 @@ Instructions:
         # Organic Approval & Auto-Deploy promotion (no /autopatch technical switches needed!)
         is_discussion_or_visual_query = bool(
             re.search(
-                r"\b(?:give\s+me\s+solutions|solutions\s+and\s+options|options\s+and\s+solutions|what\s+do\s+you\s+think|why\s+is|how\s+does|mock[- ]?up|graphic\s+mode|show\s+me\s+a\s+graphic)\b",
+                r"\b(?:give\s+me\s+solutions|solutions\s+and\s+options|options\s+and\s+solutions|what\s+do\s+you\s+think|why\s+is|how\s+does|mock[- ]?up|graphic\s+mode|show\s+me\s+a\s+graphic|do\s+not\s+apply|don't\s+apply|hold\s+off\s+on\s+applying|wait\s+for\s+confirmation|do\s+not\s+patch)\b",
                 cleaned_q or "",
                 re.IGNORECASE,
             )
@@ -2416,7 +2417,7 @@ Instructions:
                 if (f_vk or "model_overrides" in f_params) and eff_overrides:
                     f_kw["model_overrides"] = eff_overrides
                 if f_vk or "per_provider_timeout" in f_params:
-                    f_kw["per_provider_timeout"] = None if p_timeout is None else min(float(p_timeout), 120.0)
+                    f_kw["per_provider_timeout"] = 60.0 if p_timeout is None else min(float(p_timeout), 60.0)
                 if f_vk or "heartbeat_enabled" in f_params:
                     f_kw["heartbeat_enabled"] = hb_enabled
                 if f_vk or "heartbeat_interval_sec" in f_params:
@@ -2455,156 +2456,207 @@ Instructions:
             return "I checked internally, though I couldn't complete a full summary on that step. Please try rephrasing what you'd like me to do."
 
         shared_evidence_locker: list[str] = []
+
+        def _format_shared_evidence_locker(items: list[str], max_chars: int = 56000) -> str:
+            seen_headers: set[str] = set()
+            unique_blocks: list[str] = []
+            for raw_item in items:
+                clean_item = re.sub(r"^\[ON-DEMAND SOURCE CODE TOOL RESULT(?:\s*\(HOP 2\))?\]:\s*", "", (raw_item or "").strip())
+                sub_blocks = re.split(r"(?:^|\n)=== \[Tool #\d+/\d+\] ===\s*\n?", clean_item)
+                for sb in sub_blocks:
+                    sb_clean = sb.strip()
+                    if not sb_clean:
+                        continue
+                    first_line = sb_clean.splitlines()[0].strip()
+                    dedup_key = first_line if ("sha256:" in first_line or first_line.startswith("[")) else sb_clean[:240]
+                    if dedup_key not in seen_headers:
+                        seen_headers.add(dedup_key)
+                        unique_blocks.append(sb_clean)
+            joined = "\n\n".join(unique_blocks)
+            if len(joined) <= max_chars:
+                return joined
+            cut = joined.rfind("\n", 0, max_chars)
+            if cut < max_chars // 2:
+                cut = max_chars
+            return (
+                joined[:cut].rstrip()
+                + f"\n\n[SHARED EVIDENCE LOCKER BUDGET REACHED AT {max_chars:,} CHARS — "
+                "call [TOOL: read_source_file ...] for additional line ranges]"
+            )
+
+        from concurrent.futures import ThreadPoolExecutor as _ToolFollowupPool
         if is_autopatch:
             try:
-                from idle_service import execute_sandbox_tool
+                from idle_service import execute_all_code_tools_in_text, execute_sandbox_tool
                 from workspace_tools import execute_readonly_workspace_tools_in_text
                 from copy import copy as _copy_obj
-                for _p_name, _p_res in list(active_results.items()):
+
+                def _run_r1_autopatch_tools(item: tuple[str, ProviderResult]):
+                    _p_name, _p_res = item
                     if not _p_res.succeeded or _p_res.response is None:
-                        continue
+                        return _p_name, None, []
                     _p_txt = _p_res.response.text or ""
                     extra_tool_sections: list[str] = []
+                    locker_additions: list[str] = []
                     if "[TOOL:" in _p_txt:
-                        _t_out = execute_sandbox_tool(_p_txt)
+                        _t_out = execute_all_code_tools_in_text(_p_txt) or execute_sandbox_tool(_p_txt)
                         if _t_out:
                             extra_tool_sections.append(f"[ON-DEMAND SOURCE CODE TOOL RESULT]:\n{_t_out}")
-                            if _t_out not in shared_evidence_locker:
-                                shared_evidence_locker.append(_t_out)
+                            locker_additions.append(_t_out)
                     _p_upper = _p_txt.upper()
                     if "[FILE_LIST" in _p_upper or "[FILE_READ" in _p_upper:
                         _ws_out = execute_readonly_workspace_tools_in_text(_p_txt, project_folder=project_folder)
                         if _ws_out:
                             extra_tool_sections.append(f"[WORKSPACE READ TOOL RESULT]:\n{_ws_out}")
-                            if _ws_out not in shared_evidence_locker:
-                                shared_evidence_locker.append(_ws_out)
-                    if extra_tool_sections:
-                        # In-Round Tool Follow-Up Loop: if the agent called [TOOL: ...] in Round 1 without yet emitting
-                        # an [IDLE_PATCH], give it an immediate follow-up hop inside Round 1 with the retrieved code!
-                        joined_tools = "\n\n".join(extra_tool_sections)
-                        if "[IDLE_PATCH" not in _p_upper and not (cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set()):
-                            _hop1_prompt = (
-                                f"USER /AUTOPATCH REQUEST:\n{effective_question}\n\n"
-                                f"YOUR ROUND 1 TOOL CALLS & RETRIEVED VERBATIM SOURCE CODE:\n{_p_txt}\n\n{joined_tools[:28000]}\n\n"
-                                "Now that you have the exact verbatim source lines above, emit your complete, syntax-verified "
-                                "`[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]` block(s) with exact `<<<TARGET`, `===REPLACE`, and `>>>` markers "
-                                "(do NOT include line-number prefixes like '1234: ' inside `<<<TARGET`, and define any new helper methods you call)."
-                            )
-                            _hop1_res = _dispatch_internal_followup(_p_name, _hop1_prompt)
-                            if _hop1_res is not None and _hop1_res.succeeded and _hop1_res.response is not None and (_hop1_res.response.text or "").strip():
-                                _hop1_txt = _hop1_res.response.text or ""
-                                if "[TOOL:" in _hop1_txt:
-                                    _t2_out = execute_sandbox_tool(_hop1_txt)
-                                    if _t2_out and _t2_out not in shared_evidence_locker:
-                                        shared_evidence_locker.append(_t2_out)
-                                        joined_tools += f"\n\n[ON-DEMAND SOURCE CODE TOOL RESULT (HOP 2)]:\n{_t2_out}"
-                                _p_txt = f"{_p_txt}\n\n[Round 1 Post-Tool Patch Implementation]:\n{_hop1_txt}"
-                        _new_resp = _copy_obj(_p_res.response)
-                        _new_resp.text = f"{_p_txt}\n\n{joined_tools}"
-                        _new_res = _copy_obj(_p_res)
-                        _new_res.response = _new_resp
+                            locker_additions.append(_ws_out)
+                    if not extra_tool_sections:
+                        return _p_name, None, []
+                    joined_tools = "\n\n".join(extra_tool_sections)
+                    if "[IDLE_PATCH" not in _p_upper and not (cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set()):
+                        _hop1_prompt = (
+                            f"USER /AUTOPATCH REQUEST:\n{effective_question}\n\n"
+                            f"YOUR ROUND 1 TOOL CALLS & RETRIEVED VERBATIM SOURCE CODE:\n{_p_txt}\n\n{joined_tools[:42000]}\n\n"
+                            "Now that you have the exact verbatim source lines above, emit your complete, syntax-verified "
+                            "`[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]` block(s) with exact `<<<TARGET`, `===REPLACE`, and `>>>` markers "
+                            "(do NOT include line-number prefixes like '1234: ' inside `<<<TARGET`, and define any new helper methods you call)."
+                        )
+                        _hop1_res = _dispatch_internal_followup(_p_name, _hop1_prompt)
+                        if _hop1_res is not None and _hop1_res.succeeded and _hop1_res.response is not None and (_hop1_res.response.text or "").strip():
+                            _hop1_txt = _hop1_res.response.text or ""
+                            if "[TOOL:" in _hop1_txt:
+                                _t2_out = execute_all_code_tools_in_text(_hop1_txt) or execute_sandbox_tool(_hop1_txt)
+                                if _t2_out:
+                                    locker_additions.append(_t2_out)
+                                    joined_tools += f"\n\n[ON-DEMAND SOURCE CODE TOOL RESULT (HOP 2)]:\n{_t2_out}"
+                            _p_txt = f"{_p_txt}\n\n[Round 1 Post-Tool Patch Implementation]:\n{_hop1_txt}"
+                    _new_resp = _copy_obj(_p_res.response)
+                    _new_resp.text = f"{_p_txt}\n\n{joined_tools}"
+                    _new_res = _copy_obj(_p_res)
+                    _new_res.response = _new_resp
+                    return _p_name, _new_res, locker_additions
+
+                _ap_items = list(active_results.items())
+                with _ToolFollowupPool(max_workers=max(1, len(_ap_items))) as _pool:
+                    _ap_outcomes = list(_pool.map(_run_r1_autopatch_tools, _ap_items))
+                for _p_name, _new_res, _l_adds in _ap_outcomes:
+                    for _la in _l_adds:
+                        if _la and _la not in shared_evidence_locker:
+                            shared_evidence_locker.append(_la)
+                    if _new_res is not None:
                         active_results[_p_name] = _new_res
                         provider_results[_p_name] = _new_res
             except Exception:
                 pass
         else:
             from copy import copy as _copy_obj
-            for _p_name, _p_res in list(active_results.items()):
-                if not _p_res.succeeded or _p_res.response is None:
-                    continue
-                _p_txt = _p_res.response.text or ""
-                if not _has_internal_tool_tag(_p_txt):
-                    continue
-                if is_multi_agent_turn and _is_silent_pass_or_defer(_p_txt):
-                    continue
+            _r1_tool_candidates = [
+                (_p_name, _p_res)
+                for _p_name, _p_res in list(active_results.items())
+                if _p_res.succeeded
+                and _p_res.response is not None
+                and _has_internal_tool_tag(_p_res.response.text or "")
+                and not (is_multi_agent_turn and _is_silent_pass_or_defer(_p_res.response.text or ""))
+            ]
+            if _r1_tool_candidates:
                 if on_phase_status is not None:
                     try:
-                        on_phase_status({"event": "phase", "text": "Running built-in check and finishing reply…"})
+                        on_phase_status({"event": "phase", "text": f"Running built-in code/tool checks in parallel ({len(_r1_tool_candidates)} AIs)…"})
                     except Exception:
                         pass
-                _tool_out, _did_run = _execute_internal_agent_tools(
-                    _p_txt,
-                    user_question=effective_question,
-                    session_context=effective_session_context,
-                    project_folder=project_folder,
-                    allow_code_tools=bool(IS_DEVELOPER_EDITION),
-                )
-                if _did_run and _tool_out and (
-                    "[ON-DEMAND SOURCE CODE TOOL RESULT]" in _tool_out
-                    or "[WORKSPACE READ TOOL RESULT]" in _tool_out
-                ):
-                    if _tool_out not in shared_evidence_locker:
-                        shared_evidence_locker.append(_tool_out)
-                _clean_txt = ""
-                if not (cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set()):
-                    if _did_run and _tool_out:
-                        _lang_rule = (
-                            "- Answer accurately with exact technical detail, file names, function names, and line numbers when reviewing code or bugs.\n"
-                            if is_technical_turn
-                            else "- Reply ONLY in clear, everyday, non-technical language. Do NOT include source code blocks, regexes, internal filenames, config keys, or tool tags.\n"
-                        )
-                        _fu_prompt = (
-                            f"RECENT CONVERSATION:\n{effective_session_context or 'None'}\n\n"
-                            f"USER QUESTION:\n{effective_question}\n\n"
-                            f"YOUR INITIAL ANALYSIS & TOOL CALLS:\n{_p_txt}\n\n"
-                            f"LIVE INTERNAL RESULT:\n{_tool_out[:24_000]}\n\n"
-                            "Instructions:\n"
-                            "- Answer the user directly using ONLY the verified facts and exact code lines in the live result above.\n"
-                            f"{_lang_rule}"
-                            "- NEVER emit `[EMAIL_*]`, `[TOOL: ...]`, or `[FILE_*]` tags in this final reply."
-                        )
-                        _fu_res = _dispatch_internal_followup(_p_name, _fu_prompt)
-                        if _fu_res is not None and _fu_res.succeeded and _fu_res.response is not None:
-                            _fu_txt = _fu_res.response.text or ""
-                            if is_technical_turn and "[TOOL:" in _fu_txt:
-                                _t_hop2, _did_hop2 = _execute_internal_agent_tools(
-                                    _fu_txt,
-                                    user_question=effective_question,
-                                    session_context=effective_session_context,
-                                    project_folder=project_folder,
-                                    allow_code_tools=bool(IS_DEVELOPER_EDITION),
-                                )
-                                if _did_hop2 and _t_hop2:
-                                    if _t_hop2 not in shared_evidence_locker:
-                                        shared_evidence_locker.append(_t_hop2)
-                                    _hop2_res = _dispatch_internal_followup(
-                                        _p_name,
-                                        f"USER QUESTION:\n{effective_question}\n\n"
-                                        f"COMBINED VERIFIED CODE & TOOL RESULTS:\n{_tool_out[:14_000]}\n\n{_t_hop2[:14_000]}\n\n"
-                                        "Provide your complete findings using only the verified code above (no further `[TOOL: ...]` tags).",
+
+                def _run_r1_normal_tools(item: tuple[str, ProviderResult]):
+                    _p_name, _p_res = item
+                    _p_txt = _p_res.response.text or ""
+                    locker_additions: list[str] = []
+                    _tool_out, _did_run = _execute_internal_agent_tools(
+                        _p_txt,
+                        user_question=effective_question,
+                        session_context=effective_session_context,
+                        project_folder=project_folder,
+                        allow_code_tools=bool(IS_DEVELOPER_EDITION),
+                    )
+                    if _did_run and _tool_out and (
+                        "[ON-DEMAND SOURCE CODE TOOL RESULT]" in _tool_out
+                        or "[WORKSPACE READ TOOL RESULT]" in _tool_out
+                    ):
+                        locker_additions.append(_tool_out)
+                    _clean_txt = ""
+                    if not (cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set()):
+                        if _did_run and _tool_out:
+                            _lang_rule = (
+                                "- Answer accurately with exact technical detail, file names, function names, and line numbers when reviewing code or bugs.\n"
+                                if is_technical_turn
+                                else "- Reply ONLY in clear, everyday, non-technical language. Do NOT include source code blocks, regexes, internal filenames, config keys, or tool tags.\n"
+                            )
+                            _fu_prompt = (
+                                f"RECENT CONVERSATION:\n{effective_session_context or 'None'}\n\n"
+                                f"USER QUESTION:\n{effective_question}\n\n"
+                                f"YOUR INITIAL ANALYSIS & TOOL CALLS:\n{_p_txt}\n\n"
+                                f"LIVE INTERNAL RESULT:\n{_tool_out[:48_000]}\n\n"
+                                "Instructions:\n"
+                                "- Answer the user directly using ONLY the verified facts and exact code lines in the live result above.\n"
+                                f"{_lang_rule}"
+                                "- NEVER emit `[EMAIL_*]`, `[TOOL: ...]`, or `[FILE_*]` tags in this final reply."
+                            )
+                            _fu_res = _dispatch_internal_followup(_p_name, _fu_prompt)
+                            if _fu_res is not None and _fu_res.succeeded and _fu_res.response is not None:
+                                _fu_txt = _fu_res.response.text or ""
+                                if is_technical_turn and "[TOOL:" in _fu_txt:
+                                    _t_hop2, _did_hop2 = _execute_internal_agent_tools(
+                                        _fu_txt,
+                                        user_question=effective_question,
+                                        session_context=effective_session_context,
+                                        project_folder=project_folder,
+                                        allow_code_tools=bool(IS_DEVELOPER_EDITION),
                                     )
-                                    if _hop2_res is not None and _hop2_res.succeeded and _hop2_res.response is not None:
-                                        _fu_txt = _hop2_res.response.text or ""
-                            _clean_txt = _strip_internal_tool_plumbing(_fu_txt, keep_code_tools=False)
-                if not _clean_txt:
-                    _stripped = _strip_internal_tool_plumbing(_p_txt, keep_code_tools=False)
-                    if _tool_out:
-                        _clean_txt = _plain_tool_fallback_summary(_tool_out)
-                    elif _stripped:
-                        _clean_txt = _stripped
-                if _clean_txt:
-                    _new_resp = _copy_obj(_p_res.response)
-                    _new_resp.text = _clean_txt
-                    _new_res = _copy_obj(_p_res)
-                    _new_res.response = _new_resp
-                    active_results[_p_name] = _new_res
-                    provider_results[_p_name] = _new_res
-                    if _p_name not in round_one_ids:
-                        msg_id = str(uuid4())
-                        round_one_ids[_p_name] = msg_id
-                        msg = {
-                            "id": msg_id,
-                            "message_id": msg_id,
-                            "speaker_id": _p_name,
-                            "role": "assistant",
-                            "provider_id": _p_name,
-                            "model_id": getattr(_new_resp, "model", None) or "",
-                            "phase": "initial",
-                            "content": _format_speaker_bubble_text(_clean_txt),
-                        }
-                        speaker_messages.append(msg)
-                        if on_speaker_message is not None:
-                            on_speaker_message(msg)
+                                    if _did_hop2 and _t_hop2:
+                                        locker_additions.append(_t_hop2)
+                                        _hop2_res = _dispatch_internal_followup(
+                                            _p_name,
+                                            f"USER QUESTION:\n{effective_question}\n\n"
+                                            f"COMBINED VERIFIED CODE & TOOL RESULTS:\n{_tool_out[:28_000]}\n\n{_t_hop2[:28_000]}\n\n"
+                                            "Provide your complete findings using only the verified code above (no further `[TOOL: ...]` tags).",
+                                        )
+                                        if _hop2_res is not None and _hop2_res.succeeded and _hop2_res.response is not None:
+                                            _fu_txt = _hop2_res.response.text or ""
+                                _clean_txt = _strip_internal_tool_plumbing(_fu_txt, keep_code_tools=False)
+                    if not _clean_txt:
+                        _stripped = _strip_internal_tool_plumbing(_p_txt, keep_code_tools=False)
+                        if _tool_out:
+                            _clean_txt = _plain_tool_fallback_summary(_tool_out)
+                        elif _stripped:
+                            _clean_txt = _stripped
+                    return _p_name, _p_res, _clean_txt, locker_additions
+
+                with _ToolFollowupPool(max_workers=max(1, len(_r1_tool_candidates))) as _pool:
+                    _r1_outcomes = list(_pool.map(_run_r1_normal_tools, _r1_tool_candidates))
+                for _p_name, _p_res, _clean_txt, _l_adds in _r1_outcomes:
+                    for _la in _l_adds:
+                        if _la and _la not in shared_evidence_locker:
+                            shared_evidence_locker.append(_la)
+                    if _clean_txt:
+                        _new_resp = _copy_obj(_p_res.response)
+                        _new_resp.text = _clean_txt
+                        _new_res = _copy_obj(_p_res)
+                        _new_res.response = _new_resp
+                        active_results[_p_name] = _new_res
+                        provider_results[_p_name] = _new_res
+                        if _p_name not in round_one_ids:
+                            msg_id = str(uuid4())
+                            round_one_ids[_p_name] = msg_id
+                            msg = {
+                                "id": msg_id,
+                                "message_id": msg_id,
+                                "speaker_id": _p_name,
+                                "role": "assistant",
+                                "provider_id": _p_name,
+                                "model_id": getattr(_new_resp, "model", None) or "",
+                                "phase": "initial",
+                                "content": _format_speaker_bubble_text(_clean_txt),
+                            }
+                            speaker_messages.append(msg)
+                            if on_speaker_message is not None:
+                                on_speaker_message(msg)
 
         succeeded_initial = [
             name
@@ -2623,23 +2675,47 @@ Instructions:
 
         def _clip_peer_text(txt: str, limit: int = 4500) -> str:
             upper = (txt or "").upper()
-            # Structure-preserving clip: NEVER middle-chop source code tool outputs, [IDLE_PATCH] blocks, or [GENERATE_IMAGE] tags!
-            if is_autopatch or "[IDLE_PATCH" in upper or "[ON-DEMAND SOURCE CODE TOOL RESULT]" in upper:
+            # Structure-preserving clip: NEVER middle-chop source code analyses, tool outputs, [IDLE_PATCH] blocks, or [GENERATE_IMAGE] tags!
+            if (
+                is_autopatch
+                or is_technical_turn
+                or include_palace_code
+                or bool(shared_evidence_locker)
+                or "[IDLE_PATCH" in upper
+                or "[PATCH_REVIEW" in upper
+                or "[ON-DEMAND SOURCE CODE TOOL RESULT]" in upper
+                or "```" in (txt or "")
+            ):
                 code_limit = 32000
                 if len(txt) <= code_limit:
                     return txt
-                return txt[:code_limit] + "\n...[truncated after 32,000 chars]"
+                return txt[:24000] + "\n...[clipped after 24,000 chars; tail preserved below]...\n" + txt[-8000:]
             if len(txt) <= limit:
                 return txt
             if "[GENERATE_IMAGE" in upper:
                 return txt[:limit] + "\n...[truncated]...\n" + txt[-2200:] if len(txt) > limit + 2200 else txt
             return txt[:limit] + "\n...[truncated for peer deliberation]"
 
+        # Round safety cap: 0='Unlimited' is capped at 6; 1-5 respected as-is; anything else clamps to 6.
+        _round_cap = 6 if int(effective_max_rounds) == 0 else min(int(effective_max_rounds), 6)
         # Speed optimization: skip Round 2 if <= 1 substantive answer in Round 1 (unless live steering was injected)
-        if effective_max_rounds > 1 and len(succeeded_initial) >= 2 and (len(substantive_initial) >= 2 or has_live_steering):
+        if _round_cap > 1 and len(succeeded_initial) >= 2 and (len(substantive_initial) >= 2 or has_live_steering):
+            import re as _delib_re
+            _delib_seen_patch_sigs: set[str] = set()
+            for _init_res in active_results.values():
+                if _init_res.succeeded and _init_res.response is not None:
+                    for _pm in _delib_re.finditer(
+                        r'\[IDLE_PATCH\b[^\]]*\](.*?)\[/IDLE_PATCH\]',
+                        _init_res.response.text or "",
+                        _delib_re.IGNORECASE | _delib_re.DOTALL,
+                    ):
+                        _sig = _delib_re.sub(r'\s+', ' ', _pm.group(1) or "").strip().lower()
+                        if _sig:
+                            _delib_seen_patch_sigs.add(_sig)
+            _delib_prev_blockers = None
             active_names = list(succeeded_initial)
             prev_ids = list(round_one_ids.values())
-            for round_num in range(2, effective_max_rounds + 1):
+            for round_num in range(2, _round_cap + 1):
                 if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
                     break
                 peer_outputs = {
@@ -2657,7 +2733,7 @@ Instructions:
                         notes_joined = "\n".join(f"- {n}" for n in steering_state["notes"])
                         steered_q += f"\n\n[LIVE OPERATOR STEERING INSTRUCTIONS]:\n{notes_joined}"
                 if shared_evidence_locker:
-                    locker_txt = "\n\n".join(shared_evidence_locker)[:28000]
+                    locker_txt = _format_shared_evidence_locker(shared_evidence_locker, max_chars=56000)
                     steered_q += f"\n\n=== SHARED VERIFIED SOURCE CODE EVIDENCE LOCKER (All Round 1 Reads) ===\n{locker_txt}"
 
                 peer_prompt = self._build_peer_prompt(
@@ -2771,17 +2847,19 @@ Instructions:
                 peer_rounds.append(round_results)
                 if any(r.succeeded and r.response is not None for r in round_results.values()):
                     merged_results = dict(active_results)
-                    for r_name, r_val in round_results.items():
+
+                    def _run_r2_tools(item: tuple[str, ProviderResult]):
+                        r_name, r_val = item
                         if not r_val.succeeded or r_val.response is None:
-                            continue
+                            return r_name, r_val, "", []
                         txt = (r_val.response.text or "").strip()
+                        locker_additions: list[str] = []
                         if is_autopatch and "[TOOL:" in txt:
                             try:
-                                from idle_service import execute_sandbox_tool
-                                _r2_t_out = execute_sandbox_tool(txt)
+                                from idle_service import execute_all_code_tools_in_text, execute_sandbox_tool
+                                _r2_t_out = execute_all_code_tools_in_text(txt) or execute_sandbox_tool(txt)
                                 if _r2_t_out:
-                                    if _r2_t_out not in shared_evidence_locker:
-                                        shared_evidence_locker.append(_r2_t_out)
+                                    locker_additions.append(_r2_t_out)
                                     txt = f"{txt}\n\n[ON-DEMAND SOURCE CODE TOOL RESULT]:\n{_r2_t_out}"
                             except Exception:
                                 pass
@@ -2798,8 +2876,8 @@ Instructions:
                                 if (
                                     "[ON-DEMAND SOURCE CODE TOOL RESULT]" in _r2_tool_out
                                     or "[WORKSPACE READ TOOL RESULT]" in _r2_tool_out
-                                ) and _r2_tool_out not in shared_evidence_locker:
-                                    shared_evidence_locker.append(_r2_tool_out)
+                                ):
+                                    locker_additions.append(_r2_tool_out)
                                 _r2_rule = (
                                     "Complete your Round 2 peer critique and verification using the exact file names, line numbers, and code facts above (without emitting new `[TOOL: ...]` tags)."
                                     if is_technical_turn
@@ -2807,12 +2885,23 @@ Instructions:
                                 )
                                 _r2_fu = _dispatch_internal_followup(
                                     r_name,
-                                    f"USER QUESTION:\n{effective_question}\n\nYOUR ROUND 2 DRAFT:\n{txt}\n\nLIVE INTERNAL RESULT:\n{_r2_tool_out[:18_000]}\n\n"
+                                    f"USER QUESTION:\n{effective_question}\n\nYOUR ROUND 2 DRAFT:\n{txt}\n\nLIVE INTERNAL RESULT:\n{_r2_tool_out[:36_000]}\n\n"
                                     f"{_r2_rule}",
                                 )
                                 if _r2_fu is not None and _r2_fu.succeeded and _r2_fu.response is not None:
                                     _r2_clean = _strip_internal_tool_plumbing(_r2_fu.response.text or "", keep_code_tools=False)
                             txt = _r2_clean or _strip_internal_tool_plumbing(txt, keep_code_tools=False) or _plain_tool_fallback_summary(_r2_tool_out)
+                        return r_name, r_val, txt, locker_additions
+
+                    _r2_items = list(round_results.items())
+                    with _ToolFollowupPool(max_workers=max(1, len(_r2_items))) as _pool:
+                        _r2_outcomes = list(_pool.map(_run_r2_tools, _r2_items))
+                    for r_name, r_val, txt, _l_adds in _r2_outcomes:
+                        if not r_val.succeeded or r_val.response is None:
+                            continue
+                        for _la in _l_adds:
+                            if _la and _la not in shared_evidence_locker:
+                                shared_evidence_locker.append(_la)
                         if txt.upper() not in {"[PASS]", "PASS"}:
                             prev_res = merged_results.get(r_name)
                             prev_txt = (
@@ -2835,6 +2924,139 @@ Instructions:
                                 merged_results[r_name] = r_val
                     active_results = merged_results
                     prev_ids = current_round_ids
+
+                    # Domain-Agnostic Needs-Based Convergence Engine
+                    if round_num < _round_cap:
+                        _round_texts: dict[str, str] = {}
+                        for _n, _rv in round_results.items():
+                            if not _rv.succeeded or _rv.response is None:
+                                continue
+                            _clean = (_rv.response.text or "").strip()
+                            if not _clean:
+                                continue
+                            if _clean.upper() in {"[PASS]", "PASS"} or _is_silent_pass_or_defer(_clean):
+                                continue
+                            _round_texts[_n] = _clean
+
+                        # Drop peers that silently passed or failed this round
+                        active_names = [n for n in active_names if n in _round_texts]
+                        if len(active_names) < 2:
+                            break
+
+                        _has_hold = False
+                        _has_confirm = False
+                        _has_reject = False
+                        _has_rebuttal = False
+                        _new_files: dict[str, set[str]] = {}
+                        _confirmed_files: set[str] = set()
+
+                        for _n in active_names:
+                            _txt = _round_texts[_n]
+                            _low = _txt.lower()
+                            if (
+                                "[hold]" in _low
+                                or 'verdict="hold"' in _low
+                                or "verdict='hold'" in _low
+                                or "verdict=hold" in _low
+                            ):
+                                _has_hold = True
+                            if (
+                                "[confirmed]" in _low
+                                or 'verdict="confirmed"' in _low
+                                or "verdict='confirmed'" in _low
+                                or "verdict=confirmed" in _low
+                            ):
+                                _has_confirm = True
+                            if (
+                                "[rejected]" in _low
+                                or 'verdict="rejected"' in _low
+                                or "verdict='rejected'" in _low
+                                or "verdict=rejected" in _low
+                            ):
+                                _has_reject = True
+                            if (
+                                "[rebuttal]" in _low
+                                or "[dispute]" in _low
+                                or "[contested]" in _low
+                                or "i disagree" in _low
+                                or "i must disagree" in _low
+                                or "i strongly disagree" in _low
+                                or "cannot confirm" in _low
+                                or "materially wrong" in _low
+                                or "factually incorrect" in _low
+                                or "still unresolved" in _low
+                            ):
+                                _has_rebuttal = True
+                            for _pm in _delib_re.finditer(
+                                r'\[IDLE_PATCH\b([^\]]*)\](.*?)\[/IDLE_PATCH\]',
+                                _txt,
+                                _delib_re.IGNORECASE | _delib_re.DOTALL,
+                            ):
+                                _hdr = _pm.group(1) or ""
+                                _body = _pm.group(2) or ""
+                                _sig = _delib_re.sub(r'\s+', ' ', _body).strip().lower()
+                                if not _sig or _sig in _delib_seen_patch_sigs:
+                                    continue
+                                _fm = _delib_re.search(
+                                    r'file\s*=\s*["\']([^"\']+)["\']',
+                                    _hdr,
+                                    _delib_re.IGNORECASE,
+                                )
+                                _fname = _fm.group(1).strip().lower() if _fm else ""
+                                _new_files.setdefault(_fname, set()).add(_n)
+                            for _prm in _delib_re.finditer(
+                                r'\[PATCH_REVIEW\b([^\]]*)\]',
+                                _txt,
+                                _delib_re.IGNORECASE,
+                            ):
+                                _attrs = _prm.group(1) or ""
+                                _fm = _delib_re.search(
+                                    r'file\s*=\s*["\']([^"\']+)["\']',
+                                    _attrs,
+                                    _delib_re.IGNORECASE,
+                                )
+                                _vm = _delib_re.search(
+                                    r'verdict\s*=\s*["\']?([A-Za-z]+)',
+                                    _attrs,
+                                    _delib_re.IGNORECASE,
+                                )
+                                if _fm and _vm and _vm.group(1).upper() == "CONFIRMED":
+                                    _confirmed_files.add(_fm.group(1).strip().lower())
+
+                        # Mark every sig seen this round so we don't retrigger next round
+                        for _n in active_names:
+                            for _pm in _delib_re.finditer(
+                                r'\[IDLE_PATCH\b[^\]]*\](.*?)\[/IDLE_PATCH\]',
+                                _round_texts[_n],
+                                _delib_re.IGNORECASE | _delib_re.DOTALL,
+                            ):
+                                _sig = _delib_re.sub(r'\s+', ' ', _pm.group(1) or "").strip().lower()
+                                if _sig:
+                                    _delib_seen_patch_sigs.add(_sig)
+
+                        _unconfirmed_new = {
+                            _f for _f in _new_files
+                            if _f and _f not in _confirmed_files
+                        }
+
+                        _needs_another = bool(
+                            _has_hold
+                            or (_has_confirm and _has_reject)
+                            or _has_rebuttal
+                            or _unconfirmed_new
+                        )
+
+                        _blockers = (
+                            frozenset(active_names),
+                            _has_hold,
+                            _has_confirm and _has_reject,
+                            _has_rebuttal,
+                            frozenset(_unconfirmed_new),
+                        )
+
+                        if not _needs_another or _blockers == _delib_prev_blockers:
+                            break
+                        _delib_prev_blockers = _blockers
                 else:
                     break
 
@@ -2875,7 +3097,7 @@ Instructions:
                 except Exception:
                     pass
         if shared_evidence_locker and not is_autopatch:
-            locker_syn = "\n\n".join(shared_evidence_locker)[:24000]
+            locker_syn = _format_shared_evidence_locker(shared_evidence_locker, max_chars=56000)
             synth_question += f"\n\n=== SHARED VERIFIED SOURCE CODE EVIDENCE LOCKER (Retrieved by Council Tools) ===\n{locker_syn}"
         if is_autopatch:
             synth_question += (
@@ -2948,9 +3170,12 @@ Instructions:
                 except Exception:
                     pass
             is_visual_turn = (
-                drawing_mode != "none"
-                or bool(_VISUAL_TOPIC_RE.search(q_no_att))
-                or has_prior_image_context
+                not is_autopatch
+                and not is_technical_turn
+                and (
+                    drawing_mode != "none"
+                    or bool(_VISUAL_TOPIC_RE.search(q_no_att))
+                )
             )
             if (
                 not is_visual_turn
@@ -3115,6 +3340,59 @@ Instructions:
                             if clean_ln not in rejection_notes:
                                 rejection_notes.append(clean_ln)
 
+                def _has_multi_agent_patch_confirmation(patch_text: str, proposer_name: str) -> tuple[bool, str]:
+                    if len(succeeded_initial) < 2 or is_terse_patch_confirmation(cleaned_q) or explicit_autopatch_requested:
+                        return True, "confirmed"
+                    target_files = [
+                        Path(m.strip()).name.lower()
+                        for m in re.findall(r'\[IDLE_PATCH\s+file="([^"]+)"', patch_text or "", flags=re.IGNORECASE)
+                        if m.strip()
+                    ]
+                    if not target_files:
+                        return True, "no_target_files"
+                    for t_file in dict.fromkeys(target_files):
+                        confirming_providers: set[str] = {proposer_name.lower()}
+                        hold_providers: set[str] = set()
+                        for _peer_n, _peer_r in active_results.items():
+                            if not _peer_r.succeeded or _peer_r.response is None:
+                                continue
+                            _pn_low = _peer_n.lower()
+                            _ptxt = _peer_r.response.text or ""
+                            _p_low = _ptxt.lower()
+                            _r2_part = (
+                                _ptxt.split("[Round 2 Peer Deliberation / Refinement]:", 1)[1]
+                                if "[Round 2 Peer Deliberation / Refinement]:" in _ptxt
+                                else _ptxt
+                            )
+                            _r2_low = _r2_part.lower()
+                            if re.search(
+                                r'(?:verdict\s*=\s*"(?:hold|reject)|do\s+not\s+apply|hold\s+(?:application|patch|off)|wait\s+for\s+(?:a\s+second|confirmation))',
+                                _r2_low,
+                            ):
+                                hold_providers.add(_pn_low)
+                                continue
+                            if _pn_low == proposer_name.lower():
+                                continue
+                            if re.search(rf'\[idle_patch\s+file="[^"]*{re.escape(t_file)}"', _p_low):
+                                confirming_providers.add(_pn_low)
+                            elif t_file in _r2_low and (
+                                "[patch_review" in _r2_low
+                                or "verdict=\"confirmed\"" in _r2_low
+                                or "[vote:" in _r2_low
+                                or "confirm" in _r2_low
+                                or "verified" in _r2_low
+                                or f"agree with {proposer_name.lower()}" in _r2_low
+                            ):
+                                confirming_providers.add(_pn_low)
+                            elif f"[vote: {proposer_name.lower()}]" in _r2_low:
+                                confirming_providers.add(_pn_low)
+                        if len(confirming_providers) < 2:
+                            return (
+                                False,
+                                f"⏸ **Multi-Agent Redundancy Gate**: Patch for `{t_file}` proposed by `{proposer_name}` is staged for peer review — awaiting confirmation from at least one additional AI provider before applying.",
+                            )
+                    return True, "confirmed"
+
                 if synthesis and synthesis.text and "[IDLE_PATCH" in synthesis.text.upper():
                     cleaned_syn, applied_files, autopatch_summary = execute_live_autopatches_in_text(
                         synthesis.text, author="council_autopatch"
@@ -3122,27 +3400,36 @@ Instructions:
                     synthesis.text = cleaned_syn
                     _collect_rejections(cleaned_syn)
 
-                if not applied_files or rejection_notes:
-                    # Pick the single best peer patch (most hunks) to complete or replace partial synthesis patches
-                    best_peer_patch: tuple[int, str, str] | None = None
-                    for _p_name, _p_res in active_results.items():
-                        if _p_res.succeeded and _p_res.response and "[IDLE_PATCH" in (_p_res.response.text or "").upper():
-                            _p_txt = _p_res.response.text or ""
-                            # Prefer Round 2 peer refinement block if present
-                            if "[Round 2 Peer Deliberation / Refinement]:" in _p_txt:
-                                _p_txt = _p_txt.split("[Round 2 Peer Deliberation / Refinement]:", 1)[1]
-                            _h_cnt = _p_txt.count("<<<TARGET")
-                            if best_peer_patch is None or _h_cnt > best_peer_patch[0]:
-                                best_peer_patch = (_h_cnt, _p_name, _p_txt)
-                    if best_peer_patch is not None:
-                        _, _bp_name, _bp_txt = best_peer_patch
+                # Also apply any peer-confirmed Round 2 [IDLE_PATCH] blocks targeting files/hunks omitted by synthesis.text
+                peer_patch_candidates: list[tuple[int, str, str]] = []
+                for _p_name, _p_res in active_results.items():
+                    if _p_res.succeeded and _p_res.response and "[IDLE_PATCH" in (_p_res.response.text or "").upper():
+                        _p_txt = _p_res.response.text or ""
+                        if "[Round 2 Peer Deliberation / Refinement]:" in _p_txt:
+                            _p_txt = _p_txt.split("[Round 2 Peer Deliberation / Refinement]:", 1)[1]
+                        _h_cnt = _p_txt.count("<<<TARGET")
+                        if _h_cnt > 0:
+                            peer_patch_candidates.append((_h_cnt, _p_name, _p_txt))
+                peer_patch_candidates.sort(key=lambda x: x[0], reverse=True)
+                for _, _bp_name, _bp_txt in peer_patch_candidates:
+                    _bp_files = [
+                        Path(m.strip()).name
+                        for m in re.findall(r'\[IDLE_PATCH\s+file="([^"]+)"', _bp_txt, flags=re.IGNORECASE)
+                        if m.strip()
+                    ]
+                    if applied_files and not rejection_notes and all(f in applied_files for f in _bp_files):
+                        continue
+                    _peer_ok, _hold_note = _has_multi_agent_patch_confirmation(_bp_txt, _bp_name)
+                    if not _peer_ok:
+                        if synthesis and synthesis.text and _hold_note not in synthesis.text:
+                            synthesis.text += f"\n\n---\n{_hold_note}"
+                    else:
                         _c_txt, _af, _asum = execute_live_autopatches_in_text(
                             _bp_txt,
                             author=f"{_bp_name}_autopatch",
                             sync_before_apply=(not applied_files),
                         )
                         if _af:
-                            # Clear prior rejection_notes if the peer patch succeeded without new rejections
                             new_rejs = [
                                 ln.strip()
                                 for ln in (_c_txt or "").splitlines()
@@ -3155,7 +3442,7 @@ Instructions:
                             for _f_i in _af:
                                 if _f_i not in applied_files:
                                     applied_files.append(_f_i)
-                            autopatch_summary = _asum
+                            autopatch_summary = f"{autopatch_summary}; {_asum}".strip("; ") if autopatch_summary else _asum
                             if synthesis and synthesis.text:
                                 synthesis.text += f"\n\n---\n✓ **Verified & Staged Patch ({_bp_name} → {', '.join(_af)})**: {_asum}"
 
