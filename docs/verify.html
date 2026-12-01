@@ -18,14 +18,14 @@
 </style>
 </head>
 <body>
-  <h1>🛡 Verify Your Fairybread Download (v0.95j)</h1>
+  <h1>🛡 Verify Your Fairybread Download (v0.95k)</h1>
   <p class="muted">100% local verification in your browser using Web Crypto SHA-256 — nothing is uploaded anywhere.</p>
   <div id="dropZone" class="drop">
     <strong>Drop your downloaded <code>.exe</code> or <code>.msix</code> here</strong><br><br>
     <input type="file" id="fileInput">
   </div>
   <div id="result"></div>
-  <h3>Official v0.95j Release SHA-256 Hashes</h3>
+  <h3>Official v0.95k Release SHA-256 Hashes</h3>
   <p class="muted">Ed25519 Public Key: <code>eQdJg8kz/l271ID/hC7u8dhEO2+OuJV9UTGSq3QHqW8=</code></p>
   <table>
     <thead><tr><th>File</th><th>Official SHA-256</th></tr></thead>
@@ -34,19 +34,19 @@
 <script>
 const OFFICIAL = [
   {
-    "name": "Fairybread_v0.95j_Win_x64_Setup.exe",
-    "sha256": "cbd3637ca9dff86b084aaaaebe7ee1bf0860c8634b2971ab9fa7c2bf6863616b",
-    "size": 127286439
+    "name": "Fairybread_v0.95k_Win_x64_Setup.exe",
+    "sha256": "5ec0f35608e367eb6a78fed5bf3f443cd5ce9df1dc41ae187149bb0f054a8974",
+    "size": 127446041
   },
   {
-    "name": "Fairybread_v0.95j_Win_x64_StoreUpload.msix",
-    "sha256": "08ef849fa407783ed6f3463110e2b732982f6108aaf26e29fd3f5586513dcf0c",
-    "size": 138548752
+    "name": "Fairybread_v0.95k_Win_x64_StoreUpload.msix",
+    "sha256": "4ea9760c4c57b2d0d82c3bc3bc5c04ff477fa20b2659d72b4cafe4fbdef0d95e",
+    "size": 138685084
   },
   {
-    "name": "Fairybread_Developer_v0.95j_Win_x64_Setup.exe",
-    "sha256": "f70e310e6decd9965db4e8cebcc8fefc78ba6298434de54483a8d90d99e52130",
-    "size": 128484098
+    "name": "Fairybread_Developer_v0.95k_Win_x64_Setup.exe",
+    "sha256": "48b072037be7a2bba2131bf72bb4d99288e16adb7398c1a764e900fdec987665",
+    "size": 128698139
   }
 ];
 const tbody = document.getElementById('hashTable');
@@ -65,7 +65,7 @@ async function checkFile(file) {
   if (match) {
     res.innerHTML = `<div class="ok"><strong>✓ VERIFIED OFFICIAL FAIRYBREAD RELEASE</strong><br>Matches <code>${match.name}</code><br>SHA-256: <code>${hex}</code></div>`;
   } else {
-    res.innerHTML = `<div class="bad"><strong>⚠ UNRECOGNIZED OR MODIFIED FILE</strong><br>Your file's SHA-256 did not match any official v0.95j build.<br>Computed SHA-256: <code>${hex}</code></div>`;
+    res.innerHTML = `<div class="bad"><strong>⚠ UNRECOGNIZED OR MODIFIED FILE</strong><br>Your file's SHA-256 did not match any official v0.95k build.<br>Computed SHA-256: <code>${hex}</code></div>`;
   }
 }
 const dz = document.getElementById('dropZone');

@@ -739,14 +739,17 @@ class VoiceCompanion:
         self.credential_store = credential_store
         self._injected_llm = llm_callable
         self._history: list[tuple[str, str]] = []
+        self._compacted_summary: str = ""
         self._recent_closers: list[str] = []
-        self._lock_history_limit = 10
+        self._lock_history_limit = 220
         self._last_models: dict[str, str] = {}
         self._last_requested_provider: str = ""
         self._candidate_skip_reasons: list[str] = []
+        self.temp_provider_override: str = ""
 
     def reset(self) -> None:
         self._history.clear()
+        self._compacted_summary = ""
         self._recent_closers.clear()
 
     def _build_provider_candidates(
@@ -756,6 +759,8 @@ class VoiceCompanion:
         preferred_provider: str = "",
         fallback_provider: str = "",
         model_override: str = "",
+        question: str = "",
+        recent_topic_text: str = "",
     ) -> list[tuple[str, Callable[..., str]]]:
         self._last_models = {}
         self._candidate_skip_reasons = []
@@ -776,12 +781,35 @@ class VoiceCompanion:
             v_cfg = load_voice_settings(self.config_path)
         except Exception:
             v_cfg = {}
-        pref = (preferred_provider or str(v_cfg.get("voice_llm_provider") or "auto")).strip().lower() or "auto"
+        pref = (
+            str(getattr(self, "temp_provider_override", "") or "").strip().lower()
+            or preferred_provider
+            or str(v_cfg.get("voice_llm_provider") or "auto")
+        ).strip().lower() or "auto"
         fb = (fallback_provider or str(v_cfg.get("voice_llm_fallback") or "auto")).strip().lower() or "auto"
         explicit_set = {x for x in (pref, fb) if x not in {"", "auto", "none"}}
         ov_model = (model_override or str(v_cfg.get("voice_model_override") or "")).strip()
         v_tier = "auto" if bool(v_cfg.get("auto_model_tiering", False)) else str(v_cfg.get("voice_model_tier") or "intermediate").strip().lower()
-        from palace_config import resolve_model_for_tier
+        from palace_config import resolve_model_for_thinking_range, resolve_model_for_tier
+
+        use_range = ("voice_min_thinking_tick" in v_cfg or "voice_max_thinking_tick" in v_cfg) and not ov_model
+        min_t = int(v_cfg.get("voice_min_thinking_tick", 3) or 3)
+        max_t = int(v_cfg.get("voice_max_thinking_tick", max(min_t, 4)) or max(min_t, 4))
+        lock_m = bool(v_cfg.get("voice_lock_single_model", False))
+
+        def _resolve_provider_tier_model(p_slug: str) -> str:
+            if use_range:
+                m_id, _tk, _sh = resolve_model_for_thinking_range(
+                    p_slug,
+                    min_tick=min_t,
+                    max_tick=max_t,
+                    lock_single_model=lock_m,
+                    question=question,
+                    recent_topic_text=recent_topic_text,
+                )
+                if m_id:
+                    return m_id
+            return resolve_model_for_tier(p_slug, v_tier, question=question, recent_topic_text=recent_topic_text)
 
         def _is_usable(pname: str) -> bool:
             return (pname in enabled) or (not enabled) or (pname in explicit_set)
@@ -804,15 +832,16 @@ class VoiceCompanion:
 
         by_name: dict[str, Callable[..., str]] = {}
 
-        # DeepSeek (fast, natural, zero-bloat conversational routing; skip reasoner in talk_only unless pinned)
+        # DeepSeek (fast, natural, zero-bloat conversational routing; respects dynamic thinking range)
         ds_key = store.get_api_key("deepseek")
         if ds_key and _is_usable("deepseek"):
+            tier_ds = _resolve_provider_tier_model("deepseek")
             ds_model = (
-                ov_model if (ov_model and pref == "deepseek") else str((p_cfgs.get("deepseek") or {}).get("model") or "deepseek-chat").strip()
+                ov_model if (ov_model and pref == "deepseek") else (tier_ds or str((p_cfgs.get("deepseek") or {}).get("model") or "deepseek-chat").strip())
             ) or "deepseek-chat"
-            if talk_only and not (ov_model and pref == "deepseek") and "reasoner" in ds_model.lower():
+            if talk_only and not (ov_model and pref == "deepseek") and not use_range and "reasoner" in ds_model.lower():
                 ds_model = "deepseek-chat"
-            elif talk_only and not (ov_model and pref == "deepseek") and "v4-pro" in ds_model.lower():
+            elif talk_only and not (ov_model and pref == "deepseek") and not use_range and "v4-pro" in ds_model.lower():
                 ds_model = "deepseek-flash"
             self._last_models["deepseek"] = ds_model
 
@@ -840,21 +869,21 @@ class VoiceCompanion:
 
             by_name["deepseek"] = _call_deepseek
 
-        # Gemini (defaults to selected tier e.g. Intermediate gemini-3.8-flash / 2.5-flash in Talk Mode instead of burning Neon unless Heavy tier is selected)
+        # Gemini (respects dynamic thinking range / selected tier)
         gem_key = store.get_api_key("gemini")
         if gem_key and _is_usable("gemini"):
             gem_cfg_model = str((p_cfgs.get("gemini") or {}).get("model") or "").strip()
-            tier_gem = resolve_model_for_tier("gemini", v_tier)
+            tier_gem = _resolve_provider_tier_model("gemini")
             if ov_model and (pref in {"gemini", "auto"} or not preferred_provider):
                 gem_models = [ov_model, tier_gem, "gemini-2.5-flash", "gemini-3.8-flash", "gemini-4-neon"]
             else:
                 gem_models = [tier_gem] if tier_gem else []
                 if gem_cfg_model and (v_tier == "heavy" or not talk_only):
-                    if talk_only and gem_cfg_model.lower() == "gemini-4-carbon":
+                    if talk_only and gem_cfg_model.lower() == "gemini-4-carbon" and not use_range:
                         gem_models.append("gemini-4-neon")
                     else:
                         gem_models.append(gem_cfg_model)
-                for fb_gem in ("gemini-2.5-flash", "gemini-3.8-flash", "gemini-4-neon", "gemini-4-hydrogen"):
+                for fb_gem in ("gemini-2.5-flash", "gemini-3.8-flash", "gemini-4-neon"):
                     if fb_gem not in gem_models:
                         gem_models.append(fb_gem)
             gem_models = list(dict.fromkeys(m for m in gem_models if m))
@@ -907,11 +936,11 @@ class VoiceCompanion:
 
             by_name["gemini"] = _call_gemini
 
-        # OpenAI (Respects selected Voice Model Tier: light=gpt-5-mini, intermediate=gpt-6-luna, heavy=gpt-6.2-sol)
+        # OpenAI (Respects dynamic thinking range / selected Voice Model Tier)
         oai_key = store.get_api_key("openai")
         if oai_key and _is_usable("openai"):
             cfg_oai = str((p_cfgs.get("openai") or {}).get("model") or "").strip()
-            tier_oai = resolve_model_for_tier("openai", v_tier)
+            tier_oai = _resolve_provider_tier_model("openai")
             oai_models: list[str] = []
             if ov_model and (pref in {"openai", "auto"} or not preferred_provider):
                 oai_models.append(ov_model)
@@ -1061,8 +1090,9 @@ class VoiceCompanion:
         qwen_key = store.get_api_key("qwen")
         if qwen_key and _is_usable("qwen"):
             qwen_cfg = p_cfgs.get("qwen") or {}
+            tier_qwen = _resolve_provider_tier_model("qwen")
             qwen_model = (
-                ov_model if (ov_model and pref == "qwen") else str(qwen_cfg.get("model") or "Qwen/Qwen3.8-27B").strip()
+                ov_model if (ov_model and pref == "qwen") else (tier_qwen or str(qwen_cfg.get("model") or "Qwen/Qwen3.8-27B").strip())
             ) or "Qwen/Qwen3.8-27B"
             qwen_base = str(qwen_cfg.get("base_url") or "https://api.deepinfra.com/v1/openai").strip()
             self._last_models["qwen"] = qwen_model
@@ -1096,8 +1126,9 @@ class VoiceCompanion:
         # Cohere (command-a / command-r)
         coh_key = store.get_api_key("cohere")
         if coh_key and _is_usable("cohere"):
+            tier_coh = _resolve_provider_tier_model("cohere")
             coh_model = (
-                ov_model if (ov_model and pref == "cohere") else str((p_cfgs.get("cohere") or {}).get("model") or "command-a-03-2025").strip()
+                ov_model if (ov_model and pref == "cohere") else (tier_coh or str((p_cfgs.get("cohere") or {}).get("model") or "command-a-03-2025").strip())
             ) or "command-a-03-2025"
             self._last_models["cohere"] = coh_model
 
@@ -1124,8 +1155,9 @@ class VoiceCompanion:
         # Mistral
         mis_key = store.get_api_key("mistral")
         if mis_key and _is_usable("mistral"):
+            tier_mis = _resolve_provider_tier_model("mistral")
             mis_model = (
-                ov_model if (ov_model and pref == "mistral") else str((p_cfgs.get("mistral") or {}).get("model") or "mistral-small-latest").strip()
+                ov_model if (ov_model and pref == "mistral") else (tier_mis or str((p_cfgs.get("mistral") or {}).get("model") or "mistral-small-latest").strip())
             ) or "mistral-small-latest"
             self._last_models["mistral"] = mis_model
 
@@ -1152,10 +1184,11 @@ class VoiceCompanion:
         # xAI (Grok) — high-EQ companion & unfiltered conversational banter (Claude intentionally excluded from voice bonding)
         xai_key = store.get_api_key("xai") or store.get_api_key("grok")
         if xai_key and (_is_usable("xai") or _is_usable("grok") or pref in {"xai", "grok"}):
+            tier_xai = _resolve_provider_tier_model("xai")
             xai_cfg_m = (
                 ov_model
                 if (ov_model and pref in {"xai", "grok"})
-                else str(((p_cfgs.get("xai") or p_cfgs.get("grok") or {}).get("model")) or "grok-3").strip()
+                else (tier_xai or str(((p_cfgs.get("xai") or p_cfgs.get("grok") or {}).get("model")) or "grok-3").strip())
             ) or "grok-3"
             xai_models = tuple(dict.fromkeys([xai_cfg_m, "grok-4", "grok-3", "grok-3-mini", "grok-2-latest"]))
             self._last_models["xai"] = xai_models[0]
@@ -1283,12 +1316,16 @@ class VoiceCompanion:
         system_prompt: str = "",
         history_messages: list[dict[str, str]] | None = None,
         low_latency: bool = True,
+        question: str = "",
+        recent_topic_text: str = "",
     ) -> tuple[str, str, str, str, bool, str]:
         cands = self._build_provider_candidates(
             talk_only=talk_only,
             preferred_provider=preferred_provider,
             fallback_provider=fallback_provider,
             model_override=model_override,
+            question=question or prompt_text,
+            recent_topic_text=recent_topic_text,
         )
         req_p = self._last_requested_provider or (cands[0][0] if cands else "")
         errors: list[str] = list(getattr(self, "_candidate_skip_reasons", []) or [])
@@ -1327,7 +1364,13 @@ class VoiceCompanion:
     def _remember(self, user_text: str, spoken_reply: str) -> None:
         self._history.append((user_text, spoken_reply))
         if len(self._history) > self._lock_history_limit:
+            overflow = self._history[: len(self._history) - self._lock_history_limit]
             self._history = self._history[-self._lock_history_limit :]
+            # Antigravity / ChatGPT style zero-amnesia rolling compaction of older turns
+            chunk_lines = [f"U: {u[:140]} -> A: {a[:180]}" for u, a in overflow if u or a]
+            if chunk_lines:
+                merged_sum = (self._compacted_summary + "\n" + "\n".join(chunk_lines)).strip()
+                self._compacted_summary = merged_sum[-8000:]
         sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", (spoken_reply or "").strip()) if s.strip()]
         if sents:
             self._recent_closers.append(sents[-1])
@@ -1377,9 +1420,18 @@ class VoiceCompanion:
         )
         return VoiceCompanionDecision(action="chat", spoken_reply=reply, provider_used="fallback")
 
-    def _structured_history_messages(self) -> list[dict[str, str]]:
+    def _structured_history_messages(self, max_turns: int = 35, max_chars: int = 64000) -> list[dict[str, str]]:
         msgs: list[dict[str, str]] = []
-        for u_prev, a_prev in self._history[-6:]:
+        slice_turns = self._history[-max(4, int(max_turns or 35)):]
+        total_chars = 0
+        rev_pairs: list[tuple[str, str]] = []
+        for u_prev, a_prev in reversed(slice_turns):
+            pair_len = len(u_prev or "") + len(a_prev or "")
+            if rev_pairs and (total_chars + pair_len) > max(4000, int(max_chars or 64000)):
+                break
+            rev_pairs.append((u_prev, a_prev))
+            total_chars += pair_len
+        for u_prev, a_prev in reversed(rev_pairs):
             if u_prev:
                 msgs.append({"role": "user", "content": u_prev})
             if a_prev:
@@ -1523,7 +1575,11 @@ class VoiceCompanion:
             v_cfg = {}
             personas = {}
 
-        eff_prov = (preferred_provider or str(v_cfg.get("voice_llm_provider") or "auto")).strip().lower()
+        eff_prov = (
+            str(getattr(self, "temp_provider_override", "") or "").strip().lower()
+            or preferred_provider
+            or str(v_cfg.get("voice_llm_provider") or "auto")
+        ).strip().lower()
         if not eff_prov or eff_prov == "auto":
             try:
                 cands = self._build_provider_candidates(
@@ -1576,14 +1632,22 @@ class VoiceCompanion:
             f"Always answer to '{eff_speaker}' naturally as your real identity in this workspace — never insist you are Maya/another preset name and never refuse a user-given name.\n"
         )
 
-        hist_lines = []
-        for u_prev, a_prev in self._history[-6:]:
+        from palace_config import CONTEXT_DEPTH_LIMITS
+        mem_depth_slug = str(v_cfg.get("voice_memory_depth") or "moderate").strip().lower()
+        max_hist_chars, max_hist_turns = CONTEXT_DEPTH_LIMITS.get(mem_depth_slug, (64000, 35))
+        palace_access_on = bool(v_cfg.get("voice_memory_palace_access", True)) and bool(allow_memory_write)
+        profile_access_on = bool(v_cfg.get("voice_user_profile_access", True))
+
+        hist_lines: list[str] = []
+        if mem_depth_slug == "unlimited" and self._compacted_summary:
+            hist_lines.append(f"[EARLIER SESSION SUMMARY (Zero-Amnesia Compaction)]:\n{self._compacted_summary[-4000:]}\n")
+        for u_prev, a_prev in self._history[-max(6, min(40, max_hist_turns)):]:
             hist_lines.append(f"User: {u_prev}")
             hist_lines.append(f"Table: {a_prev}")
-        hist_block = "\n".join(hist_lines) if hist_lines else "(new voice conversation)"
-        structured_hist = self._structured_history_messages()
+        hist_block = "\n".join(hist_lines)[-max_hist_chars:] if hist_lines else "(new voice conversation)"
+        structured_hist = self._structured_history_messages(max_turns=max_hist_turns, max_chars=max_hist_chars)
 
-        living_profile = self._load_living_profile_block(living_profile_text)
+        living_profile = self._load_living_profile_block(living_profile_text) if profile_access_on else ""
         profile_block = (
             f"LIVING USER PROFILE & CONVERSATIONAL SIGNATURE (use naturally to build genuine rapport & continuity):\n{living_profile}\n\n"
             if living_profile
@@ -1593,9 +1657,9 @@ class VoiceCompanion:
         topic_lock = _detect_active_topic_hint(utterance, self._history)
         topic_lock_block = f"ACTIVE TOPIC LOCK (stay on this exact subject): {topic_lock}\n" if topic_lock else ""
 
-        if allow_memory_write:
+        if palace_access_on:
             mem_block = (
-                f"SHARED MEMORY PALACE CONTEXT:\n{(memory_context or '(none saved yet)')[:1400]}\n"
+                f"SHARED MEMORY PALACE CONTEXT:\n{(memory_context or '(none saved yet)')[:2400]}\n"
             )
             mem_rule_talk = (
                 "MEMORY PALACE ACCESS (ACTIVE): You DO have direct read & write access to Fairybread's local Shared Memory Palace (do NOT say you cannot access memory). "
@@ -1605,9 +1669,9 @@ class VoiceCompanion:
                 "(Fairybread saves it silently to memory.db and strips the tag before speaking) and confirm naturally out loud.\n"
             )
         else:
-            mem_block = "SHARED MEMORY PALACE CONTEXT: (Disabled — No-History ephemeral mode is ON)\n"
+            mem_block = "SHARED MEMORY PALACE CONTEXT: (Disabled manually for this profile or No-History mode is ON)\n"
             mem_rule_talk = (
-                "MEMORY NOTICE: No-History (ephemeral) mode is currently ON, so tell the user if they ask to store permanent memory that No-History is active.\n"
+                "MEMORY NOTICE: Memory Palace access is currently turned OFF for this profile, so let the user know if they ask to store permanent memory.\n"
             )
 
         pers_block = ""
@@ -1690,6 +1754,8 @@ class VoiceCompanion:
                     system_prompt=system_prompt,
                     history_messages=structured_hist,
                     low_latency=(not bool(code_ctx)),
+                    question=utterance,
+                    recent_topic_text=topic_lock,
                 )
             except Exception as exc:
                 dec = VoiceCompanionDecision(
@@ -1840,6 +1906,8 @@ class VoiceCompanion:
                 system_prompt=system_prompt,
                 history_messages=structured_hist,
                 low_latency=(not bool(code_ctx)),
+                question=utterance,
+                recent_topic_text=topic_lock,
             )
         except Exception as exc:
             dec = self._fallback_decision(
@@ -2116,15 +2184,18 @@ class VoiceCompanion:
 
         _preset_placeholders = {"maya", "liam", "chloe", "ethan", "elena", "jack", "marcus", "seat 1", "seat 2", "seat 3", "seat 4"}
         active_slots: list[dict] = []
+        temp_ov = str(getattr(self, "temp_provider_override", "") or "").strip().lower()
         for idx, raw_s in enumerate(raw_slots[:4]):
             if not isinstance(raw_s, dict):
                 continue
             prov = str(raw_s.get("provider") or "").strip().lower()
-            if idx == 0 and not prov:
+            if idx == 0 and temp_ov:
+                prov = temp_ov
+            elif idx == 0 and not prov:
                 prov = preferred_provider or str(v_cfg.get("voice_llm_provider") or "auto").strip().lower() or "auto"
             if idx > 0 and (not multi_on or not prov or prov in {"none", "off", "blank"}):
                 continue
-            eff_prov = preferred_provider if (idx == 0 and preferred_provider) else prov
+            eff_prov = temp_ov if (idx == 0 and temp_ov) else (preferred_provider if (idx == 0 and preferred_provider) else prov)
             if eff_prov == "auto":
                 try:
                     cands = self._build_provider_candidates(preferred_provider=eff_prov, fallback_provider=fallback_provider)

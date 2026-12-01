@@ -741,6 +741,14 @@ DEFAULT_VOICE_SETTINGS: dict[str, Any] = {
     "voice_model_tier": "intermediate",  # "light" | "intermediate" | "heavy" | "auto"
     "voice_model_override": "",
     "auto_model_tiering": False,
+    "active_voice_profile": "moderate_chat",
+    "active_voice_squad": "openrouter_demo",
+    "voice_min_thinking_tick": 3,
+    "voice_max_thinking_tick": 4,
+    "voice_lock_single_model": False,
+    "voice_memory_depth": "moderate",
+    "voice_memory_palace_access": True,
+    "voice_user_profile_access": True,
     "active_voice_persona": "normal_female",
     "multi_ai_voice_enabled": False,
     "multi_ai_max_volleys": 3,
@@ -1153,6 +1161,28 @@ def load_voice_settings(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
     merged["voice_model_tier"] = v_tier if v_tier in {"light", "intermediate", "heavy", "auto"} else "intermediate"
     merged["voice_model_override"] = str(raw.get("voice_model_override") or "").strip()
     merged["auto_model_tiering"] = bool(raw.get("auto_model_tiering", v_tier == "auto"))
+    merged["active_voice_profile"] = str(raw.get("active_voice_profile") or "moderate_chat").strip() or "moderate_chat"
+    merged["active_voice_squad"] = str(raw.get("active_voice_squad") or "openrouter_demo").strip() or "openrouter_demo"
+    try:
+        min_t = max(1, min(6, int(raw.get("voice_min_thinking_tick", 3))))
+    except (TypeError, ValueError):
+        min_t = 3
+    try:
+        max_t = max(min_t, min(6, int(raw.get("voice_max_thinking_tick", max(min_t, 4)))))
+    except (TypeError, ValueError):
+        max_t = max(min_t, 4)
+    lock_m = bool(raw.get("voice_lock_single_model", False))
+    if lock_m:
+        max_t = min_t
+    merged["voice_min_thinking_tick"] = min_t
+    merged["voice_max_thinking_tick"] = max_t
+    merged["voice_lock_single_model"] = lock_m
+    v_md = str(raw.get("voice_memory_depth") or "moderate").strip().lower()
+    if v_md not in {"short", "moderate", "deep", "unlimited"}:
+        v_md = "moderate"
+    merged["voice_memory_depth"] = v_md
+    merged["voice_memory_palace_access"] = bool(raw.get("voice_memory_palace_access", True))
+    merged["voice_user_profile_access"] = bool(raw.get("voice_user_profile_access", True))
     merged["active_voice_persona"] = str(raw.get("active_voice_persona") or "normal_female").strip() or "normal_female"
     merged["multi_ai_voice_enabled"] = bool(raw.get("multi_ai_voice_enabled", False))
     try:
@@ -1485,6 +1515,28 @@ def save_voice_settings(
     current["voice_avatar_palette"] = av_pal if av_pal in VOICE_AVATAR_PALETTES else "tulsa_cyan"
     current["voice_avatar_always_on_top"] = bool(current.get("voice_avatar_always_on_top", True))
     current["voice_avatar_show_activity"] = bool(current.get("voice_avatar_show_activity", True))
+    current["active_voice_profile"] = str(current.get("active_voice_profile") or "moderate_chat").strip() or "moderate_chat"
+    current["active_voice_squad"] = str(current.get("active_voice_squad") or "openrouter_demo").strip() or "openrouter_demo"
+    try:
+        min_t = max(1, min(6, int(current.get("voice_min_thinking_tick", 3))))
+    except (TypeError, ValueError):
+        min_t = 3
+    try:
+        max_t = max(min_t, min(6, int(current.get("voice_max_thinking_tick", max(min_t, 4)))))
+    except (TypeError, ValueError):
+        max_t = max(min_t, 4)
+    lock_m = bool(current.get("voice_lock_single_model", False))
+    if lock_m:
+        max_t = min_t
+    current["voice_min_thinking_tick"] = min_t
+    current["voice_max_thinking_tick"] = max_t
+    current["voice_lock_single_model"] = lock_m
+    v_md = str(current.get("voice_memory_depth") or "moderate").strip().lower()
+    if v_md not in {"short", "moderate", "deep", "unlimited"}:
+        v_md = "moderate"
+    current["voice_memory_depth"] = v_md
+    current["voice_memory_palace_access"] = bool(current.get("voice_memory_palace_access", True))
+    current["voice_user_profile_access"] = bool(current.get("voice_user_profile_access", True))
     current["active_voice_persona"] = str(current.get("active_voice_persona") or "normal_female").strip() or "normal_female"
     current["multi_ai_voice_enabled"] = bool(current.get("multi_ai_voice_enabled", False))
     try:
@@ -1651,14 +1703,14 @@ def is_voiced_human_speech_chunk(pcm16_mono_bytes: bytes, level_pct: int = 0) ->
             zero_crossings += 1
         prev = v
     rms = math.sqrt(sum_sq / n)
-    if rms < 60.0:
+    if rms < 35.0:
         return False
     crest_factor = float(peak) / max(1.0, rms)
     zcr = float(zero_crossings) / float(n)
-    # Impulsive thumps/coughs/clicks have very high crest factor (> 5.8) or broadband unvoiced hiss ZCR (> 0.36)
-    if crest_factor > 5.8:
+    # Impulsive thumps/coughs/clicks have very high crest factor (> 6.8) or broadband unvoiced hiss ZCR (> 0.42)
+    if crest_factor > 6.8:
         return False
-    if zcr > 0.36 or zcr < 0.012:
+    if zcr > 0.42 or zcr < 0.008:
         return False
     return True
 
@@ -2387,17 +2439,18 @@ class LiveAudioSession:
         idle_lvl_req = int(getattr(self, "_idle_level_threshold", 14)) if self.live_mode else 7
         idle_tks_req = int(getattr(self, "_idle_ticks_threshold", 3)) if self.live_mode else 2
         if lvl >= idle_lvl_req:
-            if not self.live_mode or is_voiced_human_speech_chunk(pcm16, lvl) or self._speech_detected:
+            if not self.live_mode or is_voiced_human_speech_chunk(pcm16, lvl) or self._speech_detected or lvl >= (idle_lvl_req + 6):
                 self._speech_ticks += 1
                 self._last_voice_ts = now
                 if self._speech_ticks >= idle_tks_req:
                     self._speech_detected = True
-        elif self._speech_detected and lvl >= max(6, idle_lvl_req - 6):
+        elif self._speech_detected and lvl >= max(5, idle_lvl_req - 7):
             # Keep trailing quieter syllables at the end of a clause alive so the mic doesn't clip mid-thought
             self._last_voice_ts = now
         else:
             if not self._speech_detected:
-                self._speech_ticks = 0
+                # Decay rather than instant-zero so brief consonant gaps don't prevent utterance detection
+                self._speech_ticks = max(0, self._speech_ticks - 1)
             if self.live_mode and not self._speech_detected:
                 max_lead_bytes = int(self._sample_rate * 2 * 0.65)
                 if len(self._pcm_buffer) > max_lead_bytes:
@@ -2411,13 +2464,13 @@ class LiveAudioSession:
 
         if self.live_mode and self._speech_detected:
             silence_ms = (now - self._last_voice_ts) * 1000.0
-            min_bytes = int(self._sample_rate * 2 * 0.35)
+            min_bytes = int(self._sample_rate * 2 * 0.30)
             # Dynamic clause-continuation buffer: give slightly longer utterances (1.2s–4.5s) an extra 220ms breathing room for mid-sentence pauses
             utt_dur_sec = len(self._pcm_buffer) / float(max(1, self._sample_rate * 2))
             eff_timeout_ms = self._silence_timeout_ms + (220 if 1.1 <= utt_dur_sec <= 5.5 else 0)
             if silence_ms >= eff_timeout_ms and len(self._pcm_buffer) >= min_bytes:
-                # Reject short transient physical bumps/coughs/sniffs (< ~275ms of actual voiced ticks) before STT
-                min_voiced_ticks = max(4, idle_tks_req + 1)
+                # Reject short transient physical bumps/coughs/sniffs (< ~200ms of actual voiced ticks) before STT
+                min_voiced_ticks = max(3, idle_tks_req)
                 if self._speech_ticks < min_voiced_ticks:
                     self._pcm_buffer.clear()
                     self._speech_detected = False
@@ -4698,7 +4751,7 @@ def transcribe_audio_file(
 
         client = genai.Client(api_key=gem_key, http_options=types.HttpOptions(timeout=25000))
         raw_bytes = audio_path.read_bytes()
-        for gm in ("gemini-4-hydrogen", "gemini-2.5-flash"):
+        for gm in ("gemini-2.5-flash", "gemini-3.8-flash"):
             try:
                 resp = client.models.generate_content(
                     model=gm,

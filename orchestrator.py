@@ -541,6 +541,14 @@ _INTERNAL_SERVICE_TAG_RE = re.compile(
     r"\[(JELLYFIN_STATUS|JELLYFIN_SEARCH|JELLYFIN_REFRESH|SERVICE_API|SET_VOICE_SENSITIVITY|ADD_IGNORED_NOISE|ALWAYS_INCLUDE_WORD|ADD_VOICE_SUBMIT_PHRASE)\b([^\]]*)\]",
     re.IGNORECASE | re.DOTALL,
 )
+_INTERNAL_REPO_TAG_RE = re.compile(
+    r"\[(REPO_LOOKUP|REPO_SYNC)\b([^\]]*)\]",
+    re.IGNORECASE | re.DOTALL,
+)
+_REPO_OR_GIT_INTENT_RE = re.compile(
+    r"\b(?:repo|repos|repository|repositories|git|github|branch|remote|commit|push|pull|sync\s+(?:all|my|the)?\s*repo|website\s+version|fairybreadweb)\b",
+    re.IGNORECASE,
+)
 _INTERNAL_CODE_TOOL_RE = re.compile(
     r"\[(?:TOOL:|FILE_LIST\b|FILE_READ\b)[^\]]*\]",
     re.IGNORECASE | re.DOTALL,
@@ -571,6 +579,7 @@ def _has_internal_tool_tag(text: str) -> bool:
     return bool(
         _INTERNAL_EMAIL_TAG_RE.search(raw)
         or _INTERNAL_SERVICE_TAG_RE.search(raw)
+        or _INTERNAL_REPO_TAG_RE.search(raw)
         or _INTERNAL_CODE_TOOL_RE.search(raw)
     )
 
@@ -580,6 +589,7 @@ def _strip_internal_tool_plumbing(text: str, *, keep_code_tools: bool = False) -
     out = str(text or "")
     out = _INTERNAL_EMAIL_TAG_RE.sub("", out)
     out = _INTERNAL_SERVICE_TAG_RE.sub("", out)
+    out = _INTERNAL_REPO_TAG_RE.sub("", out)
     if not keep_code_tools:
         out = _INTERNAL_CODE_TOOL_RE.sub("", out)
         out = re.sub(
@@ -618,6 +628,44 @@ def _execute_internal_agent_tools(
     raw = text or ""
     outputs: list[str] = []
     did_run = False
+
+    # 0. Lazy repository lookup & dry-run sync planner ([REPO_LOOKUP], [REPO_SYNC])
+    for match in _INTERNAL_REPO_TAG_RE.finditer(raw):
+        tag_kind = match.group(1).upper()
+        attrs = _parse_tag_attrs(match.group(2) or "")
+        did_run = True
+        try:
+            from repo_registry import inspect_all_repos_sync_plan, lookup_repos
+
+            if tag_kind == "REPO_LOOKUP":
+                q = attrs.get("query", "")
+                rows = lookup_repos(q, limit=5)
+                if rows:
+                    lines = []
+                    for r in rows:
+                        origin = r["git_remotes"].get("origin") or next(
+                            iter(r["git_remotes"].values()), "no remote"
+                        )
+                        lines.append(
+                            f'[REPO_INFO name="{r["repo_name"]}" branch="{r["current_branch"]}" '
+                            f'ownership="{r["ownership"]}" path="{r["local_path"]}" remote="{origin}"]'
+                        )
+                    outputs.append("\n".join(lines))
+                else:
+                    outputs.append(f"[REPO_LOOKUP RESULT]: No indexed repositories match '{q}'.")
+            elif tag_kind == "REPO_SYNC":
+                plan = inspect_all_repos_sync_plan(
+                    scope=attrs.get("scope", "owned") or "owned",
+                    bump_website_version=attrs.get("bump_website", "") or attrs.get("version", ""),
+                    installer_path=attrs.get("installer_path", ""),
+                    fetch=False,
+                )
+                outputs.append(
+                    "[REPO_SYNC_PLAN — DRY RUN ONLY, EXPLICIT USER APPROVAL REQUIRED]:\n"
+                    + plan["plan_markdown"]
+                )
+        except Exception as exc:
+            outputs.append(f"[INTERNAL REPO TOOL ERROR]: {exc}")
 
     # 1. Native email actions ([EMAIL_TEST], [EMAIL_SEARCH], [EMAIL_DRAFT], [EMAIL_SEND])
     for m in _INTERNAL_EMAIL_TAG_RE.finditer(raw):
@@ -1491,6 +1539,25 @@ Instructions:
             pass
 
         q_no_att = effective_question.split("\n\nATTACHED FILE EXCERPTS (user-provided reference material):", 1)[0]
+        # Zero-token casual chat: only inject repo cards when a registered repo is explicitly named,
+        # and only inject the 1-line tool hint when the user's question involves repos/git/sync.
+        try:
+            from repo_registry import match_repos_in_text
+
+            matched_repo_cards = match_repos_in_text(q_no_att)
+            if matched_repo_cards:
+                extra_blocks.append(
+                    "[LOCAL REPOSITORIES NAMED IN QUERY (FROM SQLITE REGISTRY)]:\n"
+                    + "\n".join(matched_repo_cards)
+                )
+            if matched_repo_cards or _REPO_OR_GIT_INTENT_RE.search(q_no_att):
+                extra_blocks.append(
+                    '[REPO TOOLS]: Use `[REPO_LOOKUP query="..."]` to find any local repo path/remote/branch on demand, '
+                    'or `[REPO_SYNC scope="owned" bump_website=""]` to generate a read-only dry-run sync plan (never auto-pushes without approval).'
+                )
+        except Exception:
+            pass
+
         is_soft_tangent = bool(
             session_context
             and not is_autopatch

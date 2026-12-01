@@ -1344,7 +1344,7 @@ class WindowTests(unittest.TestCase):
         from palace_config import FAIRYBREAD_VERSION, bump_minor_letter_version
         from search_service import is_terse_patch_confirmation, parse_turn_commands
 
-        self.assertEqual(FAIRYBREAD_VERSION, '0.95j')
+        self.assertEqual(FAIRYBREAD_VERSION, '0.95k')
         gui_src = Path(__file__).with_name('palace_gui.py').read_text(encoding='utf-8')
         self.assertIn('Proprietary Source-Available Donationware (NOT Open Source)', gui_src)
         self.assertNotIn('open-source', gui_src.lower())
@@ -2964,6 +2964,7 @@ class VoiceUpgradeTests(unittest.TestCase):
             self.assertIn('OCR extracted text cleanly.', att.text)
 
         # 4. Verify Ctrl+V QPixmap clipboard picture paste in PySide6 / Python 3.13
+        app = QApplication.instance() or QApplication([])
         from PySide6.QtGui import QColor, QPixmap
         from palace_gui import Composer
         pm = QPixmap(24, 24)
@@ -3394,6 +3395,7 @@ class VoiceUpgradeTests(unittest.TestCase):
                 'worker': None,
                 'placeholder_idx': None,
             }
+            win_p._parallel_bar_user_expanded = True
             win_p._rebuild_parallel_ops_bar()
             win_p._refresh_busy_mode_controls()
             app.processEvents()
@@ -3426,7 +3428,90 @@ class VoiceUpgradeTests(unittest.TestCase):
                 self.assertTrue(win_p.parallel_ops_bar.isHidden())
             finally:
                 win_p.worker = None
+
+            # 11. Verify v0.95j Single-Agent Voice Profiles, Single-Bar Dual-Point Thinking Range Slider, 4-Stop Conversation Memory Depth Slider, Default-ON Memory Palace/User Profile, Greyed-Out Multi-Agent Squad Gate, On-the-Fly Agent Swap, and Cog Shortcut keeping Voice Window open
+            from palace_config import (
+                DEFAULT_VOICE_PROFILES,
+                DEFAULT_VOICE_SQUADS,
+                VOICE_MEMORY_DEPTH_STOPS,
+                load_voice_profiles,
+                load_voice_squads,
+                resolve_model_for_thinking_range,
+            )
+            from palace_gui import ManageAIsDialog
+            from voice_visualizer import MemoryDepthSliderWidget, ThinkingRangeSliderWidget
+
+            self.assertEqual(len(VOICE_MEMORY_DEPTH_STOPS), 4)
+            self.assertEqual([s['slug'] for s in VOICE_MEMORY_DEPTH_STOPS], ['short', 'moderate', 'deep', 'unlimited'])
+            self.assertEqual(
+                set(DEFAULT_VOICE_PROFILES.keys()),
+                {'light_fast', 'moderate_chat', 'rocket_scientist', 'moderate_unlimited'},
+            )
+            for vp in DEFAULT_VOICE_PROFILES.values():
+                self.assertTrue(vp['memory_palace_access'])
+                self.assertTrue(vp['user_profile_access'])
+            self.assertIn('openrouter_demo', DEFAULT_VOICE_SQUADS)
+
+            # Single-bar dual-point thinking slider + Lock to Single Model Version checkbox
+            tr_slider = ThinkingRangeSliderWidget(win_p)
+            tr_slider.set_provider_ladder('openai')
+            tr_slider.set_values(3, 5, False)
+            self.assertEqual(tr_slider.values(), (3, 5, False))
+            tr_slider.lock_single_chk.setChecked(True)
+            self.assertEqual(tr_slider.values(), (3, 3, True))
+
+            # 4-stop memory depth slider
+            md_slider = MemoryDepthSliderWidget(win_p)
+            md_slider.set_slug('unlimited')
+            self.assertEqual(md_slider.current_slug(), 'unlimited')
+
+            # Dynamic per-turn model auto-escalation within [min_tick..max_tick] and single-model lock
+            m_casual, tk_casual, _ = resolve_model_for_thinking_range(
+                'openai', 3, 6, lock_single_model=False, question='hey how is your afternoon going?'
+            )
+            self.assertEqual(tk_casual, 3)
+            m_deep, tk_deep, _ = resolve_model_for_thinking_range(
+                'openai', 3, 6, lock_single_model=False,
+                question='Explain fiduciary duty in corporate contract law and cognitive dissonance in clinical psychology.'
+            )
+            self.assertGreaterEqual(tk_deep, 5)
+            m_locked, tk_locked, _ = resolve_model_for_thinking_range(
+                'openai', 4, 4, lock_single_model=True,
+                question='Explain fiduciary duty in corporate contract law and cognitive dissonance in clinical psychology.'
+            )
+            self.assertEqual(tk_locked, 4)
+
+            # Visual Voice Window top bar controls & non-sticky On-the-Fly Agent Switching
+            win_p._set_voice_avatar_mode('windowed', persist=True)
+            av_win = win_p._voice_avatar_window
+            self.assertIsNotNone(av_win)
+            self.assertTrue(av_win.isVisible())
+            win_p._activate_voice_profile('moderate_unlimited', auto_start_live_voice=False)
+            self.assertIn('Moderate Reasoning', av_win.top_profile_pill_btn.text())
+            win_p._set_on_the_fly_voice_agent('qwen')
+            p_fly, _m_fly, txt_fly = win_p._active_brain_and_model_summary()
+            self.assertEqual(p_fly, 'qwen')
+            self.assertIn('Qwen', txt_fly)
+            # Non-sticky: saved active_voice_profile on disk is still moderate_unlimited with auto provider
+            self.assertEqual(load_voice_profiles(svc_cfg)['moderate_unlimited']['provider'], 'auto')
+
+            # ManageAIsDialog opened on Voice & Audio greys out Multi-Agent Squads until checkbox is ticked
+            v_dlg = ManageAIsDialog(win_p, config_path=svc_cfg, initial_page='Voice & Audio')
+            try:
+                self.assertFalse(v_dlg.voice_squad_controls_container.isEnabled())
+                v_dlg.multi_ai_voice_check.setChecked(True)
+                self.assertTrue(v_dlg.voice_squad_controls_container.isEnabled())
+            finally:
+                v_dlg.close()
+                v_dlg.deleteLater()
         finally:
+            if getattr(win_p, '_voice_avatar_window', None) is not None:
+                try:
+                    win_p._close_voice_avatar_window()
+                    win_p._voice_avatar_window.deleteLater()
+                    win_p._voice_avatar_window = None
+                except Exception:
+                    pass
             if getattr(win_p, 'local_ipc_server', None) is not None:
                 try:
                     win_p.local_ipc_server.close()

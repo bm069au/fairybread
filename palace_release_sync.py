@@ -39,6 +39,7 @@ LIVE_DIR = Path(r"C:\Palace_Live")
 SANDBOX_ROOT = Path(r"C:\Palace_Idle_Sandbox")
 MIRROR_DIR = SANDBOX_ROOT / "source_mirror"
 STAGING_DIR = SANDBOX_ROOT / "staging"
+LKG_DIR = SANDBOX_ROOT / "last_known_good"
 
 EXCLUDED_FILES = {
     "key.txt",
@@ -171,7 +172,7 @@ def sync_local_directories() -> None:
         if src_f.suffix == ".py":
             compile(src_f.read_text(encoding="utf-8", errors="replace"), str(src_f), "exec")
         if src_f.suffix in (".py", ".md", ".iss", ".txt", ".ico", ".png", ".json"):
-            for dst_root in (LIVE_DIR, MIRROR_DIR, STAGING_DIR):
+            for dst_root in (LIVE_DIR, MIRROR_DIR, STAGING_DIR, LKG_DIR):
                 if dst_root.exists():
                     shutil.copy2(src_f, dst_root / src_f.name)
 
@@ -185,7 +186,20 @@ def sync_local_directories() -> None:
                     for f in s_sub.glob("*"):
                         if f.is_file():
                             shutil.copy2(f, d_sub / f.name)
-    print("  ✓ All 4 local directories are 100% synchronized.")
+
+    # Clear stale crash_report.json / post_reboot_task.json / reboot_handoff.json so a verified master sync
+    # never triggers a false post-mortem banner on the next PalaceWindow launch.
+    for stale_file in (
+        SANDBOX_ROOT / "crash_report.json",
+        SANDBOX_ROOT / "post_reboot_task.json",
+        SANDBOX_ROOT / "reboot_handoff.json",
+    ):
+        if stale_file.is_file():
+            try:
+                stale_file.unlink()
+            except OSError:
+                pass
+    print("  ✓ All local directories (Master, Live, Mirror, Staging, LastKnownGood) are 100% synchronized.")
 
 
 def build_installers_and_sync_verify_html() -> list[Path]:

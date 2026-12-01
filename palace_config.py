@@ -93,7 +93,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.95"
-FAIRYBREAD_VERSION = "0.95j"
+FAIRYBREAD_VERSION = "0.95k"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 FAIRYBREAD_EDITION = "developer"  # Hardwired to "public" in Public non-Dev builds
 IS_DEVELOPER_EDITION = (FAIRYBREAD_EDITION == "developer")
@@ -1123,16 +1123,94 @@ def save_mission_ethics(text: str, config_path: Path = CONFIG_PATH) -> str:
 
 
 CONTEXT_DEPTH_CHOICES: list[tuple[str, str]] = [
-    ("standard", "Standard (12K chars / 8 turns)"),
-    ("extended", "Extended (36K chars / 18 turns)"),
-    ("deep", "Deep (64K chars / 32 turns)"),
+    ("standard", "Short Chat (~15–20 mins · Last 15 turns / 24K chars)"),
+    ("extended", "Moderate Discussion (~30–45 mins · Last 35 turns / 64K chars)"),
+    ("deep", "Deep Session (1–2 Hours · Last 80 turns / 140K chars)"),
+    ("unlimited", "∞ Unlimited Context (ChatGPT / Antigravity Style — Zero Amnesia · 256K+ chars)"),
 ]
 
 CONTEXT_DEPTH_LIMITS: dict[str, tuple[int, int]] = {
-    "standard": (12000, 8),
-    "extended": (36000, 18),
-    "deep": (64000, 32),
+    "short": (24000, 15),
+    "standard": (24000, 15),
+    "moderate": (64000, 35),
+    "extended": (64000, 35),
+    "deep": (140000, 80),
+    "unlimited": (256000, 200),
 }
+
+# 4 Practical Conversation Memory Depth Slider Stops (Level 2 through Level 5; Level 1 tiny amnesia excluded by design)
+VOICE_MEMORY_DEPTH_STOPS: list[dict[str, Any]] = [
+    {
+        "slider_pos": 0,
+        "level_num": 2,
+        "slug": "short",
+        "short_label": "15–20m Short",
+        "title": "Level 2 — Short Chat (~15–20 mins · Last 15 turns)",
+        "fine_print": (
+            "Keeps roughly 15–20 minutes of conversation history (~24K chars / 15 turns) for fast, low-cost turns. "
+            "Still has full access to your Memory Palace & Personal User Profile unless manually unticked."
+        ),
+        "max_chars": 24000,
+        "max_turns": 15,
+    },
+    {
+        "slider_pos": 1,
+        "level_num": 3,
+        "slug": "moderate",
+        "short_label": "30–45m Moderate",
+        "title": "Level 3 — Moderate Discussion (~30–45 mins · Last 35 turns)",
+        "fine_print": (
+            "Holds a full 30 to 45 minute conversation (~64K chars / 35 turns) with zero amnesia unless your discussion runs past 30–45 minutes. "
+            "Includes active Memory Palace & Personal User Profile read/write."
+        ),
+        "max_chars": 64000,
+        "max_turns": 35,
+    },
+    {
+        "slider_pos": 2,
+        "level_num": 4,
+        "slug": "deep",
+        "short_label": "1–2h Deep",
+        "title": "Level 4 — Deep Session (1–2 Hours · Last 80 turns)",
+        "fine_print": (
+            "Large active conversation window (~140K chars / 80 turns) suitable for in-depth 1–2 hour discussions, "
+            "plus full Memory Palace & Personal User Profile continuity."
+        ),
+        "max_chars": 140000,
+        "max_turns": 80,
+    },
+    {
+        "slider_pos": 3,
+        "level_num": 5,
+        "slug": "unlimited",
+        "short_label": "∞ Unlimited (Zero Amnesia)",
+        "title": "Level 5 — ∞ Unlimited Context (ChatGPT / Antigravity Style — Zero Amnesia)",
+        "fine_print": (
+            "Mirrors ChatGPT & Antigravity: keeps a massive active context window (256,000+ chars / 200 turns) and automatically "
+            "summarizes older exchanges in the background if you talk for hours, with full Memory Palace & User Profile read/write."
+        ),
+        "max_chars": 256000,
+        "max_turns": 200,
+    },
+]
+
+
+def memory_depth_slug_to_slider_pos(slug: str) -> int:
+    clean = (slug or "moderate").strip().lower()
+    mapping = {
+        "short": 0,
+        "standard": 0,
+        "moderate": 1,
+        "extended": 1,
+        "deep": 2,
+        "unlimited": 3,
+    }
+    return mapping.get(clean, 1)
+
+
+def slider_pos_to_memory_depth_stop(pos: int) -> dict[str, Any]:
+    idx = max(0, min(len(VOICE_MEMORY_DEPTH_STOPS) - 1, int(pos)))
+    return dict(VOICE_MEMORY_DEPTH_STOPS[idx])
 
 OPENROUTER_MODEL_OVERRIDE_MAP: dict[str, str] = {
     "gpt-6.2-astra-pro": "openai/gpt-6.2-astra-pro",
@@ -1474,6 +1552,213 @@ PROVIDER_MODEL_TIERS: dict[str, dict[str, dict[str, str]]] = {
     },
 }
 
+# Full 6-Tick Ordered Model Version Ladder per AI Provider (Tick 1 = Entry/Fastest -> Tick 6 = Rocket Scientist Flagship)
+PROVIDER_MODEL_LADDER: dict[str, list[dict[str, Any]]] = {
+    "openai": [
+        {"tick": 1, "model": "gpt-4o-mini", "short": "GPT-4o Mini", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "gpt-5-mini", "short": "GPT-5 Mini", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "gpt-5.4", "short": "GPT-5.4", "tier_label": "Moderate"},
+        {"tick": 4, "model": "gpt-6-luna", "short": "GPT-6 Luna", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "gpt-6.1-terra", "short": "GPT-6.1 Terra", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "gpt-6.2-sol", "short": "GPT-6.2 Sol Pro", "tier_label": "Rocket Scientist"},
+    ],
+    "gemini": [
+        {"tick": 1, "model": "gemini-2.5-flash-lite", "short": "2.5 Flash-Lite", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "gemini-2.5-flash", "short": "2.5 Flash", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "gemini-3.8-flash", "short": "3.8 Flash", "tier_label": "Moderate"},
+        {"tick": 4, "model": "gemini-2.5-pro", "short": "2.5 Pro", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "gemini-4-neon", "short": "4 Neon", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "gemini-4-carbon", "short": "4 Carbon", "tier_label": "Rocket Scientist"},
+    ],
+    "deepseek": [
+        {"tick": 1, "model": "deepseek-flash", "short": "V4 Flash", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "deepseek-flash", "short": "V4 Flash", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "deepseek-chat", "short": "V3 Chat", "tier_label": "Moderate"},
+        {"tick": 4, "model": "deepseek-chat", "short": "V3 Chat", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "deepseek-reasoner", "short": "R1 Reasoner", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "deepseek-v4-pro", "short": "V4 Pro", "tier_label": "Rocket Scientist"},
+    ],
+    "mistral": [
+        {"tick": 1, "model": "ministral-14b-latest", "short": "Ministral 14B", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "mistral-small-latest", "short": "Small 3.1", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "mistral-medium-latest", "short": "Medium 3.1", "tier_label": "Moderate"},
+        {"tick": 4, "model": "magistral-medium-latest", "short": "Magistral Med", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "codestral-latest", "short": "Codestral", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "mistral-large-latest", "short": "Mistral Large", "tier_label": "Rocket Scientist"},
+    ],
+    "qwen": [
+        {"tick": 1, "model": "Qwen/Qwen3.8-Flash", "short": "Qwen 3.8 Flash", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "Qwen/Qwen3.8-Flash", "short": "Qwen 3.8 Flash", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "Qwen/Qwen3-32B", "short": "Qwen 3 32B", "tier_label": "Moderate"},
+        {"tick": 4, "model": "Qwen/Qwen3.8-27B", "short": "Qwen 3.8 27B", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "Qwen/Qwen3.8-Max", "short": "Qwen 3.8 Max", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "Qwen/Qwen4-Max", "short": "Qwen 4 Max", "tier_label": "Rocket Scientist"},
+    ],
+    "groq": [
+        {"tick": 1, "model": "openai/gpt-oss-20b", "short": "GPT-OSS 20B", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "llama-3.3-70b-versatile", "short": "Llama 3.3 70B", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "qwen/qwen3.8-27b", "short": "Qwen 3.8 27B", "tier_label": "Moderate"},
+        {"tick": 4, "model": "qwen/qwen3.8-27b", "short": "Qwen 3.8 27B", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "openai/gpt-oss-120b", "short": "GPT-OSS 120B", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "openai/gpt-oss-120b", "short": "GPT-OSS 120B", "tier_label": "Rocket Scientist"},
+    ],
+    "cohere": [
+        {"tick": 1, "model": "command-r-08-2024", "short": "Command R", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "command-r-08-2024", "short": "Command R", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "command-r-plus-08-2024", "short": "Command R+", "tier_label": "Moderate"},
+        {"tick": 4, "model": "command-r-plus-08-2024", "short": "Command R+", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "command-a-03-2025", "short": "Command A", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "command-a-03-2025", "short": "Command A", "tier_label": "Rocket Scientist"},
+    ],
+    "cerebras": [
+        {"tick": 1, "model": "llama3.1-8b", "short": "Llama 3.1 8B", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "llama3.1-8b", "short": "Llama 3.1 8B", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "qwen-3.8-27b", "short": "Qwen 3.8 27B", "tier_label": "Moderate"},
+        {"tick": 4, "model": "qwen-3.8-27b", "short": "Qwen 3.8 27B", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "gpt-oss-120b", "short": "GPT-OSS 120B", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "gpt-oss-120b", "short": "GPT-OSS 120B", "tier_label": "Rocket Scientist"},
+    ],
+    "xai": [
+        {"tick": 1, "model": "grok-2-latest", "short": "Grok 2", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "grok-3-mini", "short": "Grok 3 Mini", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "grok-3", "short": "Grok 3", "tier_label": "Moderate"},
+        {"tick": 4, "model": "grok-3", "short": "Grok 3", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "grok-4", "short": "Grok 4", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "grok-4", "short": "Grok 4", "tier_label": "Rocket Scientist"},
+    ],
+    "anthropic": [
+        {"tick": 1, "model": "claude-3-5-haiku-latest", "short": "3.5 Haiku", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "claude-3-5-haiku-latest", "short": "3.5 Haiku", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "claude-3-5-sonnet-latest", "short": "3.5 Sonnet", "tier_label": "Moderate"},
+        {"tick": 4, "model": "claude-3-5-sonnet-latest", "short": "3.5 Sonnet", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "claude-3-7-sonnet-latest", "short": "3.7 Sonnet", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "claude-3-7-sonnet-latest", "short": "3.7 Sonnet", "tier_label": "Rocket Scientist"},
+    ],
+    "openrouter": [
+        {"tick": 1, "model": "google/gemini-2.0-flash-exp:free", "short": "Gemini Flash", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "qwen/qwen3-32b", "short": "Qwen 3 32B", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "mistralai/mistral-medium-3.1", "short": "Mistral Med 3.1", "tier_label": "Moderate"},
+        {"tick": 4, "model": "~openai/gpt-sol-latest", "short": "GPT-Sol", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "google/gemini-4-neon", "short": "Gemini 4 Neon", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "openai/gpt-6.2-astra", "short": "GPT-6.2 Astra", "tier_label": "Rocket Scientist"},
+    ],
+}
+
+_DEEP_DOMAIN_KEYWORDS: tuple[str, ...] = (
+    "law", "legal", "statute", "legislation", "contract", "tort", "liability", "jurisdiction",
+    "court", "tribunal", "sacat", "tenancy", "constitution", "precedent", "negligence", "unconscionable",
+    "psychology", "psychological", "psychiatric", "neuroscience", "cognitive", "amygdala", "prefrontal",
+    "trauma", "attachment", "autism", "audhd", "adhd", "dopamine", "clinical", "pathology", "therapy",
+    "philosophy", "epistemology", "metaphysics", "ontology", "ethics", "logical fallacy", " syllogism",
+    "quantum", "relativity", "thermodynamics", "biochemistry", "genetics", "molecular", "pharmacology",
+    "architect", "architecture", "refactor", "debug", "algorithm", "concurrency", "deadlock", "compiler",
+    "reverse engineer", "disassemble", "register", "kernel", "protocol", "cryptography", "theorem",
+    "proof", "prove", "calculus", "differential", "eigenvalue", "statistical", "macroeconomic",
+    "analyze deeply", "under the hood", "root cause", "systemic", "tradeoff", "trade-off",
+)
+
+_MODERATE_ANALYTICAL_KEYWORDS: tuple[str, ...] = (
+    "why does", "how does", "explain how", "compare", "difference between", "pros and cons",
+    "what causes", "mechanism", "implications", "evaluate", "strategy", "design", "structure",
+    "history of", "analyze", "analyse", "breakdown", "break down", "walk me through",
+)
+
+
+def get_provider_model_ladder(provider_name: str) -> list[dict[str, Any]]:
+    """Return the 6-tick ordered model version ladder for a provider (or combined GPT/Gemini labels for 'auto')."""
+    p_clean = (provider_name or "auto").strip().lower()
+    if p_clean == "grok":
+        p_clean = "xai"
+    elif p_clean == "claude":
+        p_clean = "anthropic"
+    if p_clean in PROVIDER_MODEL_LADDER:
+        return [dict(item) for item in PROVIDER_MODEL_LADDER[p_clean]]
+    # Default 'auto' combined reference ladder showing GPT + Gemini side-by-side (matches Concept 5 bar)
+    oai = PROVIDER_MODEL_LADDER["openai"]
+    gem = PROVIDER_MODEL_LADDER["gemini"]
+    out: list[dict[str, Any]] = []
+    for i in range(6):
+        out.append({
+            "tick": i + 1,
+            "model": oai[i]["model"],
+            "short": f"{oai[i]['short']} / Gemini {gem[i]['short']}",
+            "tier_label": oai[i]["tier_label"],
+        })
+    return out
+
+
+def score_question_thinking_tick(
+    question: str,
+    min_tick: int = 2,
+    max_tick: int = 4,
+    *,
+    lock_single_model: bool = False,
+    recent_topic_text: str = "",
+) -> int:
+    """Start at `min_tick` (floor) and dynamically step up toward `max_tick` (ceiling) when topic/complexity demands it."""
+    lo = max(1, min(6, int(min_tick or 2)))
+    hi = max(lo, min(6, int(max_tick or lo)))
+    if lock_single_model or lo >= hi:
+        return lo
+
+    q_low = (question or "").strip().lower()
+    ctx_low = (recent_topic_text or "").strip().lower()
+
+    # 1. Direct Deep Domain / Rocket Scientist triggers (law, psychology, neuroscience, science, architecture, code, math)
+    if any(kw in q_low for kw in _DEEP_DOMAIN_KEYWORDS) or len(q_low) >= 240:
+        return hi
+
+    # 2. Moderate Analytical triggers or multi-question turns
+    mid_tick = min(hi, max(lo + 1, (lo + hi + 1) // 2))
+    if any(kw in q_low for kw in _MODERATE_ANALYTICAL_KEYWORDS) or q_low.count("?") >= 2 or len(q_low) >= 100:
+        # If recent conversation context is already inside a deep domain, stay at ceiling `hi`
+        if ctx_low and any(kw in ctx_low for kw in _DEEP_DOMAIN_KEYWORDS):
+            return hi
+        return mid_tick
+
+    # 3. Sticky Topic Continuity: if the active conversation thread is already discussing law/psychology/code/etc.
+    # and the user asks a short follow-up ("What about in South Australia?", "Why is that?"), keep it elevated!
+    if ctx_low and len(q_low) >= 12 and any(kw in ctx_low for kw in _DEEP_DOMAIN_KEYWORDS):
+        casual_resets = ("hello", "hi there", "good morning", "thanks", "thank you", "bye", "change topic", "new topic")
+        if not any(q_low.startswith(r) for r in casual_resets):
+            return hi
+
+    return lo
+
+
+def resolve_model_for_thinking_range(
+    provider_name: str,
+    min_tick: int = 2,
+    max_tick: int = 4,
+    *,
+    lock_single_model: bool = False,
+    question: str = "",
+    recent_topic_text: str = "",
+) -> tuple[str, int, str]:
+    """Return `(concrete_model_id, chosen_tick_1_to_6, short_badge)` for a provider within `[min_tick..max_tick]`."""
+    p_clean = (provider_name or "gemini").strip().lower()
+    if p_clean in {"", "auto"}:
+        p_clean = "gemini"
+    elif p_clean == "grok":
+        p_clean = "xai"
+    elif p_clean == "claude":
+        p_clean = "anthropic"
+
+    chosen_tick = score_question_thinking_tick(
+        question,
+        min_tick=min_tick,
+        max_tick=max_tick,
+        lock_single_model=lock_single_model,
+        recent_topic_text=recent_topic_text,
+    )
+    ladder = PROVIDER_MODEL_LADDER.get(p_clean)
+    if ladder:
+        idx = max(0, min(len(ladder) - 1, chosen_tick - 1))
+        entry = ladder[idx]
+        return str(entry["model"]), chosen_tick, str(entry["short"])
+    fallback_m = str((PROVIDER_CATALOG.get(p_clean) or {}).get("default_model") or "")
+    return fallback_m, chosen_tick, format_short_model_version(p_clean, fallback_m)
+
 
 def format_short_model_version(provider_name: str, model_id: str) -> str:
     """Return a clean, compact human-readable model version badge (e.g. '2.5 Flash', 'GPT-6 Luna', '4 Neon')."""
@@ -1482,6 +1767,9 @@ def format_short_model_version(provider_name: str, model_id: str) -> str:
     if not m_clean:
         cat_def = str((PROVIDER_CATALOG.get(p_clean) or {}).get("default_model") or "")
         m_clean = cat_def
+    for ladder_entry in PROVIDER_MODEL_LADDER.get(p_clean, ()):
+        if str(ladder_entry.get("model") or "").lower() == m_clean.lower():
+            return str(ladder_entry.get("short") or m_clean)
     tiers = PROVIDER_MODEL_TIERS.get(p_clean, {})
     for t_meta in tiers.values():
         if t_meta.get("model", "").lower() == m_clean.lower():
@@ -1510,16 +1798,44 @@ def format_short_model_version(provider_name: str, model_id: str) -> str:
     return out[:22] or "Default"
 
 
-def resolve_model_for_tier(provider_name: str, tier: str, question: str = "") -> str:
-    """Resolve concrete model ID for a provider and tier ('light', 'intermediate', 'heavy', or 'auto')."""
+def resolve_model_for_tier(
+    provider_name: str,
+    tier: str,
+    question: str = "",
+    *,
+    recent_topic_text: str = "",
+) -> str:
+    """Resolve concrete model ID for a provider and tier ('light', 'intermediate', 'heavy', 'auto', or 'range:min:max')."""
     p_clean = (provider_name or "").strip().lower()
     t_clean = (tier or "intermediate").strip().lower()
+    if t_clean.startswith("range:"):
+        parts = t_clean.split(":")
+        try:
+            lo_t = int(parts[1]) if len(parts) > 1 else 2
+            hi_t = int(parts[2]) if len(parts) > 2 else lo_t
+            locked = (len(parts) > 3 and parts[3] == "locked") or (lo_t == hi_t)
+        except (TypeError, ValueError):
+            lo_t, hi_t, locked = 3, 4, False
+        m_id, _tick, _short = resolve_model_for_thinking_range(
+            p_clean,
+            min_tick=lo_t,
+            max_tick=hi_t,
+            lock_single_model=locked,
+            question=question,
+            recent_topic_text=recent_topic_text,
+        )
+        return m_id
     if t_clean == "auto":
-        q_low = (question or "").lower()
-        heavy_kw = ("architect", "refactor", "debug", "prove", "analyze deeply", "complex", "code", "algorithm", "why does")
-        if len(q_low) > 220 or any(k in q_low for k in heavy_kw):
+        chosen_tick = score_question_thinking_tick(
+            question,
+            min_tick=2,
+            max_tick=5,
+            lock_single_model=False,
+            recent_topic_text=recent_topic_text,
+        )
+        if chosen_tick >= 5:
             t_clean = "heavy"
-        elif len(q_low) < 75:
+        elif chosen_tick <= 2:
             t_clean = "light"
         else:
             t_clean = "intermediate"
@@ -1527,6 +1843,268 @@ def resolve_model_for_tier(provider_name: str, tier: str, question: str = "") ->
     if t_clean in tiers:
         return tiers[t_clean]["model"]
     return str((PROVIDER_CATALOG.get(p_clean) or {}).get("default_model") or "")
+
+
+# Built-in Single-Agent Voice Profiles (Strictly 1 AI at a time — NEVER called Squads)
+DEFAULT_VOICE_PROFILES: dict[str, dict[str, Any]] = {
+    "light_fast": {
+        "id": "light_fast",
+        "label": "Light & Fast (Quick Amnesia)",
+        "description": "Starts at Light & Fast (GPT-5 Mini / Gemini 2.5 Flash) with ~15–20 min short memory, plus full Memory Palace & Personal User Profile access.",
+        "provider": "auto",
+        "min_thinking_tick": 2,
+        "max_thinking_tick": 3,
+        "lock_single_model": False,
+        "memory_depth": "short",
+        "memory_palace_access": True,
+        "user_profile_access": True,
+        "persona_id": "default",
+        "is_builtin": True,
+    },
+    "moderate_chat": {
+        "id": "moderate_chat",
+        "label": "Moderate Conversation (30+ Min Memory)",
+        "description": "Balanced higher reasoning (GPT-5.4 → GPT-6 Luna / Gemini 3.8 Flash → 2.5 Pro) with 30–45 min conversation memory (no amnesia under 30 mins) + Memory Palace & User Profile.",
+        "provider": "auto",
+        "min_thinking_tick": 3,
+        "max_thinking_tick": 4,
+        "lock_single_model": False,
+        "memory_depth": "moderate",
+        "memory_palace_access": True,
+        "user_profile_access": True,
+        "persona_id": "default",
+        "is_builtin": True,
+    },
+    "rocket_scientist": {
+        "id": "rocket_scientist",
+        "label": "Rocket Scientist (Top Tier · Unlimited Context)",
+        "description": "Top-tier flagship reasoning (GPT-6.1/6.2 Sol Pro / Gemini 4 Neon/Carbon) with ChatGPT / Antigravity ∞ Unlimited Context (zero amnesia) + Memory Palace & User Profile.",
+        "provider": "auto",
+        "min_thinking_tick": 5,
+        "max_thinking_tick": 6,
+        "lock_single_model": False,
+        "memory_depth": "unlimited",
+        "memory_palace_access": True,
+        "user_profile_access": True,
+        "persona_id": "default",
+        "is_builtin": True,
+    },
+    "moderate_unlimited": {
+        "id": "moderate_unlimited",
+        "label": "Moderate Reasoning · Unlimited Context (Antigravity Style)",
+        "description": "Moderate reasoning baseline (Ticks 3–4: GPT-5.4/6 Luna · Gemini 3.8 Flash/2.5 Pro) paired with ∞ Unlimited Context (zero amnesia) and full Memory Palace & User Profile access.",
+        "provider": "auto",
+        "min_thinking_tick": 3,
+        "max_thinking_tick": 4,
+        "lock_single_model": False,
+        "memory_depth": "unlimited",
+        "memory_palace_access": True,
+        "user_profile_access": True,
+        "persona_id": "default",
+        "is_builtin": True,
+    },
+}
+
+# Built-in Multi-Agent Voice Squads (2+ AIs talking together; off by default unless Multi-Agent checkbox is ticked)
+DEFAULT_VOICE_SQUADS: dict[str, dict[str, Any]] = {
+    "openrouter_demo": {
+        "id": "openrouter_demo",
+        "label": "OpenRouter Multi-AI Demo Squad (3 AIs)",
+        "description": "Demonstration 3-agent voice table assuming OpenRouter or common paid APIs (OpenAI GPT + Google Gemini + DeepSeek).",
+        "members": [
+            {"slot": 1, "profile_id": "moderate_chat", "provider": "openai", "persona_id": "default"},
+            {"slot": 2, "profile_id": "moderate_chat", "provider": "gemini", "persona_id": "debate_partner"},
+            {"slot": 3, "profile_id": "moderate_chat", "provider": "deepseek", "persona_id": "the_friend"},
+        ],
+        "memory_depth": "moderate",
+        "memory_palace_access": True,
+        "user_profile_access": True,
+        "max_volleys": 3,
+        "is_builtin": True,
+    },
+}
+
+
+def _normalize_voice_profile_entry(slug: str, raw: dict[str, Any]) -> dict[str, Any]:
+    base = dict(DEFAULT_VOICE_PROFILES.get(slug) or {
+        "id": slug,
+        "label": slug.replace("_", " ").title(),
+        "description": "",
+        "provider": "auto",
+        "min_thinking_tick": 3,
+        "max_thinking_tick": 4,
+        "lock_single_model": False,
+        "memory_depth": "moderate",
+        "memory_palace_access": True,
+        "user_profile_access": True,
+        "persona_id": "default",
+        "is_builtin": False,
+    })
+    base.update(raw or {})
+    base["id"] = slug
+    base["label"] = str(base.get("label") or slug).strip() or slug
+    base["description"] = str(base.get("description") or "").strip()
+    prov = str(base.get("provider") or "auto").strip().lower()
+    base["provider"] = prov or "auto"
+    try:
+        lo = max(1, min(6, int(base.get("min_thinking_tick", 3))))
+    except (TypeError, ValueError):
+        lo = 3
+    try:
+        hi = max(lo, min(6, int(base.get("max_thinking_tick", lo))))
+    except (TypeError, ValueError):
+        hi = lo
+    locked = bool(base.get("lock_single_model", False))
+    if locked:
+        hi = lo
+    base["min_thinking_tick"] = lo
+    base["max_thinking_tick"] = hi
+    base["lock_single_model"] = locked
+    md = str(base.get("memory_depth") or "moderate").strip().lower()
+    if md not in {"short", "standard", "moderate", "extended", "deep", "unlimited"}:
+        md = "moderate"
+    if md == "standard":
+        md = "short"
+    elif md == "extended":
+        md = "moderate"
+    base["memory_depth"] = md
+    # Memory Palace and User Profile access are ON by default for every agent unless manually unticked
+    base["memory_palace_access"] = bool(base.get("memory_palace_access", True))
+    base["user_profile_access"] = bool(base.get("user_profile_access", True))
+    base["persona_id"] = str(base.get("persona_id") or "default").strip() or "default"
+    base["is_builtin"] = bool(slug in DEFAULT_VOICE_PROFILES)
+    return base
+
+
+def load_voice_profiles(config_path: Path = CONFIG_PATH) -> dict[str, dict[str, Any]]:
+    """Load Single-Agent Voice Profiles (built-in defaults merged with user-customized and custom profiles)."""
+    data = _read_raw_config(config_path)
+    raw = data.get("voice_profiles")
+    out: dict[str, dict[str, Any]] = {
+        k: _normalize_voice_profile_entry(k, v)
+        for k, v in DEFAULT_VOICE_PROFILES.items()
+    }
+    if isinstance(raw, dict):
+        for k, val in raw.items():
+            if not isinstance(val, dict):
+                continue
+            slug = str(k).strip()
+            if not slug:
+                continue
+            out[slug] = _normalize_voice_profile_entry(slug, val)
+    return out
+
+
+def save_voice_profiles(
+    profiles: dict[str, dict[str, Any]],
+    config_path: Path = CONFIG_PATH,
+) -> dict[str, dict[str, Any]]:
+    data = _read_raw_config(config_path)
+    cleaned: dict[str, dict[str, Any]] = {}
+    for k, val in (profiles or {}).items():
+        if not isinstance(val, dict):
+            continue
+        slug = str(k).strip()
+        if not slug:
+            continue
+        cleaned[slug] = _normalize_voice_profile_entry(slug, val)
+    for bi_k, bi_v in DEFAULT_VOICE_PROFILES.items():
+        if bi_k not in cleaned:
+            cleaned[bi_k] = _normalize_voice_profile_entry(bi_k, bi_v)
+    data["voice_profiles"] = cleaned
+    _write_raw_config(data, config_path)
+    return load_voice_profiles(config_path)
+
+
+def _normalize_voice_squad_entry(slug: str, raw: dict[str, Any]) -> dict[str, Any]:
+    base = dict(DEFAULT_VOICE_SQUADS.get(slug) or {
+        "id": slug,
+        "label": slug.replace("_", " ").title(),
+        "description": "",
+        "members": [
+            {"slot": 1, "profile_id": "moderate_chat", "provider": "openai", "persona_id": "default"},
+            {"slot": 2, "profile_id": "moderate_chat", "provider": "gemini", "persona_id": "debate_partner"},
+        ],
+        "memory_depth": "moderate",
+        "memory_palace_access": True,
+        "user_profile_access": True,
+        "max_volleys": 3,
+        "is_builtin": False,
+    })
+    base.update(raw or {})
+    base["id"] = slug
+    base["label"] = str(base.get("label") or slug).strip() or slug
+    base["description"] = str(base.get("description") or "").strip()
+    raw_members = base.get("members")
+    members: list[dict[str, Any]] = []
+    if isinstance(raw_members, list):
+        for idx, m in enumerate(raw_members[:4]):
+            if not isinstance(m, dict):
+                continue
+            prov = str(m.get("provider") or "").strip().lower()
+            if not prov or prov in {"none", "off"}:
+                continue
+            members.append({
+                "slot": len(members) + 1,
+                "profile_id": str(m.get("profile_id") or "moderate_chat").strip() or "moderate_chat",
+                "provider": prov,
+                "persona_id": str(m.get("persona_id") or ("default" if idx == 0 else "the_friend")).strip() or "default",
+            })
+    if len(members) < 2:
+        members = [dict(x) for x in DEFAULT_VOICE_SQUADS["openrouter_demo"]["members"]]
+    base["members"] = members
+    md = str(base.get("memory_depth") or "moderate").strip().lower()
+    if md not in {"short", "moderate", "deep", "unlimited"}:
+        md = "moderate"
+    base["memory_depth"] = md
+    base["memory_palace_access"] = bool(base.get("memory_palace_access", True))
+    base["user_profile_access"] = bool(base.get("user_profile_access", True))
+    try:
+        base["max_volleys"] = max(2, min(6, int(base.get("max_volleys", 3) or 3)))
+    except (TypeError, ValueError):
+        base["max_volleys"] = 3
+    base["is_builtin"] = bool(slug in DEFAULT_VOICE_SQUADS)
+    return base
+
+
+def load_voice_squads(config_path: Path = CONFIG_PATH) -> dict[str, dict[str, Any]]:
+    """Load Multi-Agent Voice Squads (2+ AIs talking together)."""
+    data = _read_raw_config(config_path)
+    raw = data.get("voice_squads")
+    out: dict[str, dict[str, Any]] = {
+        k: _normalize_voice_squad_entry(k, v)
+        for k, v in DEFAULT_VOICE_SQUADS.items()
+    }
+    if isinstance(raw, dict):
+        for k, val in raw.items():
+            if not isinstance(val, dict):
+                continue
+            slug = str(k).strip()
+            if not slug:
+                continue
+            out[slug] = _normalize_voice_squad_entry(slug, val)
+    return out
+
+
+def save_voice_squads(
+    squads: dict[str, dict[str, Any]],
+    config_path: Path = CONFIG_PATH,
+) -> dict[str, dict[str, Any]]:
+    data = _read_raw_config(config_path)
+    cleaned: dict[str, dict[str, Any]] = {}
+    for k, val in (squads or {}).items():
+        if not isinstance(val, dict):
+            continue
+        slug = str(k).strip()
+        if not slug:
+            continue
+        cleaned[slug] = _normalize_voice_squad_entry(slug, val)
+    for bi_k, bi_v in DEFAULT_VOICE_SQUADS.items():
+        if bi_k not in cleaned:
+            cleaned[bi_k] = _normalize_voice_squad_entry(bi_k, bi_v)
+    data["voice_squads"] = cleaned
+    _write_raw_config(data, config_path)
+    return load_voice_squads(config_path)
 
 
 def _copy_default_squads() -> dict[str, dict[str, Any]]:
@@ -2044,6 +2622,7 @@ DEFAULT_UI_SETTINGS: dict[str, Any] = {
     "busy_submit_mode": "steer",  # "steer" | "queue" — persisted busy Enter action
     "setup_wizard_completed": False,  # True once first-run / setup wizard has been completed or dismissed
     "home_location": "",  # User-entered city, suburb, or postcode (zero background Geo-IP tracking)
+    "repo_scan_roots": r"E:\Visual_studio",  # Comma-separated roots scanned for local Git repos (M: always blocked)
     "weather_map_enabled": True,  # True = show OpenStreetMap + RainViewer radar PNG card; False = basic text forecast only
     "bg_image_source": "none",  # "none" | "ambient" | "custom"
     "bg_image_path": "",  # Local image path for washed-out background (never M: drive)
@@ -2121,6 +2700,9 @@ def load_ui_settings(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
             merged["custom_experimental_dir"] = edir
     if isinstance(raw.get("home_location"), str):
         merged["home_location"] = raw["home_location"].strip()[:120]
+    if isinstance(raw.get("repo_scan_roots"), str):
+        raw_roots = [r.strip() for r in raw["repo_scan_roots"].split(",") if r.strip() and not r.strip().upper().startswith("M:")]
+        merged["repo_scan_roots"] = ", ".join(raw_roots) if raw_roots else r"E:\Visual_studio"
     if "weather_map_enabled" in raw:
         merged["weather_map_enabled"] = bool(raw["weather_map_enabled"])
     if raw.get("bg_image_source") in {"none", "ambient", "custom"}:
@@ -2179,6 +2761,12 @@ def save_ui_settings(
         raise ValueError("M: drive is strictly off-limits for Experimental Palace storage.")
     current["custom_experimental_dir"] = edir
     current["home_location"] = str(current.get("home_location") or "").strip()[:120]
+    raw_repo_roots = [
+        r.strip()
+        for r in str(current.get("repo_scan_roots") or r"E:\Visual_studio").split(",")
+        if r.strip() and not r.strip().upper().startswith("M:")
+    ]
+    current["repo_scan_roots"] = ", ".join(raw_repo_roots) if raw_repo_roots else r"E:\Visual_studio"
     current["weather_map_enabled"] = bool(current.get("weather_map_enabled", True))
     if current.get("bg_image_source") not in {"none", "ambient", "custom"}:
         current["bg_image_source"] = "none"

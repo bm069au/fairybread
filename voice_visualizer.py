@@ -3433,6 +3433,7 @@ class VoiceAvatarStageWindow(QWidget):
     open_settings_requested = Signal()
     return_to_chat_requested = Signal()
     model_control_requested = Signal()
+    profile_menu_requested = Signal()
 
     HOTZONE_PX = 48
 
@@ -3458,18 +3459,54 @@ class VoiceAvatarStageWindow(QWidget):
         self.canvas.installEventFilter(self)
         self.canvas.hologram_clicked.connect(self.stop_speaking_requested.emit)
 
-        # Top-Left Clickable AI & Model Version Pill (Opens Mockup #3 Floating Control Panel Card)
-        self.top_model_pill_btn = QPushButton("🧠 ◆ Gemini · 2.5 Flash ▾", self)
+        # Top-Left 1: Voice Chat Profile Selector Dropdown Pill (Voice Profiles + optional Squad switch)
+        self.top_profile_pill_btn = QPushButton("🎙 Profile: Moderate Conversation ▾", self)
+        self.top_profile_pill_btn.setObjectName("avatarTopProfilePill")
+        self.top_profile_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.top_profile_pill_btn.setToolTip(
+            "Voice Chat Profile Selector: Choose your active Voice Profile (Light & Fast, Moderate Conversation, Rocket Scientist, or custom profiles).\n"
+            "Sets Conversation Memory Depth and Min–Max Thinking bounds."
+        )
+        self.top_profile_pill_btn.setStyleSheet(
+            "QPushButton#avatarTopProfilePill { background: rgba(17, 23, 36, 0.92); color: #38e8ff; "
+            "border: 1px solid rgba(56, 232, 255, 0.55); border-radius: 9px; padding: 5px 11px; "
+            "font-size: 11.5px; font-weight: 700; } "
+            "QPushButton#avatarTopProfilePill:hover { background: rgba(24, 38, 56, 0.98); color: #ffffff; border-color: #38e8ff; }"
+        )
+        self.top_profile_pill_btn.clicked.connect(self.profile_menu_requested.emit)
+
+        # Top-Left 2: Fast On-the-Fly Agent Switcher Pill (Temporary non-sticky swap keeping active Profile's Memory & Min-Max Thinking)
+        self.top_model_pill_btn = QPushButton("🧠 ◆ Gemini · 3.8 Flash ▾", self)
         self.top_model_pill_btn.setObjectName("avatarTopModelPill")
         self.top_model_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.top_model_pill_btn.setToolTip("Click to open the AI & Model Version Control Panel (Switch Provider, Light/Intermediate/Heavy Tier, or Auto)")
+        self.top_model_pill_btn.setToolTip(
+            "Fast On-the-Fly Agent Switcher: Swap talking AI (e.g. OpenAI GPT → Gemini → Qwen → DeepSeek) mid-conversation\n"
+            "without changing your active Profile's Memory Depth or Min–Max Thinking settings (non-sticky temporary change)."
+        )
         self.top_model_pill_btn.setStyleSheet(
             "QPushButton#avatarTopModelPill { background: rgba(17, 23, 36, 0.90); color: #f0f6fc; "
-            "border: 1px solid rgba(129, 140, 248, 0.55); border-radius: 9px; padding: 5px 12px; "
-            "font-size: 12px; font-weight: 700; } "
+            "border: 1px solid rgba(129, 140, 248, 0.55); border-radius: 9px; padding: 5px 11px; "
+            "font-size: 11.5px; font-weight: 700; } "
             "QPushButton#avatarTopModelPill:hover { background: rgba(30, 41, 59, 0.96); border-color: #38bdf8; }"
         )
         self.top_model_pill_btn.clicked.connect(self.model_control_requested.emit)
+
+        # Top-Left 3: Tiny Cog Shortcut Button (Opens Settings directly into the Voice section while keeping this Voice window open)
+        self.top_cog_btn = QPushButton("⚙", self)
+        self.top_cog_btn.setObjectName("avatarTopCogBtn")
+        self.top_cog_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.top_cog_btn.setFixedSize(28, 28)
+        self.top_cog_btn.setToolTip(
+            "Open Voice Settings (Shortcut to Voice Profiles, Min/Max Thinking Slider, Conversation Memory Depth, and Multi-Agent Squads).\n"
+            "Closing Settings returns you here with this Voice window still open."
+        )
+        self.top_cog_btn.setStyleSheet(
+            "QPushButton#avatarTopCogBtn { background: rgba(17, 23, 36, 0.90); color: #cbd5e1; "
+            "border: 1px solid rgba(148, 163, 184, 0.45); border-radius: 8px; padding: 0px; "
+            "font-size: 13px; font-weight: 700; } "
+            "QPushButton#avatarTopCogBtn:hover { background: rgba(35, 47, 68, 0.98); color: #38e8ff; border-color: #38e8ff; }"
+        )
+        self.top_cog_btn.clicked.connect(self.open_settings_requested.emit)
 
         # Top-Right Quick Cartoon Character Customizer Button
         self.top_customize_btn = QPushButton("🎨 Customize", self)
@@ -3626,6 +3663,7 @@ class VoiceAvatarStageWindow(QWidget):
         palette_id: str | None = None,
         cartoon_config: dict[str, Any] | None = None,
         model_pill_text: str | None = None,
+        profile_pill_text: str | None = None,
         theme_dict: dict[str, Any] | None = None,
         provider_color_hex: str | None = None,
         always_on_top: bool | None = None,
@@ -3637,6 +3675,9 @@ class VoiceAvatarStageWindow(QWidget):
         if cartoon_config is not None:
             self._cartoon_cfg = dict(cartoon_config)
             self.canvas.set_cartoon_config(self._cartoon_cfg)
+        if profile_pill_text is not None and hasattr(self, "top_profile_pill_btn"):
+            self.top_profile_pill_btn.setText(str(profile_pill_text))
+            self.top_profile_pill_btn.adjustSize()
         if model_pill_text is not None and hasattr(self, "top_model_pill_btn"):
             self.top_model_pill_btn.setText(str(model_pill_text))
             self.top_model_pill_btn.adjustSize()
@@ -3891,17 +3932,49 @@ class VoiceAvatarStageWindow(QWidget):
         dock_top = h - self._dock_frame.height() - 22
         self._activity_bar.setGeometry((w - act_w) // 2, max(12, dock_top - act_h - 8), act_w, act_h)
         self._activity_bar.setVisible(self._show_activity and h >= 320)
+        cur_x = 12
+        if hasattr(self, "top_profile_pill_btn"):
+            self.top_profile_pill_btn.adjustSize()
+            self.top_profile_pill_btn.move(cur_x, 10)
+            self.top_profile_pill_btn.raise_()
+            cur_x += self.top_profile_pill_btn.width() + 6
         if hasattr(self, "top_model_pill_btn"):
             self.top_model_pill_btn.adjustSize()
-            self.top_model_pill_btn.move(12, 10)
+            self.top_model_pill_btn.move(cur_x, 10)
             self.top_model_pill_btn.raise_()
+            cur_x += self.top_model_pill_btn.width() + 6
+        if hasattr(self, "top_cog_btn"):
+            self.top_cog_btn.move(cur_x, 10)
+            self.top_cog_btn.raise_()
+            cur_x += self.top_cog_btn.width() + 6
         if hasattr(self, "top_customize_btn"):
             self.top_customize_btn.adjustSize()
-            self.top_customize_btn.move(max(160, w - self.top_customize_btn.width() - 12), 10)
+            cust_x = max(cur_x + 4, w - self.top_customize_btn.width() - 12)
+            self.top_customize_btn.move(cust_x, 10)
+            self.top_customize_btn.setVisible(self._shape_id == "cartoon_character" and (w - cur_x) >= (self.top_customize_btn.width() + 14))
             self.top_customize_btn.raise_()
         self._dock_frame.raise_()
         self._activity_bar.raise_()
         self._edge_hint.raise_()
+
+    def set_modal_dialog_active(self, modal_open: bool) -> None:
+        """Temporarily suspend WindowStaysOnTopHint while a modal Settings dialog is open so windows never deadlock, while keeping the Voice window open."""
+        if not self.isVisible():
+            return
+        if modal_open:
+            if self.isFullScreen():
+                self._stage_mode = "windowed"
+                self.showNormal()
+            if bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint):
+                self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, False)
+                self.show()
+        else:
+            want_on_top = bool(self._stage_mode == "windowed" and self._always_on_top)
+            has_on_top = bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+            if want_on_top != has_on_top:
+                self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, want_on_top)
+                self.show()
+            self.raise_()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -3997,3 +4070,496 @@ class VoiceAvatarStageWindow(QWidget):
         if not self._programmatic_close:
             self.return_to_chat_requested.emit()
         super().closeEvent(event)
+
+
+class ThinkingRangeSliderTrack(QWidget):
+    """Single-bar horizontal track with 6 agent version markings and either 2 adjustable points (Min & Max) or 1 locked point."""
+
+    range_changed = Signal(int, int, bool)  # (min_tick 1..6, max_tick 1..6, locked_single)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setMinimumHeight(88)
+        self.setMinimumWidth(420)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self._min_tick = 3
+        self._max_tick = 4
+        self._locked_single = False
+        self._active_handle: str = ""  # "min" | "max" | "single"
+        self._provider_slug = "auto"
+        self._tick_labels: list[str] = [
+            "GPT-4o Mini /\nGemini 2.5\nFlash-Lite",
+            "GPT-5 Mini /\nGemini 2.5\nFlash",
+            "GPT-5.4 /\nGemini 3.8\nFlash",
+            "GPT-6 Luna /\nGemini 2.5\nPro",
+            "GPT-6.1 Terra /\nGemini 4\nNeon",
+            "GPT-6.2 Sol Pro /\nGemini 4\nCarbon",
+        ]
+
+    def set_provider_ladder(self, provider_slug: str = "auto") -> None:
+        self._provider_slug = (provider_slug or "auto").strip().lower() or "auto"
+        try:
+            from palace_config import PROVIDER_MODEL_LADDER
+            p = self._provider_slug
+            if p == "grok":
+                p = "xai"
+            elif p == "claude":
+                p = "anthropic"
+            if p in PROVIDER_MODEL_LADDER:
+                ladder = PROVIDER_MODEL_LADDER[p]
+                self._tick_labels = [
+                    f"{item['short']}\n({item['tier_label']})"
+                    for item in ladder[:6]
+                ]
+            else:
+                oai = PROVIDER_MODEL_LADDER["openai"]
+                gem = PROVIDER_MODEL_LADDER["gemini"]
+                self._tick_labels = [
+                    f"{oai[i]['short']} /\nGemini {gem[i]['short']}"
+                    for i in range(6)
+                ]
+        except Exception:
+            pass
+        self.update()
+
+    def set_range(self, min_tick: int, max_tick: int, locked_single: bool = False, *, emit_signal: bool = False) -> None:
+        lo = max(1, min(6, int(min_tick or 3)))
+        hi = max(lo, min(6, int(max_tick or lo)))
+        locked = bool(locked_single)
+        if locked:
+            hi = lo
+        self._min_tick = lo
+        self._max_tick = hi
+        self._locked_single = locked
+        self.update()
+        if emit_signal:
+            self.range_changed.emit(self._min_tick, self._max_tick, self._locked_single)
+
+    def min_tick(self) -> int:
+        return self._min_tick
+
+    def max_tick(self) -> int:
+        return self._min_tick if self._locked_single else self._max_tick
+
+    def is_locked_single(self) -> bool:
+        return self._locked_single
+
+    def _tick_x(self, tick_1_to_6: int) -> float:
+        pad_x = 46.0
+        usable_w = max(80.0, float(self.width()) - pad_x * 2.0)
+        idx = max(0, min(5, int(tick_1_to_6) - 1))
+        return pad_x + (usable_w * idx / 5.0)
+
+    def _x_to_nearest_tick(self, x_pos: float) -> int:
+        pad_x = 46.0
+        usable_w = max(80.0, float(self.width()) - pad_x * 2.0)
+        norm = max(0.0, min(1.0, (float(x_pos) - pad_x) / usable_w))
+        return int(round(norm * 5.0)) + 1
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return super().mousePressEvent(event)
+        x = float(event.position().x()) if hasattr(event, "position") else float(event.x())
+        clicked_tick = self._x_to_nearest_tick(x)
+        if self._locked_single:
+            self._active_handle = "single"
+            self.set_range(clicked_tick, clicked_tick, True, emit_signal=True)
+            return
+        x_min = self._tick_x(self._min_tick)
+        x_max = self._tick_x(self._max_tick)
+        if self._min_tick == self._max_tick:
+            if x < x_min:
+                self._active_handle = "min"
+                self.set_range(clicked_tick, self._max_tick, False, emit_signal=True)
+            else:
+                self._active_handle = "max"
+                self.set_range(self._min_tick, max(self._min_tick, clicked_tick), False, emit_signal=True)
+        elif abs(x - x_min) <= abs(x - x_max):
+            self._active_handle = "min"
+            new_lo = min(clicked_tick, self._max_tick)
+            self.set_range(new_lo, max(new_lo, self._max_tick), False, emit_signal=True)
+        else:
+            self._active_handle = "max"
+            new_hi = max(clicked_tick, self._min_tick)
+            self.set_range(min(self._min_tick, new_hi), new_hi, False, emit_signal=True)
+
+    def mouseMoveEvent(self, event):
+        if not (event.buttons() & Qt.MouseButton.LeftButton) or not self._active_handle:
+            return super().mouseMoveEvent(event)
+        x = float(event.position().x()) if hasattr(event, "position") else float(event.x())
+        t = self._x_to_nearest_tick(x)
+        if self._locked_single or self._active_handle == "single":
+            if t != self._min_tick:
+                self.set_range(t, t, True, emit_signal=True)
+        elif self._active_handle == "min":
+            new_lo = min(t, self._max_tick)
+            if new_lo != self._min_tick:
+                self.set_range(new_lo, self._max_tick, False, emit_signal=True)
+        elif self._active_handle == "max":
+            new_hi = max(t, self._min_tick)
+            if new_hi != self._max_tick:
+                self.set_range(self._min_tick, new_hi, False, emit_signal=True)
+
+    def mouseReleaseEvent(self, event):
+        self._active_handle = ""
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        track_y = 26.0
+        x1 = self._tick_x(1)
+        x6 = self._tick_x(6)
+
+        # Base horizontal line
+        painter.setPen(QPen(QColor("#475569"), 2.4))
+        painter.drawLine(QPointF(x1, track_y), QPointF(x6, track_y))
+
+        x_lo = self._tick_x(self._min_tick)
+        x_hi = self._tick_x(self._min_tick if self._locked_single else self._max_tick)
+
+        # Highlighted active range bar between Min and Max points (matches Concept 5 cropped screenshot)
+        if not self._locked_single and x_hi > x_lo:
+            grad = QLinearGradient(QPointF(x_lo, track_y), QPointF(x_hi, track_y))
+            grad.setColorAt(0.0, QColor(56, 232, 255, 210))
+            grad.setColorAt(0.5, QColor(129, 140, 248, 220))
+            grad.setColorAt(1.0, QColor(192, 132, 252, 235))
+            glow_rect = QRectF(x_lo, track_y - 5.5, x_hi - x_lo, 11.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(grad)
+            painter.drawRoundedRect(glow_rect, 5.0, 5.0)
+
+        # Draw 6 version tick nodes + drop lines + labels
+        lbl_font = QFont("Segoe UI", 8)
+        painter.setFont(lbl_font)
+        for tick in range(1, 7):
+            tx = self._tick_x(tick)
+            in_range = (self._min_tick <= tick <= (self._min_tick if self._locked_single else self._max_tick))
+            painter.setPen(QPen(QColor("#94a3b8" if in_range else "#475569"), 1.5))
+            painter.drawLine(QPointF(tx, track_y + 6.0), QPointF(tx, track_y + 16.0))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#94a3b8" if in_range else "#64748b"))
+            painter.drawEllipse(QPointF(tx, track_y), 4.5, 4.5)
+
+            lbl_txt = self._tick_labels[tick - 1] if (tick - 1) < len(self._tick_labels) else f"Tick {tick}"
+            painter.setPen(QColor("#f8fafc" if in_range else "#94a3b8"))
+            box = QRectF(tx - 46.0, track_y + 18.0, 92.0, 48.0)
+            painter.drawText(box, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, lbl_txt)
+
+        # Draw adjustable handle point(s)
+        tag_font = QFont("Segoe UI", 7, QFont.Weight.Bold)
+        painter.setFont(tag_font)
+        if self._locked_single:
+            # Single Locked Handle
+            glow = QRadialGradient(QPointF(x_lo, track_y), 16.0)
+            glow.setColorAt(0.0, QColor(192, 132, 252, 180))
+            glow.setColorAt(1.0, QColor(192, 132, 252, 0))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(glow)
+            painter.drawEllipse(QPointF(x_lo, track_y), 16.0, 16.0)
+            painter.setPen(QPen(QColor("#ffffff"), 2.0))
+            painter.setBrush(QColor("#a855f7"))
+            painter.drawEllipse(QPointF(x_lo, track_y), 8.0, 8.0)
+            painter.setPen(QColor("#e9d5ff"))
+            painter.drawText(QRectF(x_lo - 30.0, 1.0, 60.0, 14.0), Qt.AlignmentFlag.AlignCenter, "LOCKED")
+        else:
+            # Left Handle (Min / Floor — Cyan)
+            glow_lo = QRadialGradient(QPointF(x_lo, track_y), 14.0)
+            glow_lo.setColorAt(0.0, QColor(56, 232, 255, 165))
+            glow_lo.setColorAt(1.0, QColor(56, 232, 255, 0))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(glow_lo)
+            painter.drawEllipse(QPointF(x_lo, track_y), 14.0, 14.0)
+            painter.setPen(QPen(QColor("#ffffff"), 1.8))
+            painter.setBrush(QColor("#38bdf8"))
+            painter.drawEllipse(QPointF(x_lo, track_y), 7.0, 7.0)
+
+            # Right Handle (Max / Ceiling — Violet)
+            glow_hi = QRadialGradient(QPointF(x_hi, track_y), 16.0)
+            glow_hi.setColorAt(0.0, QColor(192, 132, 252, 185))
+            glow_hi.setColorAt(1.0, QColor(192, 132, 252, 0))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(glow_hi)
+            painter.drawEllipse(QPointF(x_hi, track_y), 16.0, 16.0)
+            painter.setPen(QPen(QColor("#ffffff"), 2.0))
+            painter.setBrush(QColor("#c084fc"))
+            painter.drawEllipse(QPointF(x_hi, track_y), 8.0, 8.0)
+
+            if self._min_tick == self._max_tick:
+                painter.setPen(QColor("#e9d5ff"))
+                painter.drawText(QRectF(x_lo - 34.0, 1.0, 68.0, 14.0), Qt.AlignmentFlag.AlignCenter, "MIN = MAX")
+            else:
+                painter.setPen(QColor("#7dd3fc"))
+                painter.drawText(QRectF(x_lo - 24.0, 1.0, 48.0, 14.0), Qt.AlignmentFlag.AlignCenter, "MIN")
+                painter.setPen(QColor("#e9d5ff"))
+                painter.drawText(QRectF(x_hi - 24.0, 1.0, 48.0, 14.0), Qt.AlignmentFlag.AlignCenter, "MAX")
+        painter.end()
+
+
+class ThinkingRangeSliderWidget(QFrame):
+    """Complete Single-Bar Thinking Range control with 2 adjustable points (Min/Max), 'Lock to Single Model' checkbox, and fine-print explainer."""
+
+    range_changed = Signal(int, int, bool)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("thinkingRangeSliderCard")
+        self.setStyleSheet(
+            "QFrame#thinkingRangeSliderCard { background: #140c1c; border: 1px solid #332042; border-radius: 10px; }"
+        )
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(6)
+
+        top_row = QHBoxLayout()
+        self.title_label = QLabel("<b>🧠 AI Thinking Range (Minimum Floor &amp; Maximum Ceiling)</b>")
+        self.title_label.setStyleSheet("color: #f0f6fc; font-size: 12.5px; background: transparent;")
+        self.title_label.setToolTip(
+            "Controls which internal model versions the AI is allowed to use.\n"
+            "• Left Point (MIN): Prevents the AI from ever defaulting to a lower/dumber model.\n"
+            "• Right Point (MAX): Restricts how high the AI can auto-escalate on deep questions (law, psychology, science, code)."
+        )
+        top_row.addWidget(self.title_label, 1)
+
+        self.lock_single_chk = QCheckBox("Lock to Single Model Version")
+        self.lock_single_chk.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lock_single_chk.setStyleSheet("color: #e9d5ff; font-size: 11.5px; font-weight: 600; background: transparent;")
+        self.lock_single_chk.setToolTip(
+            "Tick this box to collapse the bar into a single point so the AI stays strictly locked to one exact model version with zero internal model switching."
+        )
+        self.lock_single_chk.toggled.connect(self._on_lock_toggled)
+        top_row.addWidget(self.lock_single_chk)
+        lay.addLayout(top_row)
+
+        self.track = ThinkingRangeSliderTrack(self)
+        self.track.setToolTip(
+            "Drag the MIN (cyan) and MAX (violet) points along the 6 version markings, or click any mark to snap.\n"
+            "Tick 'Lock to Single Model Version' above if you want a single point with no automatic model switching."
+        )
+        self.track.range_changed.connect(self._on_track_changed)
+        lay.addWidget(self.track)
+
+        self.explainer_label = QLabel()
+        self.explainer_label.setWordWrap(True)
+        self.explainer_label.setStyleSheet("color: #a3b3c6; font-size: 11px; background: transparent;")
+        lay.addWidget(self.explainer_label)
+        self._refresh_explainer()
+
+    def set_provider_ladder(self, provider_slug: str = "auto") -> None:
+        self.track.set_provider_ladder(provider_slug)
+        self._refresh_explainer()
+
+    def set_values(self, min_tick: int, max_tick: int, locked_single: bool = False) -> None:
+        self.lock_single_chk.blockSignals(True)
+        self.lock_single_chk.setChecked(bool(locked_single))
+        self.lock_single_chk.blockSignals(False)
+        self.track.set_range(min_tick, max_tick, locked_single, emit_signal=False)
+        self._refresh_explainer()
+
+    def values(self) -> tuple[int, int, bool]:
+        return self.track.min_tick(), self.track.max_tick(), self.track.is_locked_single()
+
+    def _on_lock_toggled(self, checked: bool) -> None:
+        lo = self.track.min_tick()
+        hi = lo if checked else max(lo, self.track.max_tick())
+        self.track.set_range(lo, hi, bool(checked), emit_signal=True)
+        self._refresh_explainer()
+
+    def _on_track_changed(self, lo: int, hi: int, locked: bool) -> None:
+        self._refresh_explainer()
+        self.range_changed.emit(lo, hi, locked)
+
+    def _refresh_explainer(self) -> None:
+        lo = self.track.min_tick()
+        hi = self.track.max_tick()
+        locked = self.track.is_locked_single()
+        labels = [lbl.replace("\n", " ") for lbl in self.track._tick_labels]
+        lo_txt = labels[lo - 1] if 1 <= lo <= len(labels) else f"Tick {lo}"
+        hi_txt = labels[hi - 1] if 1 <= hi <= len(labels) else f"Tick {hi}"
+        if locked or lo == hi:
+            self.explainer_label.setText(
+                f"🔒 <b>Locked to Single Model (Tick {lo}: {lo_txt})</b> — "
+                f"The agent will strictly use this model version on every turn and never switch down or up."
+            )
+        else:
+            self.explainer_label.setText(
+                f"⚡ <b>Starts at Tick {lo} ({lo_txt})</b> and prevents defaulting any lower. "
+                f"Automatically steps up to <b>Tick {hi} ({hi_txt})</b> when the discussion turns to law, psychology, science, code, or deep analysis."
+            )
+
+
+class MemoryDepthSliderTrack(QWidget):
+    """4-stop Conversation Memory Depth slider bar (Levels 2..5 ending in ∞ Unlimited Zero Amnesia)."""
+
+    depth_changed = Signal(str)  # slug: 'short' | 'moderate' | 'deep' | 'unlimited'
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setMinimumHeight(74)
+        self.setMinimumWidth(420)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self._pos = 1  # 0..3 ('short', 'moderate', 'deep', 'unlimited')
+        self._stops = [
+            ("short", "15–20m Short\n(Last 15 turns)"),
+            ("moderate", "30–45m Moderate\n(Last 35 turns)"),
+            ("deep", "1–2h Deep\n(Last 80 turns)"),
+            ("unlimited", "∞ Unlimited\n(Zero Amnesia)"),
+        ]
+
+    def set_slug(self, slug: str, *, emit_signal: bool = False) -> None:
+        clean = (slug or "moderate").strip().lower()
+        if clean == "standard":
+            clean = "short"
+        elif clean == "extended":
+            clean = "moderate"
+        for idx, (s_key, _lbl) in enumerate(self._stops):
+            if s_key == clean:
+                self._pos = idx
+                break
+        self.update()
+        if emit_signal:
+            self.depth_changed.emit(self.current_slug())
+
+    def current_slug(self) -> str:
+        return self._stops[self._pos][0]
+
+    def _stop_x(self, idx: int) -> float:
+        pad_x = 54.0
+        usable_w = max(80.0, float(self.width()) - pad_x * 2.0)
+        return pad_x + (usable_w * max(0, min(3, idx)) / 3.0)
+
+    def _x_to_nearest_idx(self, x_pos: float) -> int:
+        pad_x = 54.0
+        usable_w = max(80.0, float(self.width()) - pad_x * 2.0)
+        norm = max(0.0, min(1.0, (float(x_pos) - pad_x) / usable_w))
+        return int(round(norm * 3.0))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            x = float(event.position().x()) if hasattr(event, "position") else float(event.x())
+            idx = self._x_to_nearest_idx(x)
+            if idx != self._pos:
+                self._pos = idx
+                self.update()
+                self.depth_changed.emit(self.current_slug())
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            x = float(event.position().x()) if hasattr(event, "position") else float(event.x())
+            idx = self._x_to_nearest_idx(x)
+            if idx != self._pos:
+                self._pos = idx
+                self.update()
+                self.depth_changed.emit(self.current_slug())
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        track_y = 20.0
+        x0 = self._stop_x(0)
+        x3 = self._stop_x(3)
+        x_cur = self._stop_x(self._pos)
+
+        painter.setPen(QPen(QColor("#475569"), 2.4))
+        painter.drawLine(QPointF(x0, track_y), QPointF(x3, track_y))
+
+        if x_cur > x0:
+            grad = QLinearGradient(QPointF(x0, track_y), QPointF(x_cur, track_y))
+            grad.setColorAt(0.0, QColor(56, 232, 255, 210))
+            grad.setColorAt(1.0, QColor(192, 132, 252, 235))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(grad)
+            painter.drawRoundedRect(QRectF(x0, track_y - 4.5, x_cur - x0, 9.0), 4.5, 4.5)
+
+        lbl_font = QFont("Segoe UI", 8)
+        painter.setFont(lbl_font)
+        for idx, (_slug, lbl_txt) in enumerate(self._stops):
+            sx = self._stop_x(idx)
+            active = (idx <= self._pos)
+            painter.setPen(QPen(QColor("#94a3b8" if active else "#475569"), 1.5))
+            painter.drawLine(QPointF(sx, track_y + 5.0), QPointF(sx, track_y + 14.0))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#38bdf8" if active else "#64748b"))
+            painter.drawEllipse(QPointF(sx, track_y), 4.5, 4.5)
+            painter.setPen(QColor("#f8fafc" if idx == self._pos else "#94a3b8"))
+            painter.drawText(
+                QRectF(sx - 56.0, track_y + 16.0, 112.0, 38.0),
+                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                lbl_txt,
+            )
+
+        glow = QRadialGradient(QPointF(x_cur, track_y), 15.0)
+        glow.setColorAt(0.0, QColor(56, 232, 255, 185))
+        glow.setColorAt(1.0, QColor(56, 232, 255, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(glow)
+        painter.drawEllipse(QPointF(x_cur, track_y), 15.0, 15.0)
+        painter.setPen(QPen(QColor("#ffffff"), 2.0))
+        painter.setBrush(QColor("#38e8ff" if self._pos < 3 else "#c084fc"))
+        painter.drawEllipse(QPointF(x_cur, track_y), 7.5, 7.5)
+        painter.end()
+
+
+class MemoryDepthSliderWidget(QFrame):
+    """Approved Conversation Memory Depth (Amnesia Control) slider bar with live fine-print & hover explainers."""
+
+    depth_changed = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("memoryDepthSliderCard")
+        self.setStyleSheet(
+            "QFrame#memoryDepthSliderCard { background: #140c1c; border: 1px solid #332042; border-radius: 10px; }"
+        )
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(6)
+
+        top_row = QHBoxLayout()
+        self.title_label = QLabel("<b>🏛 Conversation Memory Depth (How Long Before Old Turns Roll Off)</b>")
+        self.title_label.setStyleSheet("color: #f0f6fc; font-size: 12.5px; background: transparent;")
+        self.title_label.setToolTip(
+            "Controls how much active conversation history is remembered during a chat before older exchanges roll off.\n"
+            "• 15–20m Short (Last 15 turns): Fast & low token cost for quick chats.\n"
+            "• 30–45m Moderate (Last 35 turns): Zero amnesia unless a discussion runs over 30–45 minutes.\n"
+            "• 1–2h Deep (Last 80 turns): Large window for 1–2 hour sessions.\n"
+            "• ∞ Unlimited (ChatGPT / Antigravity Style): Massive 256K+ window with automatic background compaction so hours-long sessions never forget earlier points."
+        )
+        top_row.addWidget(self.title_label, 1)
+
+        self.badge_label = QLabel()
+        self.badge_label.setStyleSheet("color: #38e8ff; font-size: 11.5px; font-weight: 700; background: transparent;")
+        top_row.addWidget(self.badge_label)
+        lay.addLayout(top_row)
+
+        self.track = MemoryDepthSliderTrack(self)
+        self.track.setToolTip(self.title_label.toolTip())
+        self.track.depth_changed.connect(self._on_depth_changed)
+        lay.addWidget(self.track)
+
+        self.explainer_label = QLabel()
+        self.explainer_label.setWordWrap(True)
+        self.explainer_label.setStyleSheet("color: #a3b3c6; font-size: 11px; background: transparent;")
+        lay.addWidget(self.explainer_label)
+        self._refresh_explainer()
+
+    def set_slug(self, slug: str) -> None:
+        self.track.set_slug(slug, emit_signal=False)
+        self._refresh_explainer()
+
+    def current_slug(self) -> str:
+        return self.track.current_slug()
+
+    def _on_depth_changed(self, slug: str) -> None:
+        self._refresh_explainer()
+        self.depth_changed.emit(slug)
+
+    def _refresh_explainer(self) -> None:
+        from palace_config import VOICE_MEMORY_DEPTH_STOPS, memory_depth_slug_to_slider_pos
+        pos = memory_depth_slug_to_slider_pos(self.track.current_slug())
+        stop = VOICE_MEMORY_DEPTH_STOPS[pos]
+        self.badge_label.setText(str(stop["short_label"]))
+        self.explainer_label.setText(f"<b>{stop['title']}:</b> {stop['fine_print']}")
+
