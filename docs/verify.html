@@ -18,15 +18,15 @@
 </style>
 </head>
 <body>
-  <h1>🛡 Verify Your Fairybread Download (Unified Release v0.96)</h1>
-  <p class="muted">100% local verification in your browser using Web Crypto SHA-256 — nothing is uploaded anywhere. Fairybread now publishes as one unified release (no separate Developer edition installer).</p>
+  <h1>🛡 Verify Your Fairybread Download (v0.96)</h1>
+  <p class="muted">100% local verification in your browser using Web Crypto SHA-256 — nothing is uploaded anywhere.</p>
   <div id="dropZone" class="drop">
     <strong>Drop your downloaded <code>.exe</code> or <code>.msix</code> here</strong><br><br>
     <input type="file" id="fileInput">
   </div>
   <div id="result"></div>
-  <h3>Published Release SHA-256 Checksums</h3>
-  <p class="muted">Ed25519 Public Key: <code>eQdJg8kz/l271ID/hC7u8dhEO2+OuJV9UTGSq3QHqW8=</code><br>Source release v0.96 is live on GitHub (`bm069au/fairybread`); signed v0.96 Windows installer SHA-256 hashes publish alongside the compiled v0.96 installer release assets (<code>SHA256SUMS.txt.sig</code>). Below are the previously published signed v0.94 binary checksums:</p>
+  <h3>Official v0.96 Release SHA-256 Hashes</h3>
+  <p class="muted">Ed25519 Public Key: <code>eQdJg8kz/l271ID/hC7u8dhEO2+OuJV9UTGSq3QHqW8=</code></p>
   <table>
     <thead><tr><th>File</th><th>Official SHA-256</th></tr></thead>
     <tbody id="hashTable"></tbody>
@@ -34,14 +34,14 @@
 <script>
 const OFFICIAL = [
   {
-    "name": "Fairybread_v0.94_Win_x64_Setup.exe",
-    "sha256": "2d7bda75d6006ee2d3f43a5dc30e060aff2d21a3b0f24ece96b7ccb6348d81be",
-    "size": 94730448
+    "name": "Fairybread_v0.96_Win_x64_Setup.exe",
+    "sha256": "b7e77a8e502b0768b2314c9fdd163c6a9a438b4f29222f047318d3e3192daf8e",
+    "size": 129245975
   },
   {
-    "name": "Fairybread_v0.94_Win_x64_StoreUpload.msix",
-    "sha256": "69ea232f7ac0438f7bcc3cb493619d458450fa924dab19487d58ec7ca7951e79",
-    "size": 121870010
+    "name": "Fairybread_v0.96_Win_x64_StoreUpload.msix",
+    "sha256": "4554d12e352e99b18c213d56f2319403b70427d740e06e145dd1a83514a5e91e",
+    "size": 140336712
   }
 ];
 const tbody = document.getElementById('hashTable');
@@ -60,7 +60,7 @@ async function checkFile(file) {
   if (match) {
     res.innerHTML = `<div class="ok"><strong>✓ VERIFIED OFFICIAL FAIRYBREAD RELEASE</strong><br>Matches <code>${match.name}</code><br>SHA-256: <code>${hex}</code></div>`;
   } else {
-    res.innerHTML = `<div class="bad"><strong>⚠ UNRECOGNIZED OR MODIFIED FILE</strong><br>Your file's SHA-256 did not match any published release checksum on this page.<br>Computed SHA-256: <code>${hex}</code></div>`;
+    res.innerHTML = `<div class="bad"><strong>⚠ UNRECOGNIZED OR MODIFIED FILE</strong><br>Your file's SHA-256 did not match any official v0.96 build.<br>Computed SHA-256: <code>${hex}</code></div>`;
   }
 }
 const dz = document.getElementById('dropZone');

@@ -21,17 +21,8 @@ from integrity_service import (
 )
 from palace_config import FAIRYBREAD_VERSION, FAIRYBREAD_WINDOWS_VERSION
 
-PUBLIC_APP_ID = "{B7F4E2A1-6C3D-4B89-9E51-FA18B4EAD001}"
-DEV_APP_ID = "{B7F4E2A1-6C3D-4B89-9E51-FA18B4EAD002}"
-
-DEV_ONLY_FILES = {
-    "palace_ouroboros.py",
-    "palace_watchdog.py",
-    "palace_promote.py",
-    "build_release.py",
-    "palace_launcher.py",
-    "ask_gpt_working_backup.py",
-}
+UNIFIED_APP_ID = "{B7F4E2A1-6C3D-4B89-9E51-FA18B4EAD001}"
+PUBLIC_APP_ID = UNIFIED_APP_ID
 
 FORBIDDEN_STAGE_FILES = {
     "key.txt",
@@ -135,17 +126,12 @@ def stage_clean_source(edition: str, stage_dir: Path, *, public_key_b64: str) ->
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
-    is_public = (edition == "public")
 
     for fp in sorted(ROOT.glob("*.py")):
         low = fp.name.lower()
-        if low.startswith("test_") or low in FORBIDDEN_STAGE_FILES:
-            continue
-        if is_public and low in DEV_ONLY_FILES:
+        if low.startswith("test_") or low in FORBIDDEN_STAGE_FILES or low == "build_release.py":
             continue
         txt = fp.read_text(encoding="utf-8", errors="replace")
-        if is_public and fp.name == "palace_config.py":
-            txt = txt.replace('FAIRYBREAD_EDITION = "developer"', 'FAIRYBREAD_EDITION = "public"', 1)
         if fp.name == "integrity_service.py" and public_key_b64:
             txt = txt.replace(
                 'FAIRYBREAD_EMBEDDED_PUBLIC_KEY_B64 = ""',
@@ -153,6 +139,15 @@ def stage_clean_source(edition: str, stage_dir: Path, *, public_key_b64: str) ->
                 1,
             )
         (stage_dir / fp.name).write_text(txt, encoding="utf-8")
+
+    # Stage streaming/ subpackage cleanly (preserving __init__.py and excluding bytecode caches)
+    streaming_src = ROOT / "streaming"
+    if streaming_src.is_dir():
+        streaming_dst = stage_dir / "streaming"
+        streaming_dst.mkdir(parents=True, exist_ok=True)
+        for py_fp in sorted(streaming_src.glob("*.py")):
+            if py_fp.is_file():
+                shutil.copy2(py_fp, streaming_dst / py_fp.name)
 
     for doc in DOC_AND_ASSET_FILES:
         src = ROOT / doc
@@ -260,7 +255,26 @@ def write_pyinstaller_spec(
         "mistralai",
         "groq",
         "httpx",
+        "httpcore",
+        "h11",
+        "h2",
+        "anyio",
+        "certifi",
+        "asyncio.windows_events",
+        "asyncio.selector_events",
         "numpy",
+        "streaming",
+        "streaming.events",
+        "streaming.deadlines",
+        "streaming.state",
+        "streaming.attempt",
+        "streaming.transport",
+        "streaming.runner",
+        "streaming.capability_matrix",
+        "streaming.health",
+        "streaming.continuation",
+        "streaming.escalation",
+        "streaming.ui_bridge",
     ]
     hidden_str = ", ".join(repr(x) for x in hidden)
 
@@ -362,7 +376,7 @@ def compile_pyinstaller_edition(
     stage_dir = ROOT / "build" / f"stage_{edition}"
     stage_clean_source(edition, stage_dir, public_key_b64=public_key_b64)
 
-    prod_name = "Fairybread Developer" if edition == "developer" else "Fairybread"
+    prod_name = "Fairybread"
     gui_vf = _write_pe_version_file(
         ROOT / "build" / f"ver_gui_{edition}.txt",
         win_ver=FAIRYBREAD_WINDOWS_VERSION,
@@ -436,20 +450,15 @@ def compile_inno_setup(
     stage_dir: Path,
     dist_dir: Path,
 ) -> Path:
-    is_dev = (edition == "developer")
-    out_base = (
-        f"Fairybread_Developer_v{FAIRYBREAD_VERSION}_Win_x64_Setup"
-        if is_dev
-        else f"Fairybread_v{FAIRYBREAD_VERSION}_Win_x64_Setup"
-    )
+    out_base = f"Fairybread_v{FAIRYBREAD_VERSION}_Win_x64_Setup"
     defines = {
-        "AppEdition": "Developer" if is_dev else "Public",
-        "AppName": "Fairybread Developer" if is_dev else "Fairybread",
-        "AppDirName": "Fairybread Developer" if is_dev else "Fairybread",
-        "AppIdGuid": DEV_APP_ID if is_dev else PUBLIC_APP_ID,
+        "AppEdition": "Unified",
+        "AppName": "Fairybread",
+        "AppDirName": "Fairybread",
+        "AppIdGuid": UNIFIED_APP_ID,
         "AppDispVer": FAIRYBREAD_VERSION,
         "AppWinVer": FAIRYBREAD_WINDOWS_VERSION,
-        "DefaultIncludeSource": "1" if is_dev else "0",
+        "DefaultIncludeSource": "0",
         "PyDistDir": str(app_dir.resolve()),
         "SourceStageDir": str(stage_dir.resolve()),
         "OutputDirPath": str(dist_dir.resolve()),
@@ -603,10 +612,10 @@ def build_msix_package(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build Fairybread Windows .exe, Setup.exe, and .msix packages.")
+    parser = argparse.ArgumentParser(description="Build Fairybread Unified Windows .exe, Setup.exe, and .msix packages.")
     parser.add_argument("--venv", type=Path, default=ROOT / ".build_venv", help="Path to isolated build virtualenv")
-    parser.add_argument("--editions", nargs="+", choices=["public", "developer"], default=["public", "developer"])
-    parser.add_argument("--msix-only", action="store_true", help="Rebuild MSIX only using existing pyi_public output")
+    parser.add_argument("--editions", nargs="+", choices=["unified"], default=["unified"])
+    parser.add_argument("--msix-only", action="store_true", help="Rebuild MSIX only using existing pyi_unified output")
     args = parser.parse_args(argv)
 
     venv_py = args.venv / "Scripts" / "python.exe"
@@ -623,10 +632,10 @@ def main(argv: list[str] | None = None) -> int:
     built_artifacts: list[Path] = []
 
     if args.msix_only:
-        pub_app = ROOT / "build" / "pyi_public" / "Fairybread"
+        pub_app = ROOT / "build" / "pyi_unified" / "Fairybread"
         if not (pub_app / "Fairybread.exe").is_file():
             pub_app, _ = compile_pyinstaller_edition(
-                edition="public",
+                edition="unified",
                 venv_pyinstaller=venv_pyinstaller,
                 private_pem=priv_pem,
                 public_key_b64=pub_b64,
@@ -656,16 +665,15 @@ def main(argv: list[str] | None = None) -> int:
                 dist_dir=dist_dir,
             )
             built_artifacts.append(setup_exe)
-            if ed == "public":
-                msix_fp = build_msix_package(
-                    makeappx_exe=makeappx_exe,
-                    app_dir=app_dir,
-                    dist_dir=dist_dir,
-                    venv_python=venv_py,
-                    private_pem=priv_pem,
-                    public_key_b64=pub_b64,
-                )
-                built_artifacts.append(msix_fp)
+            msix_fp = build_msix_package(
+                makeappx_exe=makeappx_exe,
+                app_dir=app_dir,
+                dist_dir=dist_dir,
+                venv_python=venv_py,
+                private_pem=priv_pem,
+                public_key_b64=pub_b64,
+            )
+            built_artifacts.append(msix_fp)
 
     sums_fp, sig_fp = write_signed_sha256_sums(
         dist_dir,
