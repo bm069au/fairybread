@@ -49,6 +49,17 @@ def _parse_attrs(attr_str: str) -> dict[str, str]:
     return out
 
 
+def _is_placeholder_path(raw: str) -> bool:
+    s = normalize_exclusion_path_str(raw).lower()
+    if not s:
+        return False
+    if s in {"...", "…", "<path>", "<dir>", "<file>", "<absolute-path>", "<absolute_path>", "<repo-path>"}:
+        return True
+    if s.startswith("<") and s.endswith(">"):
+        return True
+    return False
+
+
 def _resolve_target_path(raw_path: str, project_folder: str = "") -> Path:
     clean = normalize_exclusion_path_str(raw_path)
     if not clean:
@@ -78,6 +89,11 @@ def execute_readonly_workspace_tools_in_text(
     for m in _FILE_LIST_TAG_RE.finditer(response_text):
         attrs = _parse_attrs(m.group(1))
         raw_p = attrs.get("path") or project_folder or "."
+        if _is_placeholder_path(raw_p):
+            outputs.append(
+                f"[📁 FILE_LIST]: Placeholder path '{raw_p}' is not a real directory — supply an actual path (e.g., E:\\Visual_studio\\<Project>)."
+            )
+            continue
         target = _resolve_target_path(raw_p, project_folder)
         dec = evaluate_path_access(target, "read", config_path=config_path, permissions=permissions)
         if dec.decision != "allow":
@@ -102,6 +118,11 @@ def execute_readonly_workspace_tools_in_text(
         raw_p = attrs.get("path", "")
         if not raw_p:
             outputs.append("[📄 FILE_READ]: Missing path=\"...\" attribute.")
+            continue
+        if _is_placeholder_path(raw_p):
+            outputs.append(
+                f"[📄 FILE_READ]: Placeholder path '{raw_p}' is not a real file — supply an actual file path (e.g., E:\\Visual_studio\\<Project>\\<File>)."
+            )
             continue
         target = _resolve_target_path(raw_p, project_folder)
         dec = evaluate_path_access(target, "read", config_path=config_path, permissions=permissions)

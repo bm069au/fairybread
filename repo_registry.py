@@ -297,6 +297,14 @@ def scan_local_repos(
 # ---------------------------------------------------------------------------
 # Lazy lookup & zero-token pre-turn matcher
 # ---------------------------------------------------------------------------
+_LOOKUP_STOPWORDS = frozenset({
+    "git", "github", "repo", "repos", "repository", "repositories",
+    "branch", "main", "master", "remote", "origin", "file", "files",
+    "local", "my", "the", "a", "an", "in", "on", "of", "for", "to",
+    "check", "look", "inspect", "source", "code",
+})
+
+
 def lookup_repos(
     query: str,
     db_path: Path | str | None = None,
@@ -333,9 +341,200 @@ def lookup_repos(
                 "aliases": json.loads(row["aliases"] or "[]"),
                 "git_remotes": json.loads(row["git_remotes"] or "{}"),
             })
-        return out
+        if out or not q:
+            return out
+
+        # Tokenized fallback for multi-word queries (e.g., "nfo maker github" or "NfoMaker Batch.cs")
+        raw_tokens = [t.lower() for t in re.split(r"[^A-Za-z0-9_.-]+", q) if len(t) >= 2]
+        tokens = [t for t in raw_tokens if t not in _LOOKUP_STOPWORDS] or raw_tokens
+        if not tokens:
+            return []
+        all_rows = cur.execute(
+            """
+            SELECT repo_name, aliases, local_path, git_remotes,
+                   current_branch, ownership, rules_file, last_scanned
+            FROM local_repos
+            ORDER BY ownership ASC, repo_name COLLATE NOCASE ASC
+            """
+        ).fetchall()
+        scored: list[tuple[int, dict[str, Any]]] = []
+        for row in all_rows:
+            aliases_list = json.loads(row["aliases"] or "[]")
+            remotes_dict = json.loads(row["git_remotes"] or "{}")
+            hay_name = (row["repo_name"] or "").lower()
+            hay_aliases = " ".join(str(a).lower() for a in aliases_list)
+            hay_rest = f"{row['local_path'] or ''} {' '.join(remotes_dict.values())}".lower()
+            compact_name = re.sub(r"[^a-z0-9]", "", hay_name)
+            score = 0
+            for tok in tokens:
+                compact_tok = re.sub(r"[^a-z0-9]", "", tok)
+                if tok == hay_name or (compact_tok and compact_tok == compact_name):
+                    score += 5
+                elif tok in hay_name or tok in hay_aliases or (compact_tok and len(compact_tok) >= 3 and compact_tok in compact_name):
+                    score += 3
+                elif tok in hay_rest:
+                    score += 1
+            # Also match joined consecutive tokens like "nfo maker" -> "nfomaker"
+            joined = "".join(re.sub(r"[^a-z0-9]", "", t) for t in tokens)
+            if len(joined) >= 4 and (joined == compact_name or joined in compact_name):
+                score += 4
+            if score > 0:
+                scored.append((
+                    score,
+                    {
+                        **dict(row),
+                        "aliases": aliases_list,
+                        "git_remotes": remotes_dict,
+                    },
+                ))
+        scored.sort(key=lambda item: (-item[0], item[1]["ownership"], item[1]["repo_name"].lower()))
+        return [item[1] for item in scored[:max(1, int(limit))]]
     finally:
         conn.close()
+
+
+_CRED_IN_URL_RE = re.compile(r"(https?://)([^/@\s]+@)", re.IGNORECASE)
+_GITHUB_SLUG_RE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?$", re.IGNORECASE)
+
+
+def _redact_remote_url(url: str) -> str:
+    return _CRED_IN_URL_RE.sub(r"\1***@", str(url or "").strip())
+
+
+def _run_git_readonly(repo_path: Path, args: list[str], timeout: float = 12.0) -> tuple[bool, str]:
+    import os
+    _assert_ok(repo_path)
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GCM_INTERACTIVE"] = "never"
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_path), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        out = (proc.stdout or "").strip()
+        err = (proc.stderr or "").strip()
+        if proc.returncode != 0:
+            return False, _redact_remote_url(err or out or f"git exited with code {proc.returncode}")
+        return True, _redact_remote_url(out)
+    except FileNotFoundError:
+        return False, "git CLI not found on PATH."
+    except subprocess.TimeoutExpired:
+        return False, f"git {' '.join(args)} timed out after {int(timeout)}s."
+    except Exception as exc:
+        return False, _redact_remote_url(str(exc))
+
+
+def inspect_local_repo(
+    query: str,
+    *,
+    include_remote: bool = False,
+    path_filter: str = "",
+    db_path: Path | str | None = None,
+    max_files: int = 150,
+) -> str:
+    """Read-only inspection of a registered repository (never fetches, writes, or touches M:)."""
+    q = str(query or "").strip()
+    if not q:
+        return "[REPO_INSPECT ERROR]: Provide repo=\"<repo-name>\"."
+    rows = lookup_repos(q, db_path=db_path, limit=1)
+    if not rows:
+        return f"[REPO_INSPECT RESULT]: No registered repository matched '{q}'."
+
+    rec = rows[0]
+    raw_path = rec.get("local_path") or ""
+    _assert_ok(raw_path)
+    repo_path = Path(raw_path).resolve(strict=False)
+    _assert_ok(repo_path)
+    if not repo_path.is_dir():
+        return f"[REPO_INSPECT RESULT]: Registered repo '{rec['repo_name']}' directory not found at '{repo_path}'."
+
+    remotes = rec.get("git_remotes") or {}
+    origin_raw = remotes.get("origin") or next(iter(remotes.values()), "")
+    origin_redacted = _redact_remote_url(origin_raw) if origin_raw else "(no remote configured)"
+    branch = _parse_head(repo_path / ".git" / "HEAD") or rec.get("current_branch") or "unknown"
+
+    lines: list[str] = [
+        f"Repo: {rec['repo_name']} | Branch: {branch} | Ownership: {rec.get('ownership') or 'unknown'}",
+        f"Local Path: {repo_path}",
+        f"Remote: {origin_redacted}",
+    ]
+
+    ok_head, head_sha = _run_git_readonly(repo_path, ["rev-parse", "--short", "HEAD"])
+    if ok_head and head_sha:
+        lines.append(f"Local HEAD: {head_sha}")
+
+    ok_st, st_out = _run_git_readonly(repo_path, ["status", "-sb"])
+    lines.append(f"Git Status:\n{st_out if ok_st else '(unavailable: ' + st_out + ')'}")
+
+    ok_log, log_out = _run_git_readonly(repo_path, ["log", "-n", "5", "--oneline"])
+    lines.append(f"Recent Commits:\n{log_out if ok_log else '(unavailable: ' + log_out + ')'}")
+
+    ls_args = ["ls-files"]
+    clean_filter = str(path_filter or "").strip()
+    if clean_filter and not _blocked(clean_filter):
+        ls_args.extend(["--", clean_filter])
+    ok_ls, ls_out = _run_git_readonly(repo_path, ls_args)
+    if ok_ls:
+        tracked = [f for f in ls_out.splitlines() if f.strip()]
+        cap = max(1, int(max_files))
+        shown = tracked[:cap]
+        more = f"\n... (+{len(tracked) - cap} more tracked files)" if len(tracked) > cap else ""
+        lines.append(f"Tracked Files ({len(tracked)} total):\n" + ("\n".join(shown) if shown else "(none)") + more)
+    else:
+        lines.append(f"Tracked Files: (unavailable: {ls_out})")
+
+    if include_remote:
+        if not origin_raw:
+            lines.append("Remote Check: No remote configured (local-only repository).")
+        else:
+            ok_rem, rem_out = _run_git_readonly(repo_path, ["ls-remote", "--heads", "origin"])
+            if ok_rem:
+                rem_lines = [ln for ln in rem_out.splitlines() if ln.strip()][:10]
+                lines.append("Remote Heads (ls-remote origin):\n" + ("\n".join(rem_lines) if rem_lines else "(no heads)"))
+            else:
+                lines.append(f"Remote ls-remote: {rem_out}")
+
+            slug_m = _GITHUB_SLUG_RE.search(origin_raw)
+            if slug_m and not branch.startswith("(detached"):
+                owner, repo_slug = slug_m.group(1), slug_m.group(2)
+                try:
+                    from service_connectors import call_service_connector
+                    gh_res = call_service_connector(
+                        "github",
+                        method="GET",
+                        path=f"/repos/{owner}/{repo_slug}/git/trees/{branch}",
+                        query_params={"recursive": "1"},
+                        timeout=10.0,
+                    )
+                    if gh_res.get("ok") and isinstance(gh_res.get("data"), dict):
+                        tree_items = [
+                            str(it.get("path") or "")
+                            for it in (gh_res["data"].get("tree") or [])
+                            if it.get("type") == "blob" and it.get("path")
+                        ]
+                        cap = max(1, int(max_files))
+                        more = f"\n... (+{len(tree_items) - cap} more)" if len(tree_items) > cap else ""
+                        lines.append(
+                            f"GitHub Remote Tree ({owner}/{repo_slug}@{branch}, {len(tree_items)} files):\n"
+                            + "\n".join(tree_items[:cap])
+                            + more
+                        )
+                    else:
+                        lines.append(
+                            f"GitHub Remote Tree ({owner}/{repo_slug}@{branch}): "
+                            f"{gh_res.get('error') or 'unavailable'}"
+                        )
+                except Exception as exc:
+                    lines.append(f"GitHub Remote Tree check error: {exc}")
+
+    return "\n".join(lines)
 
 
 def _format_card(row: dict[str, Any]) -> str:

@@ -2,12 +2,12 @@
 
 **Created by Brett Martin Moore (`bm069au@gmail.com`)**
 
-👉 **Download the Windows x64 Installer (Latest — v0.95k):** [**Fairybread_v0.95k_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
+👉 **Download the Windows x64 Installer (Latest — v0.96 Unified Release):** [**Fairybread_v0.96_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
 👉 **Website & Release Notes:** [**fairybread.me**](https://fairybread.me) · [**Releases**](https://github.com/bm069au/fairybread/releases)  
 👉 **Live IRC Support Channel:** [**`#Fairybread` on Rizon IRC**](https://qchat.rizon.net/?channels=Fairybread) (`irc.rizon.net:+6697` · channel `#Fairybread`)  
 👉 **Full Operating & Drawing Instructions:** See [USER_GUIDE.md](USER_GUIDE.md) (or press **`F1`** / **`Help → Fairybread Help & Guide…`** inside the app).
 
-![Fairybread v0.95e — Slim 22px Composer Toolbar, Option 2 Segmented 8-AI Progress Bar & uTorrent-Style System Tray](theme_assets/composer_and_tray_guide.png)
+![Fairybread v0.96 — Slim 22px Composer Toolbar, Option 2 Segmented 8-AI Progress Bar & uTorrent-Style System Tray](theme_assets/composer_and_tray_guide.png)
 
 ---
 
@@ -50,8 +50,18 @@ I made Fairybread **Source-Available Donationware** under the [Fairybread Dual L
 
 ---
 
-## Key Technical Highlights (`v0.95k`)
+## What's New & Technical Highlights (`v0.96` Unified Release)
 
+- **Single Unified Release (Retired Two-Version Split):**
+  - Fairybread now ships from one unified repository and build (`v0.96`), retiring the former separate Public/Developer edition split (`bm069au/fairybread-dev` archived). Developer and self-patching permissions (`allow_self_patch`) are toggled directly inside **Access Policy & Options** (`^/autopatch` or **Propose Self-Patch**).
+- **Streaming Wire + Semantic Heartbeat & 10+ Minute Deep Thinking Protection:**
+  - All 5 core providers (`openai`, `gemini`, `groq`, `cohere`, `mistral`) stream token-by-token over per-attempt monitored `httpx` transports (`max_retries=0`, immediate socket abort on `Stop` or handoff). Silent deep-thinking turns (`10–15+` min) and SSE ping comments stay protected while blackholed sockets and mid-stream EOF drops are caught immediately (`CONFIRMED_DROP`).
+- **Objective Capability Matrix & Strict High-Need Floors:**
+  - Every model route is scored across reasoning, coding, architecture, synthesis, and tooling domains (`target_tick` vs. `hard_floor_tick`). Low-tier fast chat models are strictly excluded from complex coding and architecture tasks instead of silently downgrading turn quality.
+- **Autonomous Mid-Stream Continuation & Advisory 2-Model Watcher Panel:**
+  - Interrupted streams preserve clean anchor checkpoints, step down within the same frontier family first, validate seams (including Python AST/fence integrity and macro-loop scrubbing), and continue seamlessly without blocking on manual user prompts. Ambiguous high-stakes stalls consult a 2-model top-tier Watcher Panel (`HEALTHY`, `WARN`, `RESTART`, `STEP_DOWN`, `AXE`).
+- **Live 10 Hz Seat Telemetry, Per-Seat Escape Hatches & Route Health Inspector:**
+  - The Parallel Operations bar and **`AIs ▾`** popover surface live per-seat state badges, token/sec throughput, thinking tokens, countdowns, and one-click operator controls (**Switch AI**, **Step Down Model**, **Keep Waiting +5m**, **Skip Seat**, **Stop All**), alongside a **Route Health & Circuit Breakers** inspector in Options.
 - **Live Parallel Operations Bar, Option 2 Segmented 8–15 AI Progress Bar, Dedicated `⚡ Parallel` Launch & Slim `22px` Composer Toolbar:**
   - Launch multiple AI queries and screenshot analyses simultaneously with the electric-cyan **`⚡ Parallel`** button while keeping **`🧭 Steer ▾`** (with **`⏳ Queue`** option) as the default busy action for `Enter` / `↑`. **`🧭 Steer ▾`** and **`⚡ Parallel`** stay hidden while idle and appear automatically when a query is processing. Monitor, steer, or stop individual parallel jobs from the **Live Parallel Operations Bar** (`⚡ N Parallel Running`) with a **Segmented Multi-Color 8–15 AI Progress Bar** and clickable **`[ 5/8 AIs ▾ ]` Popover Pill**, and enjoy a slim `22px` single-row composer toolbar with icon-only **`{}`** & **`↗`**, **`2 AIs ▾`**, **`⚙ Options ▾`**, uTorrent-style **System Tray** controls, auto-completing **`📍 Home Location:`**, and **`#Fairybread` on Rizon IRC** live support.
 

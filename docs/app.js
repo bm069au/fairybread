@@ -21,74 +21,18 @@ const LEGACY_KEYS_TO_CLEAR = [
 
 const DEFAULT_NEWS = [
   {
-    id: 'news-v095h-release',
-    title: 'Fairybread v0.95h: 3D & Lifelike Avatar Studio, Lego-Style 3D Brick Minifigs, Game-Style 3.5s Live GPU Benchmark & ComfyUI Video Cards',
-    tag: 'Release v0.95h',
-    date: '2026-11-28',
+    id: 'news-v096-release',
+    title: 'Fairybread v0.96 Unified Release: Streaming Wire/Semantic Heartbeat, Capability Ceilings, Autonomous Continuation & 2-Watcher Panel',
+    tag: 'Release v0.96',
+    date: '2026-12-02',
     author: 'Brett Martin Moore (bm069au)',
-    body: `Fairybread v0.95h (Win_x64) is live on GitHub Releases with 1-click Update Only support:
+    body: `Fairybread v0.96 marks our transition to a single unified repository & release (retiring the legacy two-edition split) and introduces a complete streaming and resilience overhaul:
 
-• 3D & Lifelike Avatar Studio (5 Engine Modes): Switch seamlessly between 3D Pixar / Studio Animated Characters (Male & Female), Lifelike Photorealistic Human Portraits (or any custom photo with live dual-eye blinks, breathing & audio lip-sync), 3D Brick Movie Minifig Characters (glossy ABS macro style), 360° Rotatable 3D Polygon Meshes (with custom .OBJ loader), and Classic 2D Vector Cartoons.
-• Game-Style System Requirements & Live 3.5s GPU Benchmark: Automatically detects dedicated NVIDIA/Radeon vs. integrated GPUs, display refresh rate, and laptop battery status—and runs a 3.5-second live 3D spin benchmark (ignoring the first 1.2s shader warmup) to auto-select Full 3D, Lite 3D, or 2D Fallback with a manual override and laptop battery saver guard.
-• Local ComfyUI Video Cards & Keyless Local Model Discovery: Renders interactive inline [GENERATE_VIDEO] HTML cards, auto-routes ComfyUI video workflows (:8188), adds ↻ Fetch Local Models to the Video Engine card, and supports keyless local model discovery for Ollama, LM Studio, and vLLM.`,
-  },
-  {
-    id: 'news-v095e-release',
-    title: 'Fairybread v0.95e: Slim 22px Composer Toolbar, Option 2 Segmented 8–15 AI Progress Bar, uTorrent System Tray, Location Autocomplete & #Fairybread Rizon IRC',
-    tag: 'Release v0.95e',
-    date: '2026-11-27',
-    author: 'Brett Martin Moore (bm069au)',
-    body: `Fairybread v0.95e (Win_x64) is live on GitHub Releases with 1-click Update Only support:
-
-• Design 1A Slim 22px Decluttered Composer Toolbar: Icon-only {} (Code) and ↗ (Tangent) pills with clear tooltips, compact 2 AIs ▾ selector, ⚙ Options ▾ menu, and context-aware 🧭 Steer ▾ & ⚡ Parallel buttons that stay hidden while idle and appear automatically when a query is processing.
-• Option 2 Segmented Multi-Color 8–15 AI Progress Bar + [5/8 AIs ▾] Popover: Scales cleanly when 8–15 AIs are working in parallel—each AI gets its own color-coded segment inside the progress bar plus a clickable [5/8 AIs ▾] popover showing every AI's status and elapsed time.
-• uTorrent-Style System Tray & Wide Auto-Completing Home Location: Full 2-column System Tray controls (Close/Minimize to tray, Always show tray icon, Single click to open, Balloon notifications, Confirm on exit) and a wide 380px live auto-completing 📍 Home Location box in Tools -> Options -> General.
-• Live IRC Support (#Fairybread on Rizon): Join #Fairybread on Rizon IRC (irc.rizon.net:+6697 or qchat.rizon.net/?channels=Fairybread) for live community and creator support!`,
-  },
-  {
-    id: 'news-v095c-release',
-    title: 'Fairybread v0.95c: Live Voice Anti-Cutoff Sensitivity, 60+ Human Noise Filter, Full Talk Mode Code Access & Option 3 App/Service API Vault (Jellyfin)',
-    tag: 'Release v0.95c',
-    date: '2026-11-26',
-    author: 'Brett Martin Moore (bm069au)',
-    body: `Fairybread v0.95c (Win_x64) adds sustained vocal-cadence barge-in gating, a 60+ human noise & hesitation filler filter, full 18,000-char codebase inspection in Talk Mode, and an encrypted Option 3 App & Service API Keys vault for Jellyfin, TMDB, Plex, Home Assistant, GitHub, and Brave Search.`,
-  },
-  {
-    id: 'news-v095b-release',
-    title: 'Fairybread v0.95b: DeepSeek V4.1-Flash (1M Context + Vision) & V4-Pro, Web Search/Fetch, OCR, Neural TTS/ASR & Ctrl+V Picture Paste Fix',
-    tag: 'Release v0.95b',
-    date: '2026-11-26',
-    author: 'Brett Martin Moore (bm069au)',
-    body: `Fairybread v0.95b (Win_x64) is live on GitHub Releases with 1-click Update Only support:
-
-• Full DeepSeek V4.1-Flash & V4-Pro + Tool Suite: Upgrades DeepSeek to deepseek-flash (DeepSeek-V4.1-Flash-1017 with 1M context & native Vision) and deepseek-v4-pro (Deeper Chat flagship), plus DeepSeek Web Search (/v1/tools/search) & Markdown Page Fetch (/v1/tools/fetch), Scanned-PDF OCR (/v1/tools/ocr), and DeepSeek Neural TTS (stella/tide) & ASR (/v1/tools/asr).
-• Ctrl+V & Right-Click Clipboard Picture Paste Fix: Fixes Python 3.13 / PySide6 QPixmap clipboard image decoding, enables right-click Paste when an image is on the clipboard, and forwards Ctrl+V from the chat history view directly to the message box.`,
-  },
-  {
-    id: 'news-v095a-release',
-    title: 'Fairybread v0.95a: Universal Mistral (Medium/Small/Large/Codestral + Voxtral Voice + Scanned-PDF OCR), Accurate Failure Chips & Beginner Setup Guide',
-    tag: 'Release v0.95a',
-    date: '2026-11-26',
-    author: 'Brett Martin Moore (bm069au)',
-    body: `Fairybread v0.95a (Win_x64) is live on GitHub Releases with 1-click Update Only support:
-
-• Universal Mistral & OpenRouter Upgrade: Direct Mistral now routes intelligently across mistral-medium-latest (Generalist/Work Mode), mistral-small-latest (Light Chat), mistral-large-latest (Deeper Chat), and codestral-latest (Code AIs), plus native Vision, Mistral Voxtral neural TTS & STT, and automatic Mistral OCR fallback for scanned image-only PDFs.
-• Accurate Bottom-Bar Failure Chips: Distinguishes No Plan (402 / missing billing plan), Auth Err (401/403 bad key), Bad Model (404), and Limited (429/413 rate limits) with plain-English tooltips.
-• 19 Built-In Themes + Bundled Artwork & Recent-First Picker: Bundled high-res artwork for Deep Ocean Abyss, Royal Amethyst, and Velvet Rose (60%–96% washout) plus a recent-first scrollable View -> Theme menu.
-• Reorganized Email & Alerts, Plain-English Default Replies, Python 3.13 Dialog Close [X] Fix, New Beginner-Friendly User Guide & Unified Physical Distro License (LICENSE.txt / LICENSE.md).`,
-  },
-  {
-    id: 'news-v095-release',
-    title: 'Fairybread v0.95: Clean 7-Tab Menu & Options Tree, 4 New Themes + Washed-Out Wallpapers, Low-Latency Voice & Unlimited Attachments',
-    tag: 'Release v0.95',
-    date: '2026-11-25',
-    author: 'Brett Martin Moore (bm069au)',
-    body: `Fairybread v0.95 (Win_x64) is live on GitHub Releases and ready for 1-click Update Only installation:
-
-• Clean 7-Tab Desktop Menu & Expandable Options Tree: Streamlines workspace navigation into File · Edit · View · Council · Audio · Tools · Help with Tools -> Options… (Alt+F12) as one organized hierarchical control center.
-• 4 New WCAG-AAA Themes & 90%-Washed-Out Background Engine: Adds Deep Ocean Abyss (Dark Blue & Ocean), Royal Amethyst (Purple), Velvet Rose (Dark Pink), and Sakura Silk (Soft Light Pink), plus a 60-FPS HiDPI washed-out wallpaper engine (75%–96% washout) for Chat, Sidebar, or All Panels.
-• Snappy Low-Latency Voice Mode + Live 3D Avatar Switching: Persistent HTTP/TLS pools across Whisper STT, Thinking LLMs, and Deepgram/Cartesia/ElevenLabs TTS, 950 ms silence cutoff, instant live 3D hologram shape/palette switching, and { } Code live source inspection while talking.
-• Response Timing Presets & Unlimited Attachments: Choose Quick, Standard, or Deep deliberation ceilings, drag-and-drop unlimited multi-batch files/images, and manage your single auto-saving Living User Profile.`,
+• Token Streaming + Wire/Semantic Heartbeat: All 5 core providers (OpenAI, Gemini, Groq, Cohere, Mistral) stream token-by-token over per-attempt monitored httpx transports with immediate socket abort on Cancel/Switch. Long 10–15+ minute deep-thinking and synthesis runs stay protected while blackholed connections and truncated EOF drops are caught immediately.
+• Objective Model Capability Matrix & Hard Floors: Models are gated by domain capability tiers (reasoning, coding, architecture, synthesis, tooling). Low-tier fast chat routes are strictly excluded from high-need coding or architecture turns rather than silently degrading answer quality.
+• Autonomous Mid-Stream Continuation & Same-Family Step-Down: Dropped streams preserve clean checkpoint anchors, step down within the same frontier family first, validate seams (including Python code fence/AST integrity and macro-loop scrubbing), and continue seamlessly without manual prompt blocking.
+• Advisory 2-Model Top-Tier Watcher Panel: Ambiguous high-stakes stalls consult two independent frontier Watcher models (consensus/advisory verdicts: HEALTHY, WARN, RESTART, STEP_DOWN, AXE) backed by hysteresis and anti-storm rate limits.
+• Live 10 Hz Seat Telemetry, Per-Seat Escape Hatches & Route Health Inspector: Parallel Operations Bar popovers display real-time seat states, tok/s throughput, thinking/output tokens, stall countdowns, and one-click controls (Switch AI, Step Down Model, Keep Waiting +5m, Skip Seat, Stop All), plus a Route Health & Circuit Breakers inspector in Options.`,
   },
   {
     id: 'news-v094-release',
@@ -135,21 +79,19 @@ I built Fairybread to fix three things permanently:
 Have a feature idea or noticed something we missed? Post it on our GitHub Community Forum (github.com/bm069au/fairybread/discussions)—useful suggestions adopted into Fairybread are credited inside the app under About -> Community Contributors.`,
   },
   {
-    id: 'news-dev-split-2026-11-19',
-    title: 'Public vs. Developer Editions: Why Live Self-Modification is Restricted to Developer Builds',
+    id: 'news-unified-release-2026-12-02',
+    title: 'Single Unified Release Model: Why We Retired the Two-Edition Split',
     tag: 'Architecture & Safety',
-    date: '2026-11-19',
+    date: '2026-12-02',
     author: 'Brett Martin Moore (bm069au)',
-    body: `A quick note on the architectural difference between the standard Public Edition and the internal Developer Edition of Fairybread:
+    body: `As of Fairybread v0.96, the separate Public vs. Developer Edition repositories and dual-build split have been retired (the legacy private dev repository bm069au/fairybread-dev is archived).
 
-In Public releases, your AI Council has full access to 100% local Shared Memory, Agent Mail, and autonomous reasoning in Experimental Mode, while live autonomous self-modification of the underlying Python codebase is disabled.
+Every installation now runs from one unified codebase (bm069au/fairybread):
+1. In-App Access Policy Switch: Developer / Self-Patch permissions (allow_self_patch) and explicit ^/autopatch / Propose Self-Patch workflows are controlled cleanly through local Access Policy and Options switches rather than maintaining two separate versions.
+2. Consistent Verification & Faster Fixes: All streaming, telemetry, capability routing, and safety updates land in one canonical build tested by the full automated regression suite.
+3. Local Control & Licensing: Installations retain 100% local Shared Memory, Ed25519 / SHA-256 verification tools, and the Proprietary Source-Available Donationware license (free up to 2 seats; corporate license for > 2 seats).
 
-There are two vital reasons for this:
-1. Stability & Security: Allowing public installations to rewrite their own codebase autonomously across thousands of PCs would produce unverified, divergent builds that could bypass safety checks or break local environments.
-2. Licensing & Cryptographic Integrity: Keeping public builds immutable preserves Ed25519 / SHA-256 verification and the Proprietary Source-Available license.
-
-How to contribute improvements:
-If you spot a bug or your Experimental Mode Council drafts a solid improvement, post the idea or diff on GitHub Discussions (github.com/bm069au/fairybread/discussions) or email bm069au@gmail.com. Accepted contributions are tested against the full regression suite and credited under About -> Community Contributors.`,
+Have a suggestion or improvement? Post it on GitHub Discussions (github.com/bm069au/fairybread/discussions) or email bm069au@gmail.com.`,
   },
   {
     id: 'news-themes-2026-11-22',
@@ -186,102 +128,6 @@ const DEFAULT_SKINS = [
       user_bubble_text: '#f0f6fc',
       send_bg: '#e6edf3',
       send_fg: '#0d1117',
-      sprinkles: false,
-    },
-  },
-  {
-    id: 'deep_ocean',
-    name: 'Deep Ocean Abyss (Dark Blue & Ocean)',
-    author: 'bm069au',
-    origin: 'Built-in (v0.95)',
-    theme: {
-      id: 'deep_ocean',
-      name: 'Deep Ocean Abyss (Dark Blue & Ocean)',
-      bg_main: '#09131d',
-      bg_sidebar: '#060d14',
-      bg_card: '#0f1e2d',
-      bg_hover: '#162b3f',
-      border: '#23435e',
-      text_primary: '#eaf6f8',
-      text_secondary: '#b4d4dc',
-      text_muted: '#7da4b0',
-      user_bubble_bg: '#103242',
-      user_bubble_border: '#2fa4a9',
-      user_bubble_text: '#effbfc',
-      send_bg: '#4cd4ce',
-      send_fg: '#06131a',
-      sprinkles: false,
-    },
-  },
-  {
-    id: 'royal_amethyst',
-    name: 'Royal Amethyst (Purple)',
-    author: 'bm069au',
-    origin: 'Built-in (v0.95)',
-    theme: {
-      id: 'royal_amethyst',
-      name: 'Royal Amethyst (Purple)',
-      bg_main: '#130f1d',
-      bg_sidebar: '#0e0a16',
-      bg_card: '#1d172b',
-      bg_hover: '#28203b',
-      border: '#3d3159',
-      text_primary: '#f2eefa',
-      text_secondary: '#c9bedf',
-      text_muted: '#9789b5',
-      user_bubble_bg: '#2e224a',
-      user_bubble_border: '#7b5ec4',
-      user_bubble_text: '#f7f4ff',
-      send_bg: '#613bb8',
-      send_fg: '#ffffff',
-      sprinkles: false,
-    },
-  },
-  {
-    id: 'velvet_rose',
-    name: 'Velvet Rose (Dark Pink)',
-    author: 'bm069au',
-    origin: 'Built-in (v0.95)',
-    theme: {
-      id: 'velvet_rose',
-      name: 'Velvet Rose (Dark Pink)',
-      bg_main: '#170e14',
-      bg_sidebar: '#120a0f',
-      bg_card: '#22151e',
-      bg_hover: '#2e1c28',
-      border: '#442a3b',
-      text_primary: '#f9ecf2',
-      text_secondary: '#d9b8c8',
-      text_muted: '#a88295',
-      user_bubble_bg: '#3b1e30',
-      user_bubble_border: '#8f486e',
-      user_bubble_text: '#fff2f7',
-      send_bg: '#9c2b62',
-      send_fg: '#ffffff',
-      sprinkles: false,
-    },
-  },
-  {
-    id: 'sakura_silk',
-    name: 'Sakura Silk (Soft Light Pink)',
-    author: 'bm069au',
-    origin: 'Built-in (v0.95)',
-    theme: {
-      id: 'sakura_silk',
-      name: 'Sakura Silk (Soft Light Pink)',
-      bg_main: '#fdf6f9',
-      bg_sidebar: '#f7ebf0',
-      bg_card: '#ffffff',
-      bg_hover: '#f2dce6',
-      border: '#e0c3d1',
-      text_primary: '#2b1420',
-      text_secondary: '#573345',
-      text_muted: '#784e63',
-      user_bubble_bg: '#f7dce8',
-      user_bubble_border: '#d698b4',
-      user_bubble_text: '#2b1420',
-      send_bg: '#9e2b62',
-      send_fg: '#ffffff',
       sprinkles: false,
     },
   },
@@ -979,7 +825,7 @@ async function autoUpdateLatestRelease() {
     const cleanTag = rawTag.replace(/-beta$/i, '');
 
     // Never downgrade if fetched release tag is older than the currently published baseline
-    const currentSiteVersion = 'v0.95k';
+    const currentSiteVersion = 'v0.96';
     if (compareVersionTags(cleanTag, currentSiteVersion) < 0) {
       return;
     }
@@ -988,11 +834,11 @@ async function autoUpdateLatestRelease() {
     const installerAsset =
       assets.find((a) => {
         const n = a.name.toLowerCase();
-        return !n.includes('developer') && n.endsWith('.exe') && n.includes('setup');
+        return n.endsWith('.exe') && n.includes('setup');
       }) ||
       assets.find((a) => {
         const n = a.name.toLowerCase();
-        return !n.includes('developer') && n.endsWith('.zip') && (n.includes('setup') || n.includes('installer') || n.includes('win'));
+        return n.endsWith('.zip') && (n.includes('setup') || n.includes('installer') || n.includes('win'));
       }) ||
       assets.find((a) => {
         const n = a.name.toLowerCase();

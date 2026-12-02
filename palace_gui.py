@@ -29,6 +29,17 @@ from PySide6.QtWidgets import (
     QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QSystemTrayIcon, QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser, QTextEdit, QToolButton, QVBoxLayout, QWidget, QWidgetAction,
 )
 
+try:
+    from streaming import (
+        DispatchControlCoordinator,
+        TelemetryUIBridge,
+        format_route_health_rows,
+    )
+except Exception:
+    DispatchControlCoordinator = None  # type: ignore[assignment]
+    TelemetryUIBridge = None  # type: ignore[assignment]
+    format_route_health_rows = None  # type: ignore[assignment]
+
 from access_policy import (
     PERMISSION_MODE_META,
     PERMISSION_MODES,
@@ -2135,17 +2146,48 @@ class ManageAIsDialog(QDialog):
             'Personalization': 'Memory & Personalization',
             'Memory': 'Memory & Personalization',
             'Storage & Backup': 'Backup & Restore',
+            'Storage & Backups': 'Backup & Restore',
+            'Startup & Behavior': 'General',
+            'Appearance & Layout': 'Appearance',
+            'Audio & Microphone': 'Voice & Audio',
+            'Audio & Mic': 'Voice & Audio',
+            'Voice Filters & Commands': 'Voice & Audio',
+            'Advanced Voice Input Filters & Commands': 'Voice & Audio',
+            'Filters & Commands': 'Voice & Audio',
+            'Text Dictation & Read-Aloud': 'Voice & Audio',
+            'Personas': 'Voice & Audio',
+            'AI Providers & Keys': 'AI Providers',
+            'Service Connectors': 'AI Providers',
+            'Single AI Profiles': 'Profiles',
+            'Multi-AI Squads': 'Profiles',
+            'Profiles & Squads': 'Profiles',
+            'Routing & Defaults': 'Agent Defaults',
+            'Response Timing & Heartbeat': 'Agent Defaults',
+            'Renderer & Pipeline': 'Agent Defaults',
+            'Memory & Living Profile': 'Memory & Personalization',
+            'Experimental Sandbox & Charter': 'Experimental Mode',
         }
         voice_sub_map = {
+            'Audio & Microphone': 3,
+            'Audio & Mic': 3,
+            'Audio, Voices & Mic': 3,
+            'Audio': 3,
+            'Microphone': 3,
+            'Voice Filters & Commands': 4,
+            'Advanced Voice Input Filters & Commands': 4,
+            'Filters & Commands': 4,
+            'Text Dictation & Read-Aloud': 5,
             'Voice Cast': 1,
             'Voice Cast & Multi-AI': 1,
             'Roleplay Personas': 2,
             'Voice Personas': 2,
-            'Audio, Voices & Mic': 0,
-            'Advanced Voice Input Filters & Commands': 3,
-            'Filters & Commands': 3,
+            'Personas': 2,
             'Response Timing': 1,
+            'Response Timing & Heartbeat': 1,
             'Image Engine': 2,
+            'Renderer & Pipeline': 2,
+            'Multi-AI Squads': 1,
+            'Service Connectors': 1,
         }
         resolved_page = page_aliases.get(initial_page, initial_page)
         target_idx = (
@@ -2153,26 +2195,20 @@ class ManageAIsDialog(QDialog):
             if resolved_page in self.SETTINGS_PAGES
             else self.SETTINGS_PAGES.index('AI Providers')
         )
-        voice_page_idx = self.SETTINGS_PAGES.index('Voice & Audio')
-        council_page_idx = self.SETTINGS_PAGES.index('Agent Defaults')
-        init_sub = voice_sub_map.get(initial_page, 0)
-        self._voice_nav_expanded = (target_idx == voice_page_idx)
-        if target_idx == voice_page_idx:
-            self._tree_expanded_groups['Voice & Audio'] = True
-        elif target_idx == council_page_idx and init_sub == 2:
-            self._tree_expanded_groups['Image Engine'] = True
-        elif target_idx in (
-            self.SETTINGS_PAGES.index('Memory & Personalization'),
-            self.SETTINGS_PAGES.index('Email & Notifications'),
-        ):
-            self._tree_expanded_groups['Memory Palace'] = True
-        elif target_idx == self.SETTINGS_PAGES.index('Experimental Mode'):
-            self._tree_expanded_groups['Experimental Mode'] = True
+        p_idx = self.SETTINGS_PAGES.index
+        voice_page_idx = p_idx('Voice & Audio')
+        council_page_idx = p_idx('Agent Defaults')
+        init_sub = voice_sub_map.get(initial_page)
+        self._tree_expanded_groups = dict.fromkeys(('General', 'Text Mode', 'Voice Mode'), True)
         self._rebuild_nav_list(target_page_idx=target_idx, voice_sub_idx=init_sub)
         if target_idx == voice_page_idx and hasattr(self, '_select_voice_subpage'):
-            self._select_voice_subpage(init_sub)
+            self._select_voice_subpage(0 if init_sub is None else init_sub)
         elif target_idx == council_page_idx and hasattr(self, '_select_council_subpage'):
-            self._select_council_subpage(init_sub)
+            self._select_council_subpage(0 if init_sub is None else init_sub)
+        elif target_idx == p_idx('Profiles'):
+            select_profiles = getattr(self, '_select_profiles_submode', None)
+            if callable(select_profiles):
+                select_profiles(0 if init_sub is None else int(init_sub))
         if target_idx == self.SETTINGS_PAGES.index('Backup & Restore'):
             self._ensure_backup_storage_loaded()
         self._fit_to_available_screen()
@@ -2238,51 +2274,68 @@ class ManageAIsDialog(QDialog):
 
     def _on_nav_search_changed(self, _text: str = ''):
         cur_p = self.pages.currentIndex() if hasattr(self, 'pages') else 0
-        cur_sub = None
-        if cur_p == self.SETTINGS_PAGES.index('Voice & Audio') and hasattr(self, 'voice_sub_pages'):
+        p_idx = self.SETTINGS_PAGES.index
+        prev_p, prev_sub = getattr(self, '_nav_active_target', (None, None))
+        cur_sub = prev_sub if prev_p == cur_p else None
+        if cur_p == p_idx('Voice & Audio') and hasattr(self, 'voice_sub_pages'):
             cur_sub = self.voice_sub_pages.currentIndex()
-        elif cur_p == self.SETTINGS_PAGES.index('Agent Defaults') and hasattr(self, 'council_sub_pages'):
+        elif cur_p == p_idx('Agent Defaults') and hasattr(self, 'council_sub_pages'):
             cur_sub = self.council_sub_pages.currentIndex()
+        elif cur_p == p_idx('Profiles') and hasattr(self, 'profiles_sub_pages'):
+            profile_sub = self.profiles_sub_pages.currentIndex()
+            if profile_sub >= 0:
+                cur_sub = profile_sub
         self._rebuild_nav_list(target_page_idx=max(0, cur_p), voice_sub_idx=cur_sub)
 
     def _get_libreoffice_tree_groups(self) -> list[tuple[str, str, list[tuple[int, int | None, str, str, str]]]]:
         p_idx = self.SETTINGS_PAGES.index
         return [
             (
-                'Fairybread',
-                'Core application settings, appearance, access permissions, and storage backups',
+                'General',
+                'Startup, appearance, audio, notifications, permissions, and backups',
                 [
-                    (p_idx('General'), None, 'General', 'Startup behavior, tray, Enter key rule & Home Location', 'general startup tray catalog spellcheck enter weather location radar home'),
-                    (p_idx('Appearance'), None, 'Appearance', 'Color theme, agent chip style & reply card contributor badges', 'appearance theme dark light cyberpunk chip badge icon'),
+                    (p_idx('General'), None, 'Startup & Behavior', 'Startup behavior, tray, Enter key rule & Home Location', 'general startup tray catalog spellcheck enter weather location radar home'),
+                    (p_idx('Appearance'), None, 'Appearance & Layout', 'Color theme, agent chip style & reply card contributor badges', 'appearance theme dark light cyberpunk chip badge icon'),
+                    (p_idx('Voice & Audio'), 3, 'Audio & Microphone', 'Microphone levels, audio devices & avatar settings', 'audio voice mic microphone input output level avatar'),
+                    (p_idx('Email & Notifications'), None, 'Notifications', 'Gmail/Outlook/IMAP email search connector & completion notifications', 'email notifications gmail outlook imap smtp toast alert'),
                     (p_idx('AI Access Permissions'), None, 'Access & Permissions', 'Permission mode (Request Review, Default, Auto, Turbo) & Write Exclusions', 'permissions access execution mode turbo auto request review write exclusion folder drive tools shell'),
-                    (p_idx('Backup & Restore'), None, 'Storage & Backup', 'Database locations, storage caps & AES-256 encrypted backups', 'backup restore zip export import password aes storage folder database reset'),
+                    (p_idx('Backup & Restore'), None, 'Storage & Backups', 'Database locations, storage caps & AES-256 encrypted backups', 'backup restore zip export import password aes storage folder database reset'),
                 ],
             ),
             (
-                'Council',
-                'Multi-AI routing, response style, and phase/provider time ceilings',
-                [
-                    (p_idx('Agent Defaults'), 0, 'Routing & Defaults', 'Web search depth, output detail, reasoning style & Primary Synthesizer', 'council routing agent defaults web search output detail reasoning synthesizer'),
-                    (p_idx('Agent Defaults'), 1, 'Response Timing', 'Round 1, Round 2, Synthesis maximum waits & per-provider ceilings', 'council response timing timeout straggler quick standard deep round 1 round 2 synthesis'),
-                ],
-            ),
-            (
-                'Providers',
-                'API keys, active models, custom squads, and external app connections',
+                'AI Providers',
+                'API keys and model selection',
                 [
                     (p_idx('AI Providers'), None, 'AI Providers & Keys', 'API keys (Windows DPAPI vault), OpenRouter Hub & model selection', 'providers api key dpapi openrouter gemini openai deepseek groq qwen cohere mistral cerebras model'),
-                    (p_idx('Profiles'), None, 'Profiles & Squads', 'Custom AI squads, model overrides & deliberation depth presets', 'profiles squad preset deliberation code'),
-                    (p_idx('External Agent Bridge (MCP)'), None, 'External Apps (MCP)', 'Let ChatGPT Desktop, Google Antigravity, Grok, or Claude drive Fairybread', 'external agent bridge mcp claude codex antigravity grok foreman'),
                 ],
             ),
             (
-                'Voice & Audio',
-                'Microphone, text-to-speech voice engines, advanced voice input filters/commands, Table Quorum cast, and Roleplay Personas',
+                'Text Mode',
+                'Text profiles, squads, routing, response timing, and dictation',
                 [
-                    (p_idx('Voice & Audio'), 0, 'Audio & Mic', 'Thinking AI, speaking voice, mic level & 3D avatar mode', 'audio voice mic microphone tts deepgram cartesia elevenlabs avatar'),
-                    (p_idx('Voice & Audio'), 3, 'Advanced Voice Input Filters & Commands', 'Quoted physical mic noises, spoken filler words, never-filtered words & 2+ word vocal SUBMIT commands', 'voice filters commands physical noises cough sniff filler um ahh submit query undo clear newline'),
-                    (p_idx('Voice & Audio'), 1, 'Voice Cast', '1–4 AI slots, distinct voices, Table Quorum & Mode presets', 'voice cast multi ai table quorum slots preset'),
+                    (p_idx('Profiles'), 0, 'Single AI Profiles', 'Single-AI profiles and model presets for text mode', 'text single ai profiles model preset'),
+                    (p_idx('Profiles'), 1, 'Multi-AI Squads', 'Custom AI squads, model overrides & deliberation depth presets', 'text profiles squad preset deliberation code'),
+                    (p_idx('Agent Defaults'), 0, 'Routing & Defaults', 'Web search depth, output detail, reasoning style & Primary Synthesizer', 'council routing agent defaults web search output detail reasoning synthesizer'),
+                    (p_idx('Agent Defaults'), 1, 'Response Timing & Heartbeat', 'Round 1, Round 2, Synthesis maximum waits & per-provider ceilings', 'council response timing heartbeat timeout straggler quick standard deep round 1 round 2 synthesis'),
+                    (p_idx('Voice & Audio'), 5, 'Text Dictation & Read-Aloud', 'Speech input and read-aloud for text conversations', 'text dictation read aloud speech stt tts'),
+                ],
+            ),
+            (
+                'Voice Mode',
+                'Voice profiles, squads, personas, and input filters',
+                [
+                    (p_idx('Voice & Audio'), 0, 'Single AI Profiles', 'Thinking AI and speaking voice for single-AI conversations', 'voice single ai profiles tts deepgram cartesia elevenlabs'),
+                    (p_idx('Voice & Audio'), 1, 'Multi-AI Squads', '1–4 AI slots, distinct voices, Table Quorum & Mode presets', 'voice cast multi ai table quorum slots preset'),
                     (p_idx('Voice & Audio'), 2, 'Personas', 'Editable roleplay blueprints & profile learning', 'roleplay persona character blueprint speaker'),
+                    (p_idx('Voice & Audio'), 4, 'Voice Filters & Commands', 'Physical mic noises, spoken filler words, never-filtered words & vocal SUBMIT commands', 'advanced voice input filters commands physical noises cough sniff filler um ahh submit query undo clear newline'),
+                ],
+            ),
+            (
+                'Apps & Connectors',
+                'Service connectors and external MCP apps',
+                [
+                    (p_idx('AI Providers'), 1, 'Service Connectors', 'Manage connections to external services', 'service connectors integrations apps'),
+                    (p_idx('External Agent Bridge (MCP)'), None, 'External Apps (MCP)', 'Let ChatGPT Desktop, Google Antigravity, Grok, or Claude drive Fairybread', 'external agent bridge mcp claude codex antigravity grok foreman'),
                 ],
             ),
             (
@@ -2294,10 +2347,9 @@ class ManageAIsDialog(QDialog):
             ),
             (
                 'Memory Palace',
-                'Shared Memory Palace, Living User Profile, and Email Connector',
+                'Shared Memory Palace and Living User Profile',
                 [
-                    (p_idx('Memory & Personalization'), None, 'Memory & Profile', 'Living User Profile, tone/humor controls & reference photos', 'memory personalization living user profile photo tone style humor instructions'),
-                    (p_idx('Email & Notifications'), None, 'Email & Alerts', 'Gmail/Outlook/IMAP email search connector & completion notifications', 'email notifications gmail outlook imap smtp toast alert'),
+                    (p_idx('Memory & Personalization'), None, 'Memory & Living Profile', 'Living User Profile, tone/humor controls & reference photos', 'memory personalization living user profile photo tone style humor instructions'),
                 ],
             ),
             (
@@ -2309,25 +2361,34 @@ class ManageAIsDialog(QDialog):
             ),
         ]
 
-    def _rebuild_nav_list(self, *, target_page_idx: int = 0, voice_sub_idx: int | None = None):
+    def _rebuild_nav_list(
+        self, *, target_page_idx: int = 0, voice_sub_idx: int | None = None, expand_active: bool = True
+    ):
         query = self.nav_search_edit.text().strip().lower() if hasattr(self, 'nav_search_edit') else ''
         tree_groups = self._get_libreoffice_tree_groups()
         if not hasattr(self, '_tree_expanded_groups'):
-            self._tree_expanded_groups = {g[0]: (g[0] in {'Fairybread', 'Council', 'Providers'}) for g in tree_groups}
-        self._tree_expanded_groups['Voice & Audio'] = bool(self._voice_nav_expanded or self._tree_expanded_groups.get('Voice & Audio'))
+            self._tree_expanded_groups = dict.fromkeys(('General', 'Text Mode', 'Voice Mode'), True)
 
-        # Ensure the group containing (target_page_idx, voice_sub_idx) is expanded
-        active_group_name = 'Fairybread'
-        active_child_label = 'General'
+        p_idx = self.SETTINGS_PAGES.index
+        target_sub = None
+        if target_page_idx in (p_idx('Profiles'), p_idx('Voice & Audio'), p_idx('Agent Defaults')):
+            target_sub = 0 if voice_sub_idx is None else voice_sub_idx
+        elif target_page_idx == p_idx('AI Providers') and voice_sub_idx == 1:
+            target_sub = 1
+        target = (target_page_idx, target_sub)
+        self._nav_active_target = target
+
+        active_group_name = 'General'
+        active_child_label = 'Startup & Behavior'
         for g_name, _g_tip, children in tree_groups:
-            for c_pidx, c_sub, c_lbl, _c_tip, _c_kw in children:
-                if c_pidx == target_page_idx and (c_sub is None or voice_sub_idx is None or c_sub == voice_sub_idx):
+            active_child = next((child for child in children if child[:2] == target), None)
+            if active_child is not None:
+                active_group_name = g_name
+                active_child_label = active_child[2]
+                if expand_active and not query:
                     self._tree_expanded_groups[g_name] = True
-                    if g_name == 'Voice & Audio':
-                        self._voice_nav_expanded = True
-                    active_group_name = g_name
-                    active_child_label = c_lbl
-                    break
+                break
+        self._voice_nav_expanded = bool(self._tree_expanded_groups.get('Voice Mode', False))
 
         self._nav_rebuilding = True
         try:
@@ -2341,7 +2402,7 @@ class ManageAIsDialog(QDialog):
                 ]
                 if not matched_children:
                     continue
-                is_exp = True if query else bool(self._tree_expanded_groups.get(g_name, False))
+                is_exp = bool(query) or bool(self._tree_expanded_groups.get(g_name, False))
                 prefix = '▾ ' if is_exp else '▸ '
                 first_c = matched_children[0]
                 hdr_it = QListWidgetItem(f'{prefix}{g_name}')
@@ -2349,28 +2410,20 @@ class ManageAIsDialog(QDialog):
                 hdr_it.setToolTip(g_tip)
                 self.nav_list.addItem(hdr_it)
                 if not is_exp:
-                    for c_pidx, c_sub, _c_lbl, _c_tip, _c_kw in matched_children:
-                        if c_pidx == target_page_idx and (c_sub is None or voice_sub_idx is None or c_sub == voice_sub_idx):
-                            selected_row = self.nav_list.count() - 1
-                else:
-                    for c_i, (c_pidx, c_sub, c_lbl, c_tip, _c_kw) in enumerate(matched_children):
-                        branch_glyph = '  └─ ' if c_i == len(matched_children) - 1 else '  ├─ '
-                        child_it = QListWidgetItem(f'{branch_glyph}{c_lbl}')
-                        child_it.setData(Qt.ItemDataRole.UserRole, (c_pidx, c_sub, g_name, False))
-                        child_it.setToolTip(c_tip)
-                        self.nav_list.addItem(child_it)
-                        if c_pidx == target_page_idx and (
-                            (c_sub is None and (voice_sub_idx is None or c_pidx not in (self.SETTINGS_PAGES.index('Voice & Audio'), self.SETTINGS_PAGES.index('Agent Defaults'))))
-                            or (c_sub is not None and (voice_sub_idx == c_sub or (voice_sub_idx is None and c_sub == 0)))
-                        ):
-                            selected_row = self.nav_list.count() - 1
+                    if any(child[:2] == target for child in matched_children):
+                        selected_row = self.nav_list.count() - 1
+                    continue
+                for c_i, (c_pidx, c_sub, c_lbl, c_tip, _c_kw) in enumerate(matched_children):
+                    branch_glyph = '  └─ ' if c_i == len(matched_children) - 1 else '  ├─ '
+                    child_it = QListWidgetItem(f'{branch_glyph}{c_lbl}')
+                    child_it.setData(Qt.ItemDataRole.UserRole, (c_pidx, c_sub, g_name, False))
+                    child_it.setToolTip(c_tip)
+                    self.nav_list.addItem(child_it)
+                    if (c_pidx, c_sub) == target:
+                        selected_row = self.nav_list.count() - 1
 
-            if selected_row >= 0:
-                self.nav_list.setCurrentRow(selected_row)
-                self.pages.setCurrentIndex(target_page_idx)
-            elif self.nav_list.count() > 0:
-                self.nav_list.setCurrentRow(0)
-                self.pages.setCurrentIndex(target_page_idx)
+            self.nav_list.setCurrentRow(selected_row)
+            self.pages.setCurrentIndex(target_page_idx)
             self.setWindowTitle(f'Options — Fairybread — {active_group_name} — {active_child_label}')
         finally:
             self.nav_list.blockSignals(False)
@@ -2388,21 +2441,23 @@ class ManageAIsDialog(QDialog):
             self.pages.setCurrentIndex(max(0, min(self.pages.count() - 1, row)))
             return
         page_idx, sub_idx = meta[0], meta[1]
-        g_name = meta[2] if len(meta) >= 3 else 'Fairybread'
+        g_name = meta[2] if len(meta) >= 3 else 'General'
         is_hdr = bool(meta[3]) if len(meta) >= 4 else False
-        voice_page_idx = self.SETTINGS_PAGES.index('Voice & Audio')
-        council_page_idx = self.SETTINGS_PAGES.index('Agent Defaults')
+        p_idx = self.SETTINGS_PAGES.index
+        self._nav_active_target = (page_idx, sub_idx)
         if is_hdr and not self._tree_expanded_groups.get(g_name, False):
             self._tree_expanded_groups[g_name] = True
-            if g_name == 'Voice & Audio':
-                self._voice_nav_expanded = True
             self._rebuild_nav_list(target_page_idx=page_idx, voice_sub_idx=sub_idx)
         self.pages.setCurrentIndex(page_idx)
-        if page_idx == voice_page_idx and hasattr(self, '_select_voice_subpage'):
+        if page_idx == p_idx('Voice & Audio') and hasattr(self, '_select_voice_subpage'):
             self._select_voice_subpage(0 if sub_idx is None else int(sub_idx))
-        elif page_idx == council_page_idx and hasattr(self, '_select_council_subpage'):
+        elif page_idx == p_idx('Agent Defaults') and hasattr(self, '_select_council_subpage'):
             self._select_council_subpage(0 if sub_idx is None else int(sub_idx))
-        if page_idx == self.SETTINGS_PAGES.index('Backup & Restore'):
+        elif page_idx == p_idx('Profiles'):
+            select_profiles = getattr(self, '_select_profiles_submode', None)
+            if callable(select_profiles):
+                select_profiles(0 if sub_idx is None else int(sub_idx))
+        if page_idx == p_idx('Backup & Restore'):
             self._ensure_backup_storage_loaded()
         clean_lbl = raw_item_txt.replace('▾ ', '').replace('▸ ', '').replace('├─ ', '').replace('└─ ', '').strip()
         if is_hdr:
@@ -2421,11 +2476,12 @@ class ManageAIsDialog(QDialog):
         is_hdr = bool(meta[3]) if len(meta) >= 4 else (sub_idx is None)
         if is_hdr and g_name:
             if getattr(self, '_last_clicked_tree_hdr', '') == g_name:
-                new_exp = not bool(self._tree_expanded_groups.get(g_name, True))
+                new_exp = not bool(self._tree_expanded_groups.get(g_name, False))
                 self._tree_expanded_groups[g_name] = new_exp
-                if g_name == 'Voice & Audio':
-                    self._voice_nav_expanded = new_exp
-                self._rebuild_nav_list(target_page_idx=page_idx, voice_sub_idx=sub_idx)
+                active_page, active_sub = getattr(self, '_nav_active_target', (page_idx, sub_idx))
+                self._rebuild_nav_list(
+                    target_page_idx=active_page, voice_sub_idx=active_sub, expand_active=False
+                )
             self._last_clicked_tree_hdr = g_name
         else:
             self._last_clicked_tree_hdr = ''
@@ -4024,6 +4080,82 @@ class ManageAIsDialog(QDialog):
         self.ad_adv_ceilings_container.hide()
         p_lay.addWidget(self.ad_adv_ceilings_container)
 
+        # Collapsible Route Health & Circuit Breakers Inspector
+        rh_hdr_row = QHBoxLayout()
+        rh_hdr_lbl = QLabel('<b>Route Health &amp; Circuit Breakers</b>')
+        rh_hdr_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self.ad_route_health_toggle_btn = QPushButton('▸ Inspect Route Health')
+        self.ad_route_health_toggle_btn.setCheckable(True)
+        self.ad_route_health_toggle_btn.setChecked(False)
+        self.ad_route_health_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ad_route_health_toggle_btn.setToolTip('Show live circuit breaker states, cooldowns, and recent errors per model route')
+        self.ad_route_health_refresh_btn = QPushButton('↻ Refresh')
+        self.ad_route_health_refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ad_route_health_refresh_btn.setVisible(False)
+        rh_hdr_row.addWidget(rh_hdr_lbl)
+        rh_hdr_row.addWidget(self.ad_route_health_toggle_btn)
+        rh_hdr_row.addWidget(self.ad_route_health_refresh_btn)
+        rh_hdr_row.addStretch(1)
+        p_lay.addLayout(rh_hdr_row)
+
+        self.ad_route_health_container = QFrame()
+        rh_c_lay = QVBoxLayout(self.ad_route_health_container)
+        rh_c_lay.setContentsMargins(0, 4, 0, 0)
+        rh_c_lay.setSpacing(6)
+        self.ad_route_health_table = QTableWidget(0, 5)
+        self.ad_route_health_table.setHorizontalHeaderLabels(['Provider', 'Model', 'State', 'Cooldown', 'Last Error'])
+        self.ad_route_health_table.verticalHeader().setVisible(False)
+        self.ad_route_health_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.ad_route_health_table.setFixedHeight(170)
+        self.ad_route_health_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.ad_route_health_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.ad_route_health_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.ad_route_health_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.ad_route_health_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+
+        def _refresh_route_health_table():
+            rows = format_route_health_rows() if format_route_health_rows is not None else []
+            self.ad_route_health_table.setRowCount(max(1, len(rows)))
+            if not rows:
+                empty_it = QTableWidgetItem('No route health events recorded yet in this session.')
+                empty_it.setFlags(empty_it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.ad_route_health_table.setItem(0, 0, QTableWidgetItem('—'))
+                self.ad_route_health_table.setItem(0, 1, QTableWidgetItem('—'))
+                self.ad_route_health_table.setItem(0, 2, QTableWidgetItem('✓ Ready'))
+                self.ad_route_health_table.setItem(0, 3, QTableWidgetItem('0s'))
+                self.ad_route_health_table.setItem(0, 4, empty_it)
+                return
+            for idx, r_data in enumerate(rows):
+                cd_s = float(r_data.get('cooldown_remaining_sec') or 0.0)
+                cd_txt = f'{int(round(cd_s))}s' if cd_s > 0.5 else '—'
+                vals = [
+                    str(r_data.get('provider') or ''),
+                    str(r_data.get('model_id') or ''),
+                    str(r_data.get('state_badge') or r_data.get('state') or ''),
+                    cd_txt,
+                    str(r_data.get('last_error') or ''),
+                ]
+                for c_i, val in enumerate(vals):
+                    cell = QTableWidgetItem(val)
+                    cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    self.ad_route_health_table.setItem(idx, c_i, cell)
+
+        def _on_toggle_route_health(checked: bool):
+            self.ad_route_health_container.setVisible(checked)
+            self.ad_route_health_refresh_btn.setVisible(checked)
+            self.ad_route_health_toggle_btn.setText(
+                '▾ Hide Route Health' if checked else '▸ Inspect Route Health'
+            )
+            if checked:
+                _refresh_route_health_table()
+
+        self._refresh_route_health_table = _refresh_route_health_table
+        self.ad_route_health_toggle_btn.toggled.connect(_on_toggle_route_health)
+        self.ad_route_health_refresh_btn.clicked.connect(_refresh_route_health_table)
+        rh_c_lay.addWidget(self.ad_route_health_table)
+        self.ad_route_health_container.hide()
+        p_lay.addWidget(self.ad_route_health_container)
+
         _refresh_timing_impact_banner()
         t_lay.addWidget(perf_card)
         t_lay.addStretch(1)
@@ -4262,23 +4394,22 @@ class ManageAIsDialog(QDialog):
             transcribe_audio_file,
         )
 
-        w, outer_lay = self._make_simple_page(
-            '🎙️ Voice & Audio (🔊 Audio · 🗣️ Voice Cast · 🎭 Roleplay Personas)',
-            'Configure your speaking voice & microphone, build a 1–4 AI Voice Cast with Table Quorum, and customize rich Roleplay Personas.'
-        )
+        w, outer_lay = self._make_simple_page('', '')
+        header_lbl = outer_lay.itemAt(0).widget()
+        sub_lbl = outer_lay.itemAt(1).widget()
         v_cfg = load_voice_settings(self.config_path)
         self._wheel_guard = _NoScrollWheelFilter(self)
 
-        # Compact 3-button sub-nav bar synced with collapsible left-sidebar items
+        # Retain the legacy buttons for compatibility; the left tree owns navigation.
         sub_nav_row = QHBoxLayout()
-        sub_nav_row.setContentsMargins(0, 0, 0, 4)
+        sub_nav_row.setContentsMargins(0, 0, 0, 0)
         sub_nav_row.setSpacing(6)
         self._voice_sub_tab_btns: list[QPushButton] = []
         sub_tab_specs = [
             (0, '🎙️ Voice Profiles && Audio', 'Single-Agent Voice Profiles, Min/Max Thinking Range, Memory Depth, Speaking Voice & Mic'),
             (1, '👥 Multi-Agent Squads', 'Talk to 2+ AIs at the same time (greyed out by default until Multi-Agent is ticked)'),
             (2, '🎭 Personas', 'Inspect & edit in-depth Roleplay Personas and profile learning'),
-            (3, '🛡️ Filters && Commands', 'Jump to Advanced Voice Input Filters & Multi-Word Vocal Commands ("..." double-quoted lists)'),
+            (4, '🛡️ Filters && Commands', 'Open Voice Filters & Commands'),
         ]
         for s_idx, s_lbl, s_tip in sub_tab_specs:
             b = QPushButton(s_lbl)
@@ -4293,7 +4424,8 @@ class ManageAIsDialog(QDialog):
             b.clicked.connect(lambda _c=False, idx=s_idx: self._select_voice_subpage(idx, sync_sidebar=True))
             sub_nav_row.addWidget(b)
             self._voice_sub_tab_btns.append(b)
-        sub_nav_row.addStretch(1)
+        for b in self._voice_sub_tab_btns:
+            b.setVisible(False)
         outer_lay.addLayout(sub_nav_row)
 
         self.voice_sub_pages = QStackedWidget()
@@ -4604,22 +4736,33 @@ class ManageAIsDialog(QDialog):
             checked=bool(v_cfg.get('spoken_summary_for_background', True)),
         )
         self.spoken_summary_check.setToolTip('Reads a friendly 2–3 sentence summary aloud instead of raw markdown/code while showing full details on screen')
-        bc_lay.addWidget(self.spoken_summary_check)
 
         self.auto_speak_check = QCheckBox(
             'Always read final chat replies aloud',
             checked=bool(v_cfg.get('auto_speak_responses', False)),
         )
         self.auto_speak_check.setToolTip('Even typed prompts will have their final answer read aloud automatically (Live Voice Mode always speaks replies aloud)')
-        bc_lay.addWidget(self.auto_speak_check)
         lay.addWidget(brain_card)
 
-        # --- SECTION 2: SPEAKING VOICE, ENGINE SELECTION & INLINE KEY SETUP ---
-        spk_card = QFrame(scroll_inner)
+        def _make_voice_scroll() -> tuple[QScrollArea, QWidget, QVBoxLayout]:
+            area = QScrollArea(self.voice_sub_pages)
+            area.setWidgetResizable(True)
+            area.setFrameShape(QFrame.Shape.NoFrame)
+            area.setStyleSheet('QScrollArea { background: transparent; border: none; }')
+            inner = QWidget(area)
+            inner_lay = QVBoxLayout(inner)
+            inner_lay.setContentsMargins(0, 0, 6, 0)
+            inner_lay.setSpacing(10)
+            area.setWidget(inner)
+            return area, inner, inner_lay
+
+        # General → Audio & Microphone: shared audio output and input.
+        hw_scroll, hw_inner, hw_lay = _make_voice_scroll()
+        spk_card = QFrame(hw_inner)
         sc_lay = QVBoxLayout(spk_card)
         _style_settings_card(spk_card, 'voiceSpeakerCard', sc_lay, pad_h=10, pad_v=10)
         sc_lay.setSpacing(8)
-        sc_hdr = QLabel('<b>🔊 2. Speaking Voice — Only changes how replies sound aloud</b>')
+        sc_hdr = QLabel('<b>🔊 Speaking Voice — Only changes how replies sound aloud</b>')
         sc_hdr.setTextFormat(Qt.TextFormat.RichText)
         sc_lay.addWidget(sc_hdr)
         sc_sub = QLabel('Choose any built-in voice (OpenAI, Gemini, Groq Orpheus, Windows Free) or unlock optional low-latency voices like Cartesia Sonic or ElevenLabs.')
@@ -5084,14 +5227,13 @@ class ManageAIsDialog(QDialog):
         bal_row.addWidget(self.tts_open_billing_btn)
         sb_lay.addLayout(bal_row)
         sc_lay.addWidget(status_bal_frame)
-        lay.addWidget(spk_card)
+        hw_lay.addWidget(spk_card)
 
-        # --- SECTION 3: MICROPHONE & LIVE VOICE INPUT ---
-        mic_card = QFrame(scroll_inner)
+        mic_card = QFrame(hw_inner)
         mc_lay = QVBoxLayout(mic_card)
         _style_settings_card(mic_card, 'voiceMicCard', mc_lay, pad_h=10, pad_v=10)
         mc_lay.setSpacing(8)
-        mc_hdr = QLabel('<b>🎤 3. Microphone Input &amp; Live Level Meter (Used by Live Voice &amp; Dictation)</b>')
+        mc_hdr = QLabel('<b>🎤 Microphone Input &amp; Live Level Meter (Used by Live Voice &amp; Dictation)</b>')
         mc_hdr.setTextFormat(Qt.TextFormat.RichText)
         mc_lay.addWidget(mc_hdr)
 
@@ -5493,7 +5635,10 @@ class ManageAIsDialog(QDialog):
             self.voice_newline_phrases_edit.setText(default_newline_quoted)
 
         reset_vcmd_btn.clicked.connect(_reset_vocal_commands)
-        mc_lay.addWidget(self.adv_voice_filters_section)
+
+        filters_scroll, _, filters_lay = _make_voice_scroll()
+        filters_lay.addWidget(self.adv_voice_filters_section)
+        filters_lay.addStretch(1)
 
         def _collect_voice_slots_payload() -> list[dict]:
             slot_widgets = getattr(self, '_voice_cast_slot_widgets', None)
@@ -5820,16 +5965,17 @@ class ManageAIsDialog(QDialog):
         ):
             _guard_w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             _guard_w.installEventFilter(self._wheel_guard)
-        lay.addWidget(mic_card)
+        hw_lay.addWidget(mic_card)
+        hw_lay.addStretch(1)
 
-        # --- SECTION 4: OPTIONAL 3D GEOMETRIC VOICE AVATAR ---
+        # Optional 3D avatar for Single AI Profiles.
         from voice_visualizer import AVATAR_MODES, AVATAR_PALETTES, AVATAR_SHAPES
 
         avatar_card = QFrame()
         av_lay = QVBoxLayout(avatar_card)
         _style_settings_card(avatar_card, 'voiceAvatarCard', av_lay, pad_h=10, pad_v=10)
         av_lay.setSpacing(8)
-        av_hdr = QLabel('<b>◎ 4. Voice Avatar Visualizer (Optional)</b>')
+        av_hdr = QLabel('<b>◎ Voice Avatar Visualizer (Optional)</b>')
         av_hdr.setTextFormat(Qt.TextFormat.RichText)
         av_lay.addWidget(av_hdr)
         av_sub = QLabel(
@@ -6583,42 +6729,58 @@ class ManageAIsDialog(QDialog):
         pers_lay.addWidget(p_card)
         pers_lay.addStretch(1)
         pers_scroll.setWidget(pers_inner)
-        self.voice_sub_pages.addWidget(pers_scroll)
+        self.voice_sub_pages.addWidget(pers_scroll)  # 2: Personas
+        self.voice_sub_pages.addWidget(hw_scroll)  # 3: Audio & Microphone
+        self.voice_sub_pages.addWidget(filters_scroll)  # 4: Voice Filters & Commands
+
+        text_dict_scroll, text_dict_inner, text_dict_lay = _make_voice_scroll()
+        text_dict_card = QFrame(text_dict_inner)
+        td_lay = QVBoxLayout(text_dict_card)
+        _style_settings_card(text_dict_card, 'textDictationCard', td_lay, pad_h=10, pad_v=10)
+        td_lay.setSpacing(8)
+
+        dictation_note = QLabel(
+            'To dictate in Text Mode, use the headset microphone selected in '
+            'General → Audio & Microphone. You do not need to switch to Voice Mode.'
+        )
+        dictation_note.setObjectName('muted')
+        dictation_note.setWordWrap(True)
+        td_lay.addWidget(dictation_note)
+        td_lay.addWidget(self.auto_speak_check)
+        td_lay.addWidget(self.spoken_summary_check)
+        text_dict_lay.addWidget(text_dict_card)
+        text_dict_lay.addStretch(1)
+        self.voice_sub_pages.addWidget(text_dict_scroll)  # 5: Text Dictation & Read-Aloud
+
+        voice_page_headers = (
+            ('Single AI Profiles', 'Set how one AI responds in Voice Mode and choose an optional avatar.'),
+            ('Multi-Agent Squads', 'Choose which AIs join your voice cast and how they take turns.'),
+            ('Personas', 'Create and edit roleplay personas for Voice Mode.'),
+            ('Audio & Microphone', 'Set up the microphone and spoken audio shared by Text Mode and Voice Mode.'),
+            ('Voice Filters & Commands', 'Choose what to filter out of voice input and which phrases act as commands.'),
+            ('Text Dictation & Read-Aloud', 'Use headset dictation in Text Mode and choose what gets read aloud.'),
+        )
 
         def _select_voice_subpage(sub_idx: int, sync_sidebar: bool = False):
-            raw_i = int(sub_idx)
-            scroll_to_filters = (raw_i == 3)
-            stack_i = 0 if scroll_to_filters else max(0, min(2, raw_i))
+            stack_i = max(0, min(5, int(sub_idx)))
+            title, subtitle = voice_page_headers[stack_i]
+            header_lbl.setText(title)
+            sub_lbl.setText(subtitle)
             self.voice_sub_pages.setCurrentIndex(stack_i)
-            btn_match_idx = raw_i
-            for b_i, btn in enumerate(self._voice_sub_tab_btns):
-                btn.blockSignals(True)
-                btn.setChecked(b_i == btn_match_idx)
-                btn.blockSignals(False)
-            if scroll_to_filters and hasattr(self, 'adv_voice_filters_section'):
-                QTimer.singleShot(
-                    25,
-                    lambda: scroll.ensureWidgetVisible(self.adv_voice_filters_section, 0, 24),
-                )
-            elif stack_i == 0:
-                QTimer.singleShot(
-                    15,
-                    lambda: scroll.verticalScrollBar().setValue(0) if scroll.verticalScrollBar() is not None else None,
-                )
+
             if sync_sidebar:
                 voice_page_idx = self.SETTINGS_PAGES.index('Voice & Audio')
-                nav_sub_target = 3 if scroll_to_filters else stack_i
                 if not getattr(self, '_voice_nav_expanded', False):
                     self._voice_nav_expanded = True
-                    self._rebuild_nav_list(target_page_idx=voice_page_idx, voice_sub_idx=nav_sub_target)
+                    self._rebuild_nav_list(target_page_idx=voice_page_idx, voice_sub_idx=stack_i)
                 else:
                     for r in range(self.nav_list.count()):
                         it = self.nav_list.item(r)
                         u_meta = it.data(Qt.ItemDataRole.UserRole) if it else None
-                        if isinstance(u_meta, tuple) and u_meta[:2] == (voice_page_idx, nav_sub_target) and not (len(u_meta) >= 4 and u_meta[3]):
-                            self.nav_list.blockSignals(True)
+                        if isinstance(u_meta, tuple) and u_meta[:2] == (voice_page_idx, stack_i) and not (len(u_meta) >= 4 and u_meta[3]):
+                            was_blocked = self.nav_list.blockSignals(True)
                             self.nav_list.setCurrentRow(r)
-                            self.nav_list.blockSignals(False)
+                            self.nav_list.blockSignals(was_blocked)
                             break
 
         self._select_voice_subpage = _select_voice_subpage
@@ -7820,32 +7982,36 @@ class ManageAIsDialog(QDialog):
         url = str(cat.get('key_url') or 'https://openrouter.ai/settings/keys')
         webbrowser.open(url)
 
+    def _select_profiles_submode(self, sub_idx: int):
+        if sub_idx not in (0, 1):
+            return
+        apply_submode = getattr(self, '_apply_profiles_submode', None)
+        if apply_submode is None:
+            self._profiles_submode = sub_idx
+        else:
+            apply_submode(sub_idx)
+
     def _build_profiles_page(self):
-        w, lay = self._make_simple_page(
-            'Text Chat & Work Squads (Standard Mode)',
-            'Customize pre-programmed Text Chat & Work Squads (Light Chat, Deeper Chat, Generalist, Code AIs, Graphics & Work Mode). For Voice Mode Profiles & the Min/Max Thinking Slider, use the Voice & Audio section.'
+        from voice_visualizer import ThinkingRangeSliderWidget, MemoryDepthSliderWidget
+
+        titles = ('Text Mode — Single AI Profiles', 'Text Mode — Multi-AI Squads')
+        subtitles = (
+            'Customize single-AI profiles for text chat and work.',
+            'Customize multi-AI squads for text chat and work, including their deliberation rounds.',
         )
-        voice_jump_bar = QFrame()
-        voice_jump_bar.setStyleSheet('QFrame { background: #140c1c; border: 1px solid #38bdf8; border-radius: 8px; }')
-        vj_lay = QHBoxLayout(voice_jump_bar)
-        vj_lay.setContentsMargins(10, 6, 10, 6)
-        vj_lbl = QLabel(
-            '<b>🎙️ Configuring Voice Mode?</b> Single-Agent Voice Profiles, the Min/Max Thinking Bar, Conversation Memory Depth, and Multi-Agent Voice Squads live in the dedicated Voice section:'
-        )
-        vj_lbl.setWordWrap(True)
-        vj_lbl.setStyleSheet('border: none; color: #e2e8f0; font-size: 11.5px;')
-        vj_btn = QPushButton('🎙️ Open Voice Profiles && Thinking Sliders →')
-        vj_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        vj_btn.setStyleSheet(
-            'QPushButton { background: #132238; color: #38e8ff; border: 1px solid #38bdf8; border-radius: 6px; padding: 5px 12px; font-weight: 700; font-size: 11.5px; } '
-            'QPushButton:hover { background: #1e3a5f; color: #ffffff; }'
-        )
-        vj_btn.clicked.connect(lambda: self.select_page('Voice & Audio'))
-        vj_lay.addWidget(vj_lbl, 1)
-        vj_lay.addWidget(vj_btn)
-        lay.addWidget(voice_jump_bar)
+        w, lay = self._make_simple_page(titles[0], subtitles[0])
+        header_labels = [
+            (label, label.text())
+            for label in w.findChildren(QLabel)
+            if titles[0] in label.text() or subtitles[0] in label.text()
+        ]
+        self._profiles_submode = getattr(self, '_profiles_submode', 0)
+        submode_combo = QComboBox()
+        submode_combo.addItems(('Single AI Profiles', 'Multi-AI Squads'))
+        submode_combo.setAccessibleName('Text Mode profile type')
+        lay.addWidget(submode_combo)
         self._squads_data = load_ai_squads(self.config_path)
-        self._active_squad_key = next(iter(self._squads_data.keys()), 'code')
+        self._active_squad_key = ''
         self._loading_squad_ui = False
         self._deleted_builtin_squads: set[str] = set()
         try:
@@ -7898,22 +8064,21 @@ class ManageAIsDialog(QDialog):
         right_lay.setSpacing(10)
 
         form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self.squad_label_edit = QLineEdit()
         self.squad_label_edit.setToolTip('Display name for this Profile')
         form.addRow('Profile Name:', self.squad_label_edit)
 
-        cat_vis_row = QHBoxLayout()
         self.squad_category_combo = QComboBox()
-        self.squad_category_combo.setToolTip('Group this Profile under Voice, Chat, or Code & Work in the Modes & AIs menu')
-        self.squad_category_combo.addItem('🎙️ Voice Profiles', 'voice')
+        self.squad_category_combo.setToolTip('Group this Profile under Chat or Code & Work in the Modes & AIs menu')
         self.squad_category_combo.addItem('💬 Chat & Reasoning Profiles', 'chat')
         self.squad_category_combo.addItem('💻 Code, Work & Graphics', 'work')
+        form.addRow('Menu Category:', self.squad_category_combo)
         self.squad_quick_show_check = QCheckBox('Show in Quick Profile List')
         self.squad_quick_show_check.setChecked(True)
         self.squad_quick_show_check.setToolTip('When checked, this Profile appears in the quick Modes & AIs dropdown list')
-        cat_vis_row.addWidget(self.squad_category_combo, 1)
-        cat_vis_row.addWidget(self.squad_quick_show_check)
-        form.addRow('Menu Category:', cat_vis_row)
+        form.addRow(self.squad_quick_show_check)
 
         self.squad_max_ais_combo = QComboBox()
         self.squad_max_ais_combo.setToolTip('Maximum number of AIs to run per turn in this Profile')
@@ -7930,9 +8095,13 @@ class ManageAIsDialog(QDialog):
             '• Deep (1–2h / Last 80 turns · 140K chars)\n'
             '• ∞ Unlimited (ChatGPT / Antigravity Style — Zero Amnesia · 256K+ chars)'
         )
-        for cd_slug, cd_lbl in CONTEXT_DEPTH_CHOICES:
+        for cd_slug, cd_lbl in (
+            ('short', 'Short'),
+            ('standard', 'Moderate'),
+            ('deep', 'Deep'),
+            ('unlimited', '∞ Unlimited (Zero Amnesia)'),
+        ):
             self.squad_context_depth_combo.addItem(cd_lbl, cd_slug)
-        form.addRow('Conversation Memory Depth:', self.squad_context_depth_combo)
 
         self.squad_timing_profile_combo = QComboBox()
         self.squad_timing_profile_combo.setToolTip(
@@ -7944,20 +8113,12 @@ class ManageAIsDialog(QDialog):
                 self.squad_timing_profile_combo.addItem(tp_lbl, tp_slug)
         form.addRow('Response Timing:', self.squad_timing_profile_combo)
 
-        self.squad_voice_mode_combo = QComboBox()
-        self.squad_voice_mode_combo.setToolTip(
-            'Default Speech Mode when you press the Speech button in this Profile:\n'
-            '• 🎙️ Full Conversation (Speak & Listen): Two-way spoken conversation (default on Voice 1, Voice 2, Light Chat & Generalist).\n'
-            '• 🎤 Voice Input Only (Stream to Box → Vocal Command): Streams your words live into the input box and waits for a 2+ word vocal command like "Submit Query" or "Send This Now" (default on Code AIs, Deeper Chat, Work Mode & Graphics).'
-        )
-        self.squad_voice_mode_combo.addItem('🎙️ Full Conversation (Speak & Listen — Two-Way Audio)', 'full_conversation')
-        self.squad_voice_mode_combo.addItem('🎤 Voice Input Only (Live Stream to Box → Vocal Command)', 'input_only')
-        form.addRow('Default Speech Mode:', self.squad_voice_mode_combo)
-
-        self.squad_auto_voice_check = QCheckBox('Auto-start speech microphone immediately when selecting this Profile (Voice 1 & Voice 2)')
-        self.squad_auto_voice_check.setToolTip(
-            'When checked, selecting this Profile automatically turns on the Speech microphone (used by Voice 1 and Voice 2)'
-        )
+        self.squad_voice_mode_combo = QComboBox(right_card)
+        self.squad_voice_mode_combo.addItem('Full Conversation', 'full_conversation')
+        self.squad_voice_mode_combo.addItem('Voice Input Only', 'input_only')
+        self.squad_voice_mode_combo.hide()
+        self.squad_auto_voice_check = QCheckBox('Auto-start speech microphone', right_card)
+        self.squad_auto_voice_check.hide()
 
         self.squad_overrides_edit = QLineEdit()
         self.squad_overrides_edit.setPlaceholderText('e.g. openai=gpt-6.1-terra, gemini=gemini-4-hydrogen, deepseek=deepseek-v4-pro')
@@ -7967,11 +8128,47 @@ class ManageAIsDialog(QDialog):
         form.addRow('Model Overrides:', self.squad_overrides_edit)
         right_lay.addLayout(form)
 
-        right_lay.addWidget(self.squad_auto_voice_check)
+        self.squad_rounds_row_widget = QWidget()
+        rounds_layout = QFormLayout(self.squad_rounds_row_widget)
+        rounds_layout.setContentsMargins(0, 0, 0, 0)
+        rounds_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.squad_rounds_combo = QComboBox()
+        for value, label in (
+            (1, '1 Round (Direct — fastest)'),
+            (2, '2 Rounds (Default)'),
+            (3, '3 Rounds'),
+            (4, '4 Rounds'),
+            (5, '5 Rounds'),
+            (0, '∞ Unlimited'),
+        ):
+            self.squad_rounds_combo.addItem(label, value)
+        rounds_layout.addRow('Deliberation Rounds:', self.squad_rounds_combo)
+        right_lay.addWidget(self.squad_rounds_row_widget)
+        self.squad_delib_check = QCheckBox(right_card)
+        self.squad_delib_check.hide()
 
-        self.squad_delib_check = QCheckBox('2-Round Council Deliberation (Peer Review ON)')
-        self.squad_delib_check.setToolTip('Run 2-round peer review when this Profile is selected')
-        right_lay.addWidget(self.squad_delib_check)
+        self.squad_thinking_slider = ThinkingRangeSliderWidget()
+        self.squad_thinking_slider.set_values(3, 4, False)
+        self.squad_thinking_slider.title_label.setWordWrap(True)
+        self.squad_thinking_lock_check = self.squad_thinking_slider.lock_single_chk
+        self.squad_thinking_lock_check.setText('Lock to Single Model')
+        thinking_layout = self.squad_thinking_slider.layout()
+        thinking_layout.itemAt(0).layout().removeWidget(self.squad_thinking_lock_check)
+        thinking_layout.insertWidget(1, self.squad_thinking_lock_check)
+        right_lay.addWidget(self.squad_thinking_slider)
+
+        self.squad_memory_slider = MemoryDepthSliderWidget()
+        self.squad_memory_slider.set_slug('moderate')
+        self.squad_memory_slider.title_label.setWordWrap(True)
+        self.squad_memory_slider.badge_label.setWordWrap(True)
+        right_lay.addWidget(self.squad_memory_slider)
+        right_lay.addWidget(self.squad_context_depth_combo)
+        self.squad_context_depth_combo.setAccessibleName('Conversation Memory Depth')
+
+        self.squad_use_palace_check = QCheckBox('Access Shared Memory Palace')
+        self.squad_use_profile_check = QCheckBox('Evolve Personal User Profile')
+        right_lay.addWidget(self.squad_use_palace_check)
+        right_lay.addWidget(self.squad_use_profile_check)
 
         self.squad_code_check = QCheckBox('Fairybread Source Code Access ({} Code ON)')
         self.squad_code_check.setToolTip('Automatically enable read-only source code sharing in this Profile')
@@ -8019,206 +8216,338 @@ class ManageAIsDialog(QDialog):
                     out_ov[ks] = vs
             return out_ov
 
+        def _is_voice_profile(entry: dict[str, Any]) -> bool:
+            return (
+                str(entry.get('category') or '').strip().lower() == 'voice'
+                or bool(entry.get('auto_start_voice'))
+            )
+
+        def _profile_kind(entry: dict[str, Any]) -> str:
+            kind = entry.get('profile_kind')
+            if kind in ('single', 'squad'):
+                return kind
+            if entry.get('max_ais') == 1 or (
+                len(entry.get('providers') or []) == 1 and not entry.get('deliberate', True)
+            ):
+                return 'single'
+            return 'squad'
+
+        def _visible_profile(entry: dict[str, Any]) -> bool:
+            kind = 'single' if self._profiles_submode == 0 else 'squad'
+            return not _is_voice_profile(entry) and _profile_kind(entry) == kind
+
+        def _item_key(item: QListWidgetItem) -> str:
+            return str(item.data(Qt.ItemDataRole.UserRole) or '')
+
+        def _set_legacy_deliberation(rounds: int):
+            blocked = self.squad_delib_check.blockSignals(True)
+            try:
+                self.squad_delib_check.setChecked(rounds != 1)
+            finally:
+                self.squad_delib_check.blockSignals(blocked)
+
         def _save_current_squad_edits():
-            if self._loading_squad_ui or not self._active_squad_key:
+            key = self._active_squad_key
+            if self._loading_squad_ui or not key:
                 return
-            if self._active_squad_key not in self._squads_data:
+            entry = self._squads_data.get(key)
+            if entry is None or not _visible_profile(entry):
                 return
-            lbl = self.squad_label_edit.text().strip() or self._active_squad_key
-            provs = [p for p, c in self.squad_provider_checks.items() if c.isChecked()]
-            depth_val = str(self.squad_context_depth_combo.currentData() or 'standard').strip().lower()
-            tp_val = str(self.squad_timing_profile_combo.currentData() or 'unlimited').strip().lower()
-            vm_val = str(self.squad_voice_mode_combo.currentData() or 'full_conversation').strip().lower() if hasattr(self, 'squad_voice_mode_combo') else 'full_conversation'
-            auto_v_val = bool(self.squad_auto_voice_check.isChecked()) if hasattr(self, 'squad_auto_voice_check') else False
-            cat_val = str(self.squad_category_combo.currentData() or 'chat').strip().lower() if hasattr(self, 'squad_category_combo') else 'chat'
-            show_q_val = bool(self.squad_quick_show_check.isChecked()) if hasattr(self, 'squad_quick_show_check') else True
-            ov_val = _parse_overrides(self.squad_overrides_edit.text())
-            self._squads_data[self._active_squad_key] = {
+            kind = _profile_kind(entry)
+            lbl = self.squad_label_edit.text().strip() or key
+            provs = [
+                p for p in entry.get('providers', [])
+                if p not in self.squad_provider_checks or self.squad_provider_checks[p].isChecked()
+            ]
+            provs.extend(p for p, c in self.squad_provider_checks.items() if c.isChecked() and p not in provs)
+            depth_val = self.squad_context_depth_combo.currentData() or 'standard'
+            tp_val = self.squad_timing_profile_combo.currentData() or 'unlimited'
+            cat_val = self.squad_category_combo.currentData() or 'chat'
+            show_q_val = self.squad_quick_show_check.isChecked()
+            rounds_data = self.squad_rounds_combo.currentData()
+            rounds = 1 if kind == 'single' else (2 if rounds_data is None else int(rounds_data))
+            _set_legacy_deliberation(rounds)
+            lo, hi, locked = self.squad_thinking_slider.values()
+            self._squads_data[key] = {
+                **entry,
                 'label': lbl,
                 'providers': provs,
-                'deliberate': self.squad_delib_check.isChecked(),
+                'profile_kind': kind,
+                'thinking_min_tick': lo,
+                'thinking_max_tick': lo if locked else hi,
+                'thinking_locked': locked,
+                'deliberation_rounds': rounds,
+                'deliberate': rounds != 1,
                 'code_access': self.squad_code_check.isChecked(),
-                'max_ais': int(self.squad_max_ais_combo.currentData() or 0),
+                'max_ais': 1 if kind == 'single' else int(self.squad_max_ais_combo.currentData() or 0),
                 'context_depth': depth_val,
+                'use_memory_palace': self.squad_use_palace_check.isChecked(),
+                'use_user_profile': self.squad_use_profile_check.isChecked(),
                 'timing_profile': tp_val,
-                'voice_mode': vm_val,
-                'auto_start_voice': auto_v_val,
                 'category': cat_val,
                 'show_in_quick_list': show_q_val,
-                'model_overrides': ov_val,
+                'model_overrides': _parse_overrides(self.squad_overrides_edit.text()),
             }
             cur_item = self.squad_list_widget.currentItem()
-            if cur_item and str(cur_item.data(Qt.ItemDataRole.UserRole)) == self._active_squad_key:
-                cur_item.setText(f'{lbl} ({len(provs)} AIs)')
-                cur_item.setCheckState(Qt.CheckState.Checked if show_q_val else Qt.CheckState.Unchecked)
+            if cur_item is not None and _item_key(cur_item) == key:
+                blocked = self.squad_list_widget.blockSignals(True)
+                try:
+                    cur_item.setText(f'{lbl} ({len(provs)} AIs)')
+                    cur_item.setCheckState(Qt.CheckState.Checked if show_q_val else Qt.CheckState.Unchecked)
+                finally:
+                    self.squad_list_widget.blockSignals(blocked)
 
         def _populate_squad_list(select_key: str | None = None):
             self._loading_squad_ui = True
+            self._active_squad_key = ''
             self.squad_list_widget.clear()
             target_row = 0
-            for idx, (k, v) in enumerate(self._squads_data.items()):
+            for k, v in self._squads_data.items():
+                if not _visible_profile(v):
+                    continue
                 cnt = len(v.get('providers') or [])
                 it = QListWidgetItem(f'{v.get("label", k)} ({cnt} AIs)')
                 it.setData(Qt.ItemDataRole.UserRole, k)
                 it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled)
                 it.setCheckState(Qt.CheckState.Checked if bool(v.get('show_in_quick_list', True)) else Qt.CheckState.Unchecked)
+                if k == select_key:
+                    target_row = self.squad_list_widget.count()
                 self.squad_list_widget.addItem(it)
-                if select_key and k == select_key:
-                    target_row = idx
             self._loading_squad_ui = False
-            if self.squad_list_widget.count() > 0:
+            has_profiles = self.squad_list_widget.count() > 0
+            right_card.setEnabled(has_profiles)
+            del_sq_btn.setEnabled(has_profiles)
+            move_up_sq_btn.setEnabled(self.squad_list_widget.count() > 1)
+            move_dn_sq_btn.setEnabled(self.squad_list_widget.count() > 1)
+            if has_profiles:
                 self.squad_list_widget.setCurrentRow(target_row)
 
+        def _keys_in_list_order() -> list[str]:
+            return [_item_key(self.squad_list_widget.item(i)) for i in range(self.squad_list_widget.count())]
+
+        def _apply_visible_order(keys: list[str]) -> bool:
+            previous = [k for k, v in self._squads_data.items() if _visible_profile(v)]
+            if keys == previous or len(keys) != len(previous) or set(keys) != set(previous):
+                return False
+            ordered = iter(keys)
+            slots = set(previous)
+            full_order = [next(ordered) if k in slots else k for k in self._squads_data]
+            self._squads_data = {k: self._squads_data[k] for k in full_order}
+            return True
+
         def _sync_order_from_list_widget():
+            if not self._loading_squad_ui and _apply_visible_order(_keys_in_list_order()):
+                self._schedule_autosave()
+
+        def _on_quick_list_item_changed(item: QListWidgetItem):
             if self._loading_squad_ui:
                 return
-            _save_current_squad_edits()
-            reordered: dict[str, dict[str, Any]] = {}
-            for r_i in range(self.squad_list_widget.count()):
-                it = self.squad_list_widget.item(r_i)
-                if it is None:
-                    continue
-                k = str(it.data(Qt.ItemDataRole.UserRole) or '')
-                if k in self._squads_data:
-                    entry = dict(self._squads_data[k])
-                    entry['show_in_quick_list'] = (it.checkState() == Qt.CheckState.Checked)
-                    reordered[k] = entry
-                    if k == self._active_squad_key and hasattr(self, 'squad_quick_show_check'):
-                        self._loading_squad_ui = True
-                        self.squad_quick_show_check.setChecked(entry['show_in_quick_list'])
-                        self._loading_squad_ui = False
-            if reordered:
-                self._squads_data = reordered
-                self._schedule_autosave()
+            key = _item_key(item)
+            entry = self._squads_data.get(key)
+            if entry is None or not _visible_profile(entry):
+                return
+            checked = item.checkState() == Qt.CheckState.Checked
+            if checked == bool(entry.get('show_in_quick_list', True)):
+                return
+            entry['show_in_quick_list'] = checked
+            if key == self._active_squad_key:
+                blocked = self.squad_quick_show_check.blockSignals(True)
+                try:
+                    self.squad_quick_show_check.setChecked(checked)
+                finally:
+                    self.squad_quick_show_check.blockSignals(blocked)
+            self._schedule_autosave()
 
         def _move_selected_squad(delta: int):
             row = self.squad_list_widget.currentRow()
-            if row < 0:
-                return
+            keys = _keys_in_list_order()
             new_row = row + delta
-            if new_row < 0 or new_row >= self.squad_list_widget.count():
+            if row < 0 or not 0 <= new_row < len(keys):
                 return
             _save_current_squad_edits()
-            keys = list(self._squads_data.keys())
             k_sel = keys[row]
             keys[row], keys[new_row] = keys[new_row], keys[row]
-            self._squads_data = {k: self._squads_data[k] for k in keys}
-            _populate_squad_list(select_key=k_sel)
-            self._schedule_autosave()
+            if _apply_visible_order(keys):
+                _populate_squad_list(select_key=k_sel)
+                self._schedule_autosave()
 
         def _on_squad_selected(current: QListWidgetItem | None, _prev: QListWidgetItem | None = None):
-            if current is None:
+            if self._loading_squad_ui or current is None:
                 return
             if _prev is not None:
                 _save_current_squad_edits()
-            key = str(current.data(Qt.ItemDataRole.UserRole) or '')
-            if key not in self._squads_data:
+            key = _item_key(current)
+            sq = self._squads_data.get(key)
+            if sq is None or not _visible_profile(sq):
                 return
             self._loading_squad_ui = True
             self._active_squad_key = key
-            sq = self._squads_data[key]
-            self.squad_label_edit.setText(str(sq.get('label') or key))
-            if hasattr(self, 'squad_category_combo'):
+            try:
+                single = _profile_kind(sq) == 'single'
+                self.squad_label_edit.setText(str(sq.get('label') or key))
                 c_idx = self.squad_category_combo.findData(str(sq.get('category') or 'chat').strip().lower())
-                self.squad_category_combo.setCurrentIndex(c_idx if c_idx >= 0 else 1)
-            if hasattr(self, 'squad_quick_show_check'):
+                self.squad_category_combo.setCurrentIndex(c_idx if c_idx >= 0 else 0)
                 self.squad_quick_show_check.setChecked(bool(sq.get('show_in_quick_list', True)))
-            max_idx = self.squad_max_ais_combo.findData(int(sq.get('max_ais') or 0))
-            self.squad_max_ais_combo.setCurrentIndex(max_idx if max_idx >= 0 else 0)
-            depth_idx = self.squad_context_depth_combo.findData(str(sq.get('context_depth') or 'standard').strip().lower())
-            self.squad_context_depth_combo.setCurrentIndex(depth_idx if depth_idx >= 0 else 0)
-            tp_idx = self.squad_timing_profile_combo.findData(str(sq.get('timing_profile') or 'unlimited').strip().lower())
-            self.squad_timing_profile_combo.setCurrentIndex(tp_idx if tp_idx >= 0 else 0)
-            if hasattr(self, 'squad_voice_mode_combo'):
-                raw_vm_sq = str(sq.get('voice_mode') or 'full_conversation').strip().lower()
-                if raw_vm_sq in {'council_voice', 'fast_voice', 'off', ''}:
-                    raw_vm_sq = 'full_conversation'
-                vm_idx = self.squad_voice_mode_combo.findData(raw_vm_sq)
+                max_idx = self.squad_max_ais_combo.findData(1 if single else int(sq.get('max_ais') or 0))
+                self.squad_max_ais_combo.setCurrentIndex(max_idx if max_idx >= 0 else 0)
+                self.squad_max_ais_combo.setEnabled(not single)
+
+                depth = str(sq.get('context_depth') or 'standard').strip().lower()
+                depth_idx = self.squad_context_depth_combo.findData('standard' if depth == 'moderate' else depth)
+                if depth_idx < 0:
+                    depth_idx = self.squad_context_depth_combo.findData('standard')
+                self.squad_context_depth_combo.setCurrentIndex(depth_idx)
+                depth = self.squad_context_depth_combo.currentData()
+                self.squad_memory_slider.set_slug('moderate' if depth == 'standard' else depth)
+                lo = int(sq.get('thinking_min_tick', 3))
+                hi = int(sq.get('thinking_max_tick', max(lo, 4)))
+                self.squad_thinking_slider.set_values(lo, hi, bool(sq.get('thinking_locked', False)))
+
+                legacy_rounds = 2 if sq.get('deliberate', True) else 1
+                rounds = 1 if single else sq.get('deliberation_rounds', legacy_rounds)
+                rounds_idx = self.squad_rounds_combo.findData(rounds)
+                if rounds_idx < 0:
+                    rounds_idx = self.squad_rounds_combo.findData(legacy_rounds)
+                self.squad_rounds_combo.setCurrentIndex(rounds_idx)
+                _set_legacy_deliberation(int(self.squad_rounds_combo.currentData()))
+                self.squad_use_palace_check.setChecked(bool(sq.get('use_memory_palace', True)))
+                self.squad_use_profile_check.setChecked(bool(sq.get('use_user_profile', True)))
+
+                tp_idx = self.squad_timing_profile_combo.findData(str(sq.get('timing_profile') or 'unlimited').strip().lower())
+                self.squad_timing_profile_combo.setCurrentIndex(tp_idx if tp_idx >= 0 else 0)
+                vm_idx = self.squad_voice_mode_combo.findData(sq.get('voice_mode'))
                 self.squad_voice_mode_combo.setCurrentIndex(vm_idx if vm_idx >= 0 else 0)
-            if hasattr(self, 'squad_auto_voice_check'):
-                self.squad_auto_voice_check.setChecked(bool(sq.get('auto_start_voice', key in {'voice_1', 'voice_2'})))
-            self.squad_overrides_edit.setText(_format_overrides(sq.get('model_overrides')))
-            self.squad_delib_check.setChecked(bool(sq.get('deliberate', True)))
-            self.squad_code_check.setChecked(bool(sq.get('code_access', False)))
-            inc = set(sq.get('providers') or [])
-            for p, c in self.squad_provider_checks.items():
-                c.setChecked(p in inc)
-            self._loading_squad_ui = False
+                self.squad_auto_voice_check.setChecked(bool(sq.get('auto_start_voice', False)))
+                self.squad_overrides_edit.setText(_format_overrides(sq.get('model_overrides')))
+                self.squad_code_check.setChecked(bool(sq.get('code_access', False)))
+                inc = set(sq.get('providers') or [])
+                for p, c in self.squad_provider_checks.items():
+                    c.setChecked(p in inc)
+            finally:
+                self._loading_squad_ui = False
 
         def _add_new_squad():
             _save_current_squad_edits()
             new_key = f'custom_{len(self._squads_data) + 1}'
             while new_key in self._squads_data:
                 new_key += '_'
+            single = self._profiles_submode == 0
             self._squads_data[new_key] = {
-                'label': '✨ Custom Profile',
-                'providers': ['gemini', 'openai'],
-                'deliberate': True,
+                'label': '✨ Custom Profile' if single else '✨ Custom Squad',
+                'profile_kind': 'single' if single else 'squad',
+                'providers': ['gemini'] if single else ['gemini', 'openai'],
+                'deliberation_rounds': 1 if single else 2,
+                'deliberate': not single,
                 'code_access': False,
-                'max_ais': 0,
+                'max_ais': 1 if single else 0,
+                'thinking_min_tick': 3,
+                'thinking_max_tick': 4,
+                'thinking_locked': False,
+                'use_memory_palace': True,
+                'use_user_profile': True,
                 'context_depth': 'standard',
+                'category': 'chat',
                 'model_overrides': {},
             }
             _populate_squad_list(select_key=new_key)
             self._schedule_autosave()
 
         def _del_selected_squad():
-            if len(self._squads_data) <= 1:
-                return
             cur = self.squad_list_widget.currentItem()
-            if cur is None:
+            if cur is None or len(self._squads_data) <= 1:
                 return
-            k = str(cur.data(Qt.ItemDataRole.UserRole) or '')
-            if k in self._squads_data:
-                self._loading_squad_ui = True
-                if k in DEFAULT_AI_SQUADS:
-                    self._deleted_builtin_squads.add(k)
-                del self._squads_data[k]
-                self._active_squad_key = next(iter(self._squads_data.keys()), '')
-                self._loading_squad_ui = False
-                _populate_squad_list(select_key=self._active_squad_key)
-                self._schedule_autosave()
+            key = _item_key(cur)
+            entry = self._squads_data.get(key)
+            if entry is None or not _visible_profile(entry):
+                return
+            if key in DEFAULT_AI_SQUADS:
+                self._deleted_builtin_squads.add(key)
+            del self._squads_data[key]
+            _populate_squad_list()
+            self._schedule_autosave()
 
         def _restore_default_squads():
-            self._loading_squad_ui = True
-            self._deleted_builtin_squads.clear()
-            self._squads_data = {
+            defaults = {
                 k: dict(
                     v,
                     providers=list(v.get('providers', [])),
                     model_overrides=dict(v.get('model_overrides', {})),
                 )
                 for k, v in DEFAULT_AI_SQUADS.items()
+                if _visible_profile(v) and (k not in self._squads_data or _visible_profile(self._squads_data[k]))
             }
-            self._active_squad_key = next(iter(self._squads_data.keys()), 'code')
-            self._loading_squad_ui = False
-            _populate_squad_list(select_key=self._active_squad_key)
+            self._deleted_builtin_squads.difference_update(defaults)
+            self._squads_data = {
+                k: defaults.pop(k, v)
+                for k, v in self._squads_data.items()
+                if not _visible_profile(v) or k in defaults
+            }
+            self._squads_data.update(defaults)
+            _populate_squad_list()
             self._schedule_autosave()
 
+        def _apply_submode(sub_idx: int):
+            previous_key = self._active_squad_key
+            _save_current_squad_edits()
+            self._profiles_submode = sub_idx
+            blocked = submode_combo.blockSignals(True)
+            try:
+                submode_combo.setCurrentIndex(sub_idx)
+            finally:
+                submode_combo.blockSignals(blocked)
+            for label, template in header_labels:
+                label.setText(template.replace(titles[0], titles[sub_idx]).replace(subtitles[0], subtitles[sub_idx]))
+            self.squad_rounds_row_widget.setVisible(sub_idx == 1)
+            _populate_squad_list(select_key=previous_key)
+
+        def _persist_profile_change(*_args):
+            if not self._loading_squad_ui and self._active_squad_key:
+                _save_current_squad_edits()
+                self._schedule_autosave()
+
+        def _on_depth_combo_changed(_idx: int):
+            if self._loading_squad_ui:
+                return
+            depth = self.squad_context_depth_combo.currentData() or 'standard'
+            self.squad_memory_slider.set_slug('moderate' if depth == 'standard' else depth)
+            _persist_profile_change()
+
+        def _on_memory_slider_changed(slug: str):
+            if self._loading_squad_ui:
+                return
+            depth_idx = self.squad_context_depth_combo.findData('standard' if slug == 'moderate' else slug)
+            if depth_idx >= 0:
+                self.squad_context_depth_combo.setCurrentIndex(depth_idx)
+
         self._flush_squad_editor = _save_current_squad_edits
+        self._apply_profiles_submode = _apply_submode
         self.squad_list_widget.currentItemChanged.connect(_on_squad_selected)
-        self.squad_list_widget.itemChanged.connect(lambda _it: _sync_order_from_list_widget())
+        self.squad_list_widget.itemChanged.connect(_on_quick_list_item_changed)
         if self.squad_list_widget.model() is not None:
             self.squad_list_widget.model().rowsMoved.connect(lambda *_a: QTimer.singleShot(0, _sync_order_from_list_widget))
         move_up_sq_btn.clicked.connect(lambda: _move_selected_squad(-1))
         move_dn_sq_btn.clicked.connect(lambda: _move_selected_squad(1))
-        self.squad_label_edit.textEdited.connect(lambda _t: _save_current_squad_edits())
-        self.squad_category_combo.currentIndexChanged.connect(lambda _i: (_save_current_squad_edits(), self._schedule_autosave()))
-        self.squad_quick_show_check.toggled.connect(lambda _b: (_save_current_squad_edits(), self._schedule_autosave()))
-        self.squad_max_ais_combo.currentIndexChanged.connect(lambda _i: _save_current_squad_edits())
-        self.squad_context_depth_combo.currentIndexChanged.connect(lambda _i: (_save_current_squad_edits(), self._schedule_autosave()))
-        self.squad_timing_profile_combo.currentIndexChanged.connect(lambda _i: (_save_current_squad_edits(), self._schedule_autosave()))
-        self.squad_voice_mode_combo.currentIndexChanged.connect(lambda _i: (_save_current_squad_edits(), self._schedule_autosave()))
-        self.squad_auto_voice_check.toggled.connect(lambda _b: (_save_current_squad_edits(), self._schedule_autosave()))
-        self.squad_overrides_edit.textEdited.connect(lambda _t: (_save_current_squad_edits(), self._schedule_autosave()))
-        self.squad_delib_check.toggled.connect(lambda _b: _save_current_squad_edits())
-        self.squad_code_check.toggled.connect(lambda _b: _save_current_squad_edits())
+        self.squad_label_edit.textEdited.connect(_persist_profile_change)
+        self.squad_category_combo.currentIndexChanged.connect(_persist_profile_change)
+        self.squad_quick_show_check.toggled.connect(_persist_profile_change)
+        self.squad_max_ais_combo.currentIndexChanged.connect(_persist_profile_change)
+        self.squad_context_depth_combo.currentIndexChanged.connect(_on_depth_combo_changed)
+        self.squad_memory_slider.depth_changed.connect(_on_memory_slider_changed)
+        self.squad_thinking_slider.range_changed.connect(_persist_profile_change)
+        self.squad_rounds_combo.currentIndexChanged.connect(_persist_profile_change)
+        self.squad_use_palace_check.toggled.connect(_persist_profile_change)
+        self.squad_use_profile_check.toggled.connect(_persist_profile_change)
+        self.squad_timing_profile_combo.currentIndexChanged.connect(_persist_profile_change)
+        self.squad_overrides_edit.textEdited.connect(_persist_profile_change)
+        self.squad_code_check.toggled.connect(_persist_profile_change)
         for chk in self.squad_provider_checks.values():
-            chk.toggled.connect(lambda _b: _save_current_squad_edits())
+            chk.toggled.connect(_persist_profile_change)
         add_sq_btn.clicked.connect(_add_new_squad)
         del_sq_btn.clicked.connect(_del_selected_squad)
         reset_sq_btn.clicked.connect(_restore_default_squads)
-        _populate_squad_list(select_key=self._active_squad_key)
+        reset_sq_btn.setToolTip('Restore built-in defaults for this Text Mode profile type')
+        submode_combo.currentIndexChanged.connect(self._select_profiles_submode)
+        self._select_profiles_submode(self._profiles_submode)
 
         self.pages.addWidget(w)
 
@@ -10504,6 +10833,14 @@ class PalaceWindow(QMainWindow):
         self.pulse_timer.setInterval(350)
         self.pulse_timer.timeout.connect(self._on_pulse_tick)
 
+        self._seat_telemetry_views: dict[str, Any] = {}
+        self._dispatch_controls = DispatchControlCoordinator() if DispatchControlCoordinator is not None else None
+        self._telemetry_bridge = (
+            TelemetryUIBridge(self, on_batch=self._on_telemetry_batch, interval_ms=100)
+            if TelemetryUIBridge is not None
+            else None
+        )
+
         self._build_menu_bar()
 
         root = QWidget()
@@ -11093,6 +11430,24 @@ class PalaceWindow(QMainWindow):
         self.palace_code_btn.toggled.connect(self._on_palace_code_btn_toggled)
         controls.addWidget(self.palace_code_btn)
 
+        self.propose_self_patch_btn = QPushButton('🛠')
+        self.propose_self_patch_btn.setFixedSize(28, 22)
+        self.propose_self_patch_btn.setCheckable(True)
+        self.propose_self_patch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.propose_self_patch_btn.setToolTip('One-shot Propose Self-Patch (applies to next message only, auto-disarms on send)')
+        self.propose_self_patch_btn.setStyleSheet(
+            'QPushButton { background: #161b22; color: #6e7681; border: 1px solid #21262d; '
+            'padding: 1px 4px; border-radius: 5px; font-size: 11px; font-weight: 600; } '
+            'QPushButton:hover { color: #fbbf24; border-color: #eab308; } '
+            'QPushButton:checked { background: #29230f; color: #fbbf24; border: 1px solid #fbbf24; }'
+        )
+        try:
+            if is_frozen_app():
+                self.propose_self_patch_btn.hide()
+        except Exception:
+            pass
+        controls.addWidget(self.propose_self_patch_btn)
+
         self.tangent_btn = QPushButton('')
         self.tangent_btn.setIcon(tangent_qicon(False))
         self.tangent_btn.setIconSize(QSize(15, 15))
@@ -11133,20 +11488,21 @@ class PalaceWindow(QMainWindow):
         controls.addWidget(self.chat_model_control_btn)
         self.chat_model_control_btn.hide()
 
-        self.composer_options_btn = QPushButton('⚙ Options ▾')
+        self.composer_options_btn = QPushButton('⚙')
         self.composer_options_btn.setObjectName('composerOptionsButton')
-        self.composer_options_btn.setFixedHeight(22)
+        self.composer_options_btn.setFixedSize(28, 22)
         self.composer_options_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.composer_options_btn.setToolTip('Configure Deliberation (2-Round Peer Review), Web Search Depth, Access Permissions & Slash Commands')
+        self.composer_options_btn.setToolTip('Composer options — per-tab deliberation rounds, AI thinking level, conversation memory & slash commands')
         self.composer_options_btn.setStyleSheet(
             'QPushButton { background: #161b22; color: #c9d1d9; border: 1px solid #262c3a; '
-            'padding: 1px 8px; border-radius: 5px; font-size: 11px; font-weight: 600; } '
+            'padding: 0px; border-radius: 5px; font-size: 13px; font-weight: 700; } '
             'QPushButton:hover { color: #f0f6fc; border-color: #3b82f6; }'
         )
         self.composer_options_btn.clicked.connect(self._show_composer_options_menu)
         controls.addWidget(self.composer_options_btn)
 
-        # Compact Icon-Only Toggle Button for 2-Round Peer Deliberation (matching {} Code & ↗ Tangent)
+        # Purple 2-Round Peer Deliberation pill retired from the toolbar. The widget object is still
+        # created (hidden) so internal references (tooltip, toggles, chip sync) never AttributeError.
         self.deliberate_pill_btn = QPushButton('')
         self.deliberate_pill_btn.setObjectName('deliberateIconButton')
         self.deliberate_pill_btn.setIcon(council_qicon(True))
@@ -11157,7 +11513,7 @@ class PalaceWindow(QMainWindow):
         self.deliberate_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.deliberate_pill_btn.setToolTip(
             '2-Round Peer Deliberation: ON — AIs review and critique each other\'s Round 1 answers before final synthesis. '
-            'Click to switch to Direct 1-Round mode (or configure in ⚙ Options ▾).'
+            'Click to switch to Direct 1-Round mode (or configure in ⚙).'
         )
         self.deliberate_pill_btn.setStyleSheet(
             'QPushButton { background: #161b22; color: #6e7681; border: 1px solid #21262d; '
@@ -11168,7 +11524,7 @@ class PalaceWindow(QMainWindow):
         self.deliberate_pill_btn.toggled.connect(self._on_deliberate_pill_toggled)
         self.deliberate_pill_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.deliberate_pill_btn.customContextMenuRequested.connect(self._show_deliberation_round_cap_menu)
-        controls.addWidget(self.deliberate_pill_btn)
+        self.deliberate_pill_btn.hide()
 
         self.current_search_depth = 'default'
         self.search_depth_btn = QPushButton('🔍 Default ▾')
@@ -12899,18 +13255,7 @@ class PalaceWindow(QMainWindow):
         dlg.exec()
 
     def show_about_dialog(self):
-        from palace_config import COMMUNITY_CONTRIBUTORS, FAIRYBREAD_VERSION, IS_DEVELOPER_EDITION
-        ed_label = 'Developer Edition' if IS_DEVELOPER_EDITION else 'Public Edition'
-        pub_note = (
-            ''
-            if IS_DEVELOPER_EDITION
-            else (
-                '<p style="color:#eab308; font-size:11.5px;"><b>Public Edition Safety Note:</b> '
-                'Live code self-modification is disabled in non-Developer builds to keep installations verified and consistent. '
-                'Share proposed patches or ideas on the <a href="https://fairybread.me/forum.html">Fairybread Forum</a> '
-                'or email <a href="mailto:bm069au@gmail.com">bm069au@gmail.com</a>.</p>'
-            )
-        )
+        from palace_config import COMMUNITY_CONTRIBUTORS, FAIRYBREAD_VERSION
         if COMMUNITY_CONTRIBUTORS:
             contrib_html = (
                 '<p><b>Community Contributors (Features &amp; Ideas):</b> '
@@ -12925,17 +13270,19 @@ class PalaceWindow(QMainWindow):
             )
         dlg = QDialog(self)
         _apply_windows_dialog_flags(dlg, resizable=False)
-        dlg.setWindowTitle(f'About Fairybread ({ed_label} · Beta v{FAIRYBREAD_VERSION})')
+        dlg.setWindowTitle(f'About Fairybread (Beta v{FAIRYBREAD_VERSION})')
         dlg.setMinimumWidth(620)
         v = QVBoxLayout(dlg)
         v.setContentsMargins(20, 18, 20, 16)
         v.setSpacing(14)
 
         body_lbl = QLabel(
-            f'<h3 style="margin-top:0;">Fairybread ({ed_label} · Beta v{FAIRYBREAD_VERSION}) — Multi-AI Council &amp; Shared Memory Workspace</h3>'
+            f'<h3 style="margin-top:0;">Fairybread (Beta v{FAIRYBREAD_VERSION}) — Multi-AI Council &amp; Shared Memory Workspace</h3>'
             '<p>Created by <b>Brett Martin Moore</b>.</p>'
             f'{contrib_html}'
-            f'{pub_note}'
+            '<p style="color:#94a3b8; font-size:11.5px;"><b>Single Unified Release:</b> '
+            'The former two-edition split has been retired into one unified Fairybread release. '
+            'Developer and self-patching features are controlled cleanly via in-app Access Policy settings.</p>'
             '<p><b>License:</b> Proprietary Source-Available Donationware (NOT Open Source) — Copyright &copy; 2026 Brett Martin Moore. All Rights Reserved. '
             'Free for personal use &amp; small teams (up to 2 seats); no redistribution, competing forks, or rebranding without written permission. '
             'For businesses/companies using more than 2 seats, a negotiable corporate license applies.</p>'
@@ -13320,7 +13667,9 @@ class PalaceWindow(QMainWindow):
         self.ai_pill_button.setToolTip(
             f'Select active AIs or Squad{squad_tip} — Currently active ({active_count}): {disp_names}'
         )
-        if active_count == 1 and not self.current_squad_label:
+        if self.current_squad_label:
+            self.ai_pill_button.setText(f'{self.current_squad_label} ▾')
+        elif active_count == 1:
             only = active_names[0]
             self.ai_pill_button.setText(f'{provider_icon(only)} {provider_display_name(only, config_path=self.config_path)} ▾')
         elif active_count > 0:
@@ -13966,6 +14315,13 @@ class PalaceWindow(QMainWindow):
         self._talk_only_mode = (raw_vm == 'fast_voice')
         self.current_squad_label = label
         self.max_ais_per_turn = max(0, int(max_ais or 0))
+        # Non-sticky per-tab overrides clear on profile switch (never written to saved profile)
+        try:
+            self._tab_thinking_override = None
+            self._tab_memory_override = None
+            self._tab_rounds_override = None
+        except Exception:
+            pass
         self.active_model_overrides = {
             str(k).strip().lower(): str(v).strip()
             for k, v in (model_overrides or {}).items()
@@ -16188,12 +16544,8 @@ class PalaceWindow(QMainWindow):
             self.chat_model_control_btn.setVisible(talk_active)
             if hasattr(self, 'voice_brain_btn'):
                 self.voice_brain_btn.hide()
-            if tier == 0:
-                self.composer_options_btn.setText('⚙ Options ▾')
-            elif tier == 1:
-                self.composer_options_btn.setText('⚙ Options ▾')
-            else:
-                self.composer_options_btn.setText('⚙ ▾')
+            if hasattr(self, 'composer_options_btn'):
+                self.composer_options_btn.setText('⚙')
 
             if hasattr(self, 'ai_pill_button'):
                 self.ai_pill_button.setMinimumWidth(52 if tier >= 1 else 68)
@@ -19854,6 +20206,7 @@ class PalaceWindow(QMainWindow):
             if self.workspace_tabs.currentIndex() != 0:
                 self.workspace_tabs.setCurrentIndex(0)
             self.session_id = self.store.create()
+            self._reset_tab_overrides()
             self._restore_all_configured_agents_active()
             self.reset_draft()
             self.refresh_projects()
@@ -19908,6 +20261,7 @@ class PalaceWindow(QMainWindow):
             ):
                 self.store.set_unread(key, False)
             self.session_id = key
+            self._reset_tab_overrides()
             self._refresh_enabled_agent_chips_ready()
             self.reset_draft()
             self.refresh_projects()
@@ -20205,7 +20559,7 @@ class PalaceWindow(QMainWindow):
             self.deliberate_pill_btn.setText('')
             self.deliberate_pill_btn.setIcon(council_qicon(is_delib))
             self.deliberate_pill_btn.setToolTip(self._deliberate_tooltip_text(is_delib))
-            self.deliberate_pill_btn.setVisible(True)
+            self.deliberate_pill_btn.setVisible(False)
         if hasattr(self, 'search_depth_btn'):
             cur_d = str(getattr(self, 'current_search_depth', 'default') or 'default')
             self.search_depth_btn.setVisible(cur_d != 'default')
@@ -20213,44 +20567,118 @@ class PalaceWindow(QMainWindow):
             self._relayout_composer_toolbar()
 
     def _show_composer_options_menu(self):
-        """Unified ⚙ Options ▾ menu on the decluttered composer bar (Deliberation, Search Depth, Permissions, Slash Commands)."""
+        """Unified ⚙ Options ▾ menu on the decluttered composer bar (Rounds, Thinking, Memory, Search Depth, Permissions, Slash Commands)."""
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
 
-        delib_act = QAction('⇄ 2-Round Peer Deliberation (Council Review)', menu)
-        delib_act.setCheckable(True)
-        delib_act.setChecked(bool(self.deliberate_pill_btn.isChecked()))
-        delib_act.setToolTip('When checked, AIs review and critique each other before final synthesis (shows removable "(Deliberate ×)" chip)')
-        delib_act.triggered.connect(lambda checked=False: (self.deliberate_pill_btn.setChecked(bool(checked)), self._sync_decluttered_option_chips()))
-        menu.addAction(delib_act)
+        _can_rounds = (
+            getattr(self, '_current_profile_kind', 'squad') != 'single'
+            and int(getattr(self, 'max_ais_per_turn', 0) or 0) != 1
+        )
 
         cap_sub = menu.addMenu('🔁 Deliberation Rounds')
         cap_sub.setToolTipsVisible(True)
+        cap_sub.setEnabled(_can_rounds)
+        if not _can_rounds:
+            cap_sub.setToolTip('Deliberation Rounds are disabled for single-AI / max-1 profiles.')
+        _ovr_cap = getattr(self, '_tab_rounds_override', None)
         try:
-            _cur_cap = int(getattr(self, 'deliberation_round_cap', 2))
+            _eff_cap = int(_ovr_cap) if _ovr_cap is not None else int(getattr(self, 'deliberation_round_cap', 2) or 2)
         except (TypeError, ValueError):
-            _cur_cap = 2
+            _eff_cap = 2
         _cap_group = QActionGroup(cap_sub)
         _cap_group.setExclusive(True)
+
+        _default_cap_act = QAction('Use Profile Default', cap_sub)
+        _default_cap_act.setCheckable(True)
+        _default_cap_act.setChecked(_ovr_cap is None)
+
+        def _pick_default_cap(_c=False):
+            self._tab_rounds_override = None
+            try:
+                self.deliberation_round_cap = int(getattr(self, '_profile_default_deliberation_round_cap', 2) or 2)
+            except (TypeError, ValueError):
+                self.deliberation_round_cap = 2
+            self._sync_composer_options_badge()
+
+        _default_cap_act.triggered.connect(_pick_default_cap)
+        _cap_group.addAction(_default_cap_act)
+        cap_sub.addAction(_default_cap_act)
+        cap_sub.addSeparator()
+
+        def _pick_cap(_c=False, v=0):
+            self.deliberation_round_cap = int(v)
+            self._tab_rounds_override = int(v)
+            try:
+                self.deliberate_pill_btn.setToolTip(
+                    self._deliberate_tooltip_text(self.deliberate_pill_btn.isChecked())
+                )
+            except Exception:
+                pass
+            self._sync_composer_options_badge()
+
         for cap_val, cap_label in (
             (1, '1 Round (Direct — fastest)'),
             (2, '2 Rounds (Default — peer critique)'),
             (3, '3 Rounds (deep verify)'),
             (4, '4 Rounds'),
             (5, '5 Rounds'),
-            (0, 'Unlimited (safety-capped at 6)'),
+            (0, '∞ Unlimited'),
         ):
             _cap_act = QAction(cap_label, cap_sub)
             _cap_act.setCheckable(True)
-            _cap_act.setChecked(_cur_cap == cap_val)
-            _cap_act.triggered.connect(
-                lambda checked=False, v=cap_val: (
-                    setattr(self, 'deliberation_round_cap', int(v)),
-                    self.deliberate_pill_btn.setToolTip(self._deliberate_tooltip_text(self.deliberate_pill_btn.isChecked())),
-                )
-            )
+            _cap_act.setChecked(_eff_cap == cap_val)
+            _cap_act.triggered.connect(lambda _c=False, v=cap_val: _pick_cap(_c, v))
             _cap_group.addAction(_cap_act)
             cap_sub.addAction(_cap_act)
+
+        think_sub = menu.addMenu('🧠 AI Thinking Level (This Tab)')
+        think_sub.setToolTipsVisible(True)
+        _think_group = QActionGroup(think_sub)
+        _think_group.setExclusive(True)
+        _cur_think = getattr(self, '_tab_thinking_override', None)
+
+        def _pick_think(_c=False, v=None):
+            self._tab_thinking_override = v
+            self._sync_composer_options_badge()
+
+        for t_val, t_label in (
+            (None, 'Use Profile Default'),
+            ('light', 'Light & Fast'),
+            ('balanced', 'Balanced'),
+            ('deep', 'Deep & Heavy'),
+            ('max', 'Max Reasoning'),
+        ):
+            _t_act = QAction(t_label, think_sub)
+            _t_act.setCheckable(True)
+            _t_act.setChecked(_cur_think == t_val)
+            _t_act.triggered.connect(lambda _c=False, v=t_val: _pick_think(_c, v))
+            _think_group.addAction(_t_act)
+            think_sub.addAction(_t_act)
+
+        mem_sub = menu.addMenu('🏛 Conversation Memory (This Tab)')
+        mem_sub.setToolTipsVisible(True)
+        _mem_group = QActionGroup(mem_sub)
+        _mem_group.setExclusive(True)
+        _cur_mem = getattr(self, '_tab_memory_override', None)
+
+        def _pick_mem(_c=False, v=None):
+            self._tab_memory_override = v
+            self._sync_composer_options_badge()
+
+        for m_val, m_label in (
+            (None, 'Use Profile Default'),
+            ('short', 'Short (~15–20m)'),
+            ('standard', 'Moderate (~30–45m)'),
+            ('deep', 'Deep (1–2h)'),
+            ('unlimited', '∞ Unlimited (Remember Everything)'),
+        ):
+            _m_act = QAction(m_label, mem_sub)
+            _m_act.setCheckable(True)
+            _m_act.setChecked(_cur_mem == m_val)
+            _m_act.triggered.connect(lambda _c=False, v=m_val: _pick_mem(_c, v))
+            _mem_group.addAction(_m_act)
+            mem_sub.addAction(_m_act)
 
         menu.addSeparator()
         search_sub = menu.addMenu('🔍 Web Search Depth')
@@ -20276,8 +20704,55 @@ class PalaceWindow(QMainWindow):
         cmd_act.triggered.connect(self._show_slash_commands_menu)
         menu.addAction(cmd_act)
 
+        _any_ovr = (
+            getattr(self, '_tab_thinking_override', None) is not None
+            or getattr(self, '_tab_memory_override', None) is not None
+            or getattr(self, '_tab_rounds_override', None) is not None
+        )
+        if _any_ovr:
+            menu.addSeparator()
+            reset_act = QAction('↺ Reset This Tab to Profile Defaults', menu)
+            reset_act.triggered.connect(lambda _c=False: self._reset_tab_overrides())
+            menu.addAction(reset_act)
+
+        self._sync_composer_options_badge()
         anchor_w = getattr(self, 'composer_options_btn', self.ai_pill_button)
         menu.exec(anchor_w.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
+
+    def _sync_composer_options_badge(self):
+        """Show an amber dot/border on the ⚙ Options button whenever this tab has active overrides."""
+        btn = getattr(self, 'composer_options_btn', None)
+        if btn is None:
+            return
+        any_ovr = (
+            getattr(self, '_tab_thinking_override', None) is not None
+            or getattr(self, '_tab_memory_override', None) is not None
+            or getattr(self, '_tab_rounds_override', None) is not None
+        )
+        base_tip = 'Options: Deliberation Rounds, Thinking Level, Memory, Search Depth, Permissions, Slash Commands'
+        try:
+            if any_ovr:
+                btn.setToolTip(base_tip + '\n● Tab overrides active')
+                btn.setStyleSheet('QPushButton { border: 1px solid #e0a441; border-radius: 10px; }')
+            else:
+                btn.setToolTip(base_tip)
+                btn.setStyleSheet('')
+        except Exception:
+            pass
+
+    def _reset_tab_overrides(self):
+        """Clear non-sticky per-tab overrides back to profile defaults (never touches saved profiles)."""
+        _had_rounds = getattr(self, '_tab_rounds_override', None) is not None
+        self._tab_thinking_override = None
+        self._tab_memory_override = None
+        self._tab_rounds_override = None
+        if _had_rounds:
+            try:
+                self.deliberation_round_cap = int(getattr(self, '_profile_default_deliberation_round_cap', 2) or 2)
+            except (TypeError, ValueError):
+                self.deliberation_round_cap = 2
+        if hasattr(self, '_sync_composer_options_badge'):
+            self._sync_composer_options_badge()
 
     def _show_search_depth_menu(self):
         menu = QMenu(self)
@@ -20412,6 +20887,7 @@ class PalaceWindow(QMainWindow):
                 'elapsed_sec': elapsed_p,
                 'is_primary': True,
                 'ai_states': prim_states,
+                'control_coordinator': getattr(self, '_dispatch_controls', None),
             })
         for jb in jobs:
             elapsed_j = max(0, int(time.time() - float(jb.get('started_ts', time.time()))))
@@ -20443,6 +20919,7 @@ class PalaceWindow(QMainWindow):
             for p_name, p_meta in ai_states.items():
                 st_val = str(p_meta.get('status') or 'Working')
                 p_el = int(p_meta.get('elapsed_sec', el_s))
+                t_badge = str(p_meta.get('telemetry_badge') or '').strip()
                 disp_p = provider_display_name(p_name, config_path=self.config_path)
                 ic_p = provider_icon(p_name)
                 if st_val in {'Responded', 'Succeeded', 'Done'}:
@@ -20452,14 +20929,14 @@ class PalaceWindow(QMainWindow):
                 elif st_val in {'Limited', 'No Plan', 'Timeout', 'Cutoff'}:
                     done_cnt += 1
                     segments.append(('warning', '#eab308'))
-                    tooltip_lines.append(f'⚠ {ic_p} {disp_p} — {st_val} ({p_el}s)')
+                    tooltip_lines.append(f'⚠ {ic_p} {disp_p} — {t_badge or st_val} ({p_el}s)')
                 elif st_val in {'Failed', 'Auth Err', 'Bad Model', 'Unavailable'}:
                     done_cnt += 1
                     segments.append(('failed', '#ef4444'))
-                    tooltip_lines.append(f'✕ {ic_p} {disp_p} — {st_val} ({p_el}s)')
+                    tooltip_lines.append(f'✕ {ic_p} {disp_p} — {t_badge or st_val} ({p_el}s)')
                 else:
                     segments.append(('working', '#06b6d4'))
-                    tooltip_lines.append(f'◌ {ic_p} {disp_p} — Working ({p_el}s)')
+                    tooltip_lines.append(f'◌ {ic_p} {disp_p} — {t_badge or "Working"} ({p_el}s)')
 
             row_frame = QFrame()
             is_waiting_draft = (jb.get('state') == 'awaiting_input' and jb.get('pending_input_type') == 'visual_draft_choice')
@@ -20527,7 +21004,7 @@ class PalaceWindow(QMainWindow):
                     'QPushButton:hover { background:#1e3a5f; color:#ffffff; border-color:#38bdf8; }'
                 )
                 ai_pop_btn.clicked.connect(
-                    lambda _c=False, b=ai_pop_btn, st_map=dict(ai_states), tag=label_tag, el=el_s: self._show_job_ais_popover(b, st_map, tag, el)
+                    lambda _c=False, b=ai_pop_btn, st_map=dict(ai_states), tag=label_tag, el=el_s, ctrl=jb.get('control_coordinator'): self._show_job_ais_popover(b, st_map, tag, el, control_coordinator=ctrl)
                 )
                 r_lay.addWidget(ai_pop_btn)
 
@@ -20557,8 +21034,15 @@ class PalaceWindow(QMainWindow):
 
         self.parallel_ops_bar.setVisible(bool(getattr(self, '_parallel_bar_user_expanded', False)))
 
-    def _show_job_ais_popover(self, anchor_btn: QPushButton, ai_states: dict[str, dict[str, Any]], label_tag: str, default_elapsed: int):
-        """Option 2 Popover: show all 8-15 active AIs in this job with their icon, name, status, and elapsed time."""
+    def _show_job_ais_popover(
+        self,
+        anchor_btn: QPushButton,
+        ai_states: dict[str, dict[str, Any]],
+        label_tag: str,
+        default_elapsed: int,
+        control_coordinator: Any = None,
+    ):
+        """Option 2 Popover: show active AIs with live telemetry and per-seat escape hatches."""
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
         menu.setStyleSheet(
@@ -20573,20 +21057,37 @@ class PalaceWindow(QMainWindow):
             st_val = str(p_meta.get('status') or 'Working')
             p_el = int(p_meta.get('elapsed_sec', default_elapsed))
             det = str(p_meta.get('detail') or '').strip()
+            t_badge = str(p_meta.get('telemetry_badge') or '').strip()
             disp_p = provider_display_name(p_name, config_path=self.config_path)
+            is_terminal = st_val in {'Responded', 'Succeeded', 'Done', 'Failed', 'Auth Err', 'Bad Model', 'Unavailable'}
             if st_val in {'Responded', 'Succeeded', 'Done'}:
-                badge = f'✓ {disp_p} — Responded · {p_el}s'
+                badge = f'✓ {disp_p} — {t_badge or "Responded"} · {p_el}s'
                 ic_state = 'active'
-            elif st_val in {'Limited', 'No Plan', 'Timeout', 'Cutoff', 'Failed', 'Auth Err', 'Bad Model'}:
-                badge = f'⚠ {disp_p} — {st_val} · {p_el}s'
+            elif st_val in {'Limited', 'No Plan', 'Timeout', 'Cutoff', 'Failed', 'Auth Err', 'Bad Model', 'Unavailable'}:
+                badge = f'⚠ {disp_p} — {t_badge or st_val} · {p_el}s'
                 ic_state = 'inactive'
             else:
-                badge = f'◌ {disp_p} — Deliberating · {p_el}s'
+                badge = f'◌ {disp_p} — {t_badge or "Deliberating"} · {p_el}s'
                 ic_state = 'working'
-            act = QAction(provider_token_qicon(p_name, ic_state, self.pulse_step), badge, menu)
-            if det:
-                act.setToolTip(det[:240])
-            menu.addAction(act)
+            if not is_terminal and control_coordinator is not None:
+                sub = QMenu(badge, menu)
+                sub.setIcon(provider_token_qicon(p_name, ic_state, self.pulse_step))
+                if det:
+                    sub.setToolTip(det[:240])
+                a_sw = sub.addAction('⇄ Switch AI')
+                a_sw.triggered.connect(lambda _c=False, seat=p_name, c=control_coordinator: (c.switch_ai(seat), self.show_notice(f'Requested Switch AI for {seat}')))
+                a_sd = sub.addAction('⇣ Step Down Model')
+                a_sd.triggered.connect(lambda _c=False, seat=p_name, c=control_coordinator: (c.step_down_model(seat), self.show_notice(f'Requested Step Down for {seat}')))
+                a_kw = sub.addAction('⏳ Keep Waiting (+5m)')
+                a_kw.triggered.connect(lambda _c=False, seat=p_name, c=control_coordinator: (c.keep_waiting(seat, 300.0), self.show_notice(f'Granted +5m grace for {seat}')))
+                a_sk = sub.addAction('⏭ Skip Seat')
+                a_sk.triggered.connect(lambda _c=False, seat=p_name, c=control_coordinator: (c.skip_seat(seat), self.show_notice(f'Skipped seat {seat}')))
+                menu.addMenu(sub)
+            else:
+                act = QAction(provider_token_qicon(p_name, ic_state, self.pulse_step), badge, menu)
+                if det:
+                    act.setToolTip(det[:240])
+                menu.addAction(act)
         menu.exec(anchor_btn.mapToGlobal(QPoint(0, anchor_btn.height() + 3)))
 
     def steer_parallel_job(self, job_id: int):
@@ -20634,6 +21135,12 @@ class PalaceWindow(QMainWindow):
         ev = jb.get('cancel_event')
         if ev is not None:
             ev.set()
+        ctrl = jb.get('control_coordinator')
+        if ctrl is not None and hasattr(ctrl, 'stop_all'):
+            try:
+                ctrl.stop_all()
+            except Exception:
+                pass
         w = jb.get('worker')
         if w is not None:
             try:
@@ -20678,6 +21185,14 @@ class PalaceWindow(QMainWindow):
                 self.show_notice('⚡ Parallel Mode disarmed.')
             return
         self._parallel_armed = False
+        if (
+            hasattr(self, 'propose_self_patch_btn')
+            and self.propose_self_patch_btn.isChecked()
+            and not is_frozen_app()
+        ):
+            if not question.startswith('/autopatch'):
+                question = '/autopatch ' + question
+            self.propose_self_patch_btn.setChecked(False)
         try:
             prompt = compose_question(question, self.attachments, allow_unlimited=True)
         except ValueError as exc:
@@ -20693,6 +21208,12 @@ class PalaceWindow(QMainWindow):
         use_history = (not is_no_history) and (not is_tangent)
         context = self.store.context(target_sid)
         rounds = (getattr(self, 'deliberation_round_cap', 2) or 6) if self.peer_rounds_toggle.isChecked() else 1
+        if getattr(self, '_tab_rounds_override', None) is not None:
+            try:
+                _r_ov = int(self._tab_rounds_override)
+                rounds = _r_ov if _r_ov > 0 else 6
+            except (TypeError, ValueError):
+                pass
         selected_providers = [name for name, enabled in self.provider_states.items() if enabled is True]
         if self.max_ais_per_turn and self.max_ais_per_turn > 0 and len(selected_providers) > self.max_ais_per_turn:
             selected_providers = selected_providers[:self.max_ais_per_turn]
@@ -20702,6 +21223,22 @@ class PalaceWindow(QMainWindow):
         cur_search_depth = getattr(self, 'current_search_depth', 'default')
         model_ov = dict(getattr(self, 'active_model_overrides', {}) or {})
         ctx_depth = str(getattr(self, 'active_context_depth', 'standard') or 'standard')
+        if getattr(self, '_tab_memory_override', None):
+            ctx_depth = str(self._tab_memory_override)
+        if getattr(self, '_tab_thinking_override', None):
+            try:
+                from palace_config import resolve_model_for_tier
+                _think = str(self._tab_thinking_override)
+                _tier = {'light': 'light', 'balanced': 'intermediate', 'deep': 'heavy', 'max': 'heavy'}.get(_think, _think)
+                for _pn in (selected_providers or [n for n, en in self.provider_states.items() if en is True]):
+                    try:
+                        _m = resolve_model_for_tier(_pn, _tier)
+                    except Exception:
+                        _m = ''
+                    if _m:
+                        model_ov[_pn] = _m
+            except Exception:
+                pass
         tim_prof = str(getattr(self, 'active_timing_profile', 'default') or 'default')
         proj_nm = self._current_project_name()
 
@@ -20719,6 +21256,7 @@ class PalaceWindow(QMainWindow):
         self.refresh_attachments()
 
         cancel_ev = threading.Event()
+        job_ctrl = DispatchControlCoordinator() if DispatchControlCoordinator is not None else None
         steer_state = {'notes': [], 'include_palace_code': use_palace_code}
         worker_box: dict[str, TaskThread | None] = {'w': None}
 
@@ -20735,6 +21273,7 @@ class PalaceWindow(QMainWindow):
                 'project_folder': proj_folder,
                 'search_depth': cur_search_depth,
                 'cancel_event': cancel_ev,
+                'control_coordinator': job_ctrl,
                 'steering_state': steer_state,
                 'on_phase_status': lambda ev: worker_box['w'].progress.emit(ev) if worker_box.get('w') is not None else None,
                 'project_name': proj_nm,
@@ -20768,6 +21307,7 @@ class PalaceWindow(QMainWindow):
             'prompt': prompt,
             'worker': w_thread,
             'cancel_event': cancel_ev,
+            'control_coordinator': job_ctrl,
             'steering_state': steer_state,
             'placeholder_idx': placeholder_idx,
             'status_text': f'0/{max(1, len(init_ai_states))} AIs Consulting',
@@ -20788,6 +21328,12 @@ class PalaceWindow(QMainWindow):
             if not jb or not isinstance(ev, dict):
                 return
             kind = ev.get('event')
+            if kind == 'telemetry':
+                bridge = getattr(self, '_telemetry_bridge', None)
+                raw_seat = str(ev.get('seat_id') or ev.get('provider') or '').strip()
+                if bridge is not None and raw_seat:
+                    bridge.push_event({**ev, 'seat_id': f'job{jid}::{raw_seat}'})
+                return
             el_now = max(0, int(time.time() - float(jb.get('started_ts', time.time()))))
             if kind == 'provider_done':
                 prov = str(ev.get('provider') or '')
@@ -21019,6 +21565,12 @@ class PalaceWindow(QMainWindow):
             return
         if getattr(self, 'active_cancel_event', None) is not None:
             self.active_cancel_event.set()
+        ctrl = getattr(self, '_dispatch_controls', None)
+        if ctrl is not None and hasattr(ctrl, 'stop_all'):
+            try:
+                ctrl.stop_all()
+            except Exception:
+                pass
         w = self.worker
         try:
             w.succeeded.disconnect()
@@ -21445,6 +21997,14 @@ class PalaceWindow(QMainWindow):
             worker.finished.connect(_cleanup_talk_w)
             worker.start()
             return
+        if (
+            hasattr(self, 'propose_self_patch_btn')
+            and self.propose_self_patch_btn.isChecked()
+            and not is_frozen_app()
+        ):
+            if not question.startswith('/autopatch'):
+                question = '/autopatch ' + question
+            self.propose_self_patch_btn.setChecked(False)
         try:
             prompt = compose_question(question, self.attachments, allow_unlimited=True)
         except ValueError as exc:
@@ -21461,6 +22021,12 @@ class PalaceWindow(QMainWindow):
 
         context = self.store.context(self.session_id)
         rounds = (getattr(self, 'deliberation_round_cap', 2) or 6) if self.peer_rounds_toggle.isChecked() else 1
+        if getattr(self, '_tab_rounds_override', None) is not None:
+            try:
+                _r_ov = int(self._tab_rounds_override)
+                rounds = _r_ov if _r_ov > 0 else 6
+            except (TypeError, ValueError):
+                pass
 
         selected_providers = [name for name, enabled in self.provider_states.items() if enabled is True]
         if self.max_ais_per_turn and self.max_ais_per_turn > 0 and len(selected_providers) > self.max_ais_per_turn:
@@ -21511,6 +22077,18 @@ class PalaceWindow(QMainWindow):
         self.attachments = []
         self.refresh_attachments()
         self._primary_ai_states = {}
+        self._seat_telemetry_views = {
+            k: v for k, v in (getattr(self, '_seat_telemetry_views', {}) or {}).items()
+            if str(k).startswith('job') and '::' in str(k)
+        }
+        bridge = getattr(self, '_telemetry_bridge', None)
+        if bridge is not None:
+            try:
+                if not getattr(self, 'active_jobs', None):
+                    bridge.reset()
+                bridge.start(100)
+            except Exception:
+                pass
         for name, enabled in self.provider_states.items():
             if enabled is True and (not selected_providers or name in selected_providers):
                 self.set_provider_status(name, 'Working', '#95b9ff')
@@ -21523,6 +22101,24 @@ class PalaceWindow(QMainWindow):
             'include_palace_code': use_palace_code,
         }
         cur_search_depth = getattr(self, 'current_search_depth', 'default')
+        model_ov = dict(getattr(self, 'active_model_overrides', {}) or {})
+        ctx_depth = str(getattr(self, 'active_context_depth', 'standard') or 'standard')
+        if getattr(self, '_tab_memory_override', None):
+            ctx_depth = str(self._tab_memory_override)
+        if getattr(self, '_tab_thinking_override', None):
+            try:
+                from palace_config import resolve_model_for_tier
+                _think = str(self._tab_thinking_override)
+                _tier = {'light': 'light', 'balanced': 'intermediate', 'deep': 'heavy', 'max': 'heavy'}.get(_think, _think)
+                for _pn in (selected_providers or [n for n, en in self.provider_states.items() if en is True]):
+                    try:
+                        _m = resolve_model_for_tier(_pn, _tier)
+                    except Exception:
+                        _m = ''
+                    if _m:
+                        model_ov[_pn] = _m
+            except Exception:
+                pass
 
         worker_box: dict[str, TaskThread | None] = {'w': None}
 
@@ -21545,9 +22141,10 @@ class PalaceWindow(QMainWindow):
                 'steering_state': self.active_steering_state,
                 'on_phase_status': lambda ev: worker_box['w'].progress.emit(ev) if worker_box.get('w') is not None else None,
                 'project_name': self._current_project_name(),
-                'model_overrides': dict(getattr(self, 'active_model_overrides', {}) or {}),
-                'context_depth': str(getattr(self, 'active_context_depth', 'standard') or 'standard'),
+                'model_overrides': model_ov,
+                'context_depth': ctx_depth,
                 'timing_profile': str(getattr(self, 'active_timing_profile', 'default') or 'default'),
+                'control_coordinator': getattr(self, '_dispatch_controls', None),
             }
             sr_override = getattr(self, 'smart_routing_override', None)
             if sr_override is not None:
@@ -21576,11 +22173,86 @@ class PalaceWindow(QMainWindow):
             worker_box=worker_box,
         )
 
+    def _on_telemetry_batch(self, batch: dict[str, Any]) -> None:
+        if not isinstance(batch, dict) or not batch:
+            return
+        views = getattr(self, '_seat_telemetry_views', None)
+        if not isinstance(views, dict):
+            views = {}
+            self._seat_telemetry_views = views
+        views.update(batch)
+
+        state_to_ui = {
+            'CONNECTING': ('Working', '#94a3b8'),
+            'AWAITING_HEADERS': ('Working', '#95b9ff'),
+            'THINKING_SILENT': ('Working', '#95b9ff'),
+            'THINKING_STREAMING': ('Working', '#38bdf8'),
+            'OUTPUT_STREAMING': ('Working', '#22c55e'),
+            'STALLED_SUSPECT': ('Timeout', '#eab308'),
+            'CONTINUING': ('Working', '#06b6d4'),
+            'VALIDATING': ('Working', '#06b6d4'),
+            'FAILED_OVER': ('Working', '#06b6d4'),
+            'COMPLETED': ('Responded', '#90d7c1'),
+            'CANCELLED': ('Stopped', '#94a3b8'),
+            'AXED': ('Unavailable', '#ef4444'),
+            'CONFIRMED_DROP': ('Unavailable', '#ef4444'),
+            'FAILED_TERMINAL': ('Failed', '#ef4444'),
+        }
+
+        for seat_key, view in batch.items():
+            st_key = str(getattr(view, 'state', '') or '').upper()
+            ui_status, ui_col = state_to_ui.get(st_key, ('Working', '#95b9ff'))
+            el_sec = max(0, int(round(float(getattr(view, 'elapsed_sec', 0.0) or 0.0))))
+            badge_txt = str(getattr(view, 'badge_text', '') or '').strip()
+            tip_txt = str(getattr(view, 'tooltip', '') or '').strip()
+            if seat_key.startswith('job') and '::' in seat_key:
+                jid_str, real_seat = seat_key.split('::', 1)
+                try:
+                    jid = int(jid_str[3:])
+                except ValueError:
+                    continue
+                jb = (getattr(self, 'active_jobs', {}) or {}).get(jid)
+                if jb is not None and real_seat:
+                    st_map = jb.setdefault('ai_states', {})
+                    st_map[real_seat] = {
+                        'status': ui_status,
+                        'elapsed_sec': el_sec,
+                        'detail': tip_txt,
+                        'telemetry_badge': badge_txt,
+                    }
+            else:
+                if not hasattr(self, '_primary_ai_states') or self._primary_ai_states is None:
+                    self._primary_ai_states = {}
+                self._primary_ai_states[seat_key] = {
+                    'status': ui_status,
+                    'elapsed_sec': el_sec,
+                    'detail': tip_txt,
+                    'telemetry_badge': badge_txt,
+                }
+                try:
+                    self.set_provider_status(seat_key, badge_txt or ui_status, ui_col, tip_txt)
+                except Exception:
+                    pass
+
+        self._rebuild_parallel_ops_bar()
+        rh_fn = getattr(self, '_refresh_route_health_table', None)
+        rh_container = getattr(self, 'ad_route_health_container', None)
+        if callable(rh_fn) and rh_container is not None and rh_container.isVisible():
+            try:
+                rh_fn()
+            except Exception:
+                pass
+
     @Slot(object)
     def _on_turn_phase_progress(self, ev):
         if not isinstance(ev, dict):
             return
         kind = ev.get('event')
+        if kind == 'telemetry':
+            bridge = getattr(self, '_telemetry_bridge', None)
+            if bridge is not None:
+                bridge.push_event(ev)
+            return
         el_now = max(0, int(time.time() - float(getattr(self, '_turn_start_time', time.time()))))
         if kind == 'provider_done':
             prov = str(ev.get('provider', ''))
@@ -21623,6 +22295,11 @@ class PalaceWindow(QMainWindow):
         self._sync_sidebar_working_indicator()
         self.pending_status_text = ''
         self.pulse_timer.stop()
+        if isinstance(getattr(self, '_seat_telemetry_views', None), dict):
+            self._seat_telemetry_views = {
+                k: v for k, v in self._seat_telemetry_views.items()
+                if str(k).startswith('job') and '::' in str(k)
+            }
         self._update_inline_status_banner()
         if finished_sid and finished_sid != self.session_id and hasattr(self.store, 'set_unread'):
             try:

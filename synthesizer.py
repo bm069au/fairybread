@@ -1,12 +1,19 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import lru_cache
+from importlib import import_module
 import inspect
 import re
-from typing import Optional
+from threading import Event, Thread
+from typing import TYPE_CHECKING, Any, Callable, Optional
+from uuid import uuid4
 
 from cost_service import extract_sdk_usage_tokens
 from provider_result import ProviderResult
 from providers import AIProvider
 
+if TYPE_CHECKING:
+    from route_health import HealthRegistry
+    from stream_runner import AttemptAbortHandle
 
 _PASS_PREFIX_RE = re.compile(r"^\[PASS\](?:$|\s|[:\-—–.,;])", re.IGNORECASE)
 _EXEC_IMAGE_TAG_NONEMPTY_RE = re.compile(
@@ -17,6 +24,222 @@ _EXEC_IMAGE_TAG_ANY_ATTR_RE = re.compile(
     r'\[GENERATE_(?:IMAGE|VIDEO)\s+[^\]]*prompt\s*=',
     re.IGNORECASE | re.DOTALL,
 )
+
+_MAX_REPLACEMENTS = 2
+_HARD_CEILING_SEC = 1800.0
+
+# Keep the streaming stack lazy: generate-only providers do not need to import
+# provider transports, routing, or liveness machinery.
+_STREAM_MODULES = (
+    "streaming.runner", "streaming.events", "streaming.deadlines",
+    "streaming.state", "streaming.attempt", "streaming", "dispatcher",
+)
+_ROUTE_MODULES = (
+    "streaming.capability_matrix", "streaming.health", "streaming.continuation",
+    "streaming.escalation", "palace_config",
+)
+
+
+def _load_symbol(name: str, modules: tuple[str, ...]) -> Any:
+    for module_name in modules:
+        try:
+            module = import_module(module_name)
+        except ModuleNotFoundError as exc:
+            if exc.name not in (module_name, module_name.split(".")[0]):
+                continue
+            continue
+        value = getattr(module, name, None)
+        if value is not None:
+            return value
+    raise ImportError(f"Fairybread runtime does not expose {name}.")
+
+
+def _symbol(name: str, modules: tuple[str, ...]) -> Any:
+    override = globals().get(name)
+    return override if override is not None else _load_symbol(name, modules)
+
+
+def _notify(cb: Callable[..., Any] | None, *args: Any) -> None:
+    if cb is None:
+        return
+    try:
+        cb(*args)
+    except Exception:
+        pass
+
+
+def _label(val: Any) -> str:
+    if val is None:
+        return ""
+    return str(getattr(val, "value", val))
+
+
+@dataclass
+class _Candidate:
+    name: str
+    provider: AIProvider
+    model: str = ""
+    route: Any = None
+
+    @property
+    def streaming(self) -> bool:
+        return callable(getattr(self.provider, "generate_stream", None))
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return (self.name, self.model or str(getattr(self.provider, "model", "") or ""))
+
+
+def _route_ref(provider: AIProvider, route_cand: Any) -> Any:
+    RouteRef = _symbol("RouteRef", _ROUTE_MODULES)
+    return RouteRef(
+        provider=route_cand.provider,
+        model_id=route_cand.model,
+        base_url=str(getattr(provider, "base_url", "") or ""),
+        max_capability_tick=int(getattr(route_cand, "max_capability_tick", 6) or 6),
+    )
+
+
+def _prepare_call(
+    generate_fn: Any,
+    send_prompt: str,
+    history: list[dict[str, str]],
+) -> tuple[str, dict[str, Any]]:
+    call_kw: dict[str, Any] = {}
+    if history:
+        try:
+            sig = inspect.signature(generate_fn)
+            params = sig.parameters
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if has_varkw or "history_messages" in params:
+                call_kw["history_messages"] = history
+        except (TypeError, ValueError):
+            pass
+    if "history_messages" in call_kw:
+        try:
+            from dispatcher import _strip_duplicate_inline_history
+            return _strip_duplicate_inline_history(send_prompt), call_kw
+        except Exception:
+            pass
+    return send_prompt, call_kw
+
+
+def _usage(
+    obj: Any,
+    usage_dict: dict[str, Any],
+    prompt_txt: str,
+    out_txt: str,
+) -> tuple[int, int, Optional[float]]:
+    in_tok = int((usage_dict or {}).get("input_tokens") or getattr(obj, "input_tokens", 0) or 0)
+    out_tok = int((usage_dict or {}).get("output_tokens") or getattr(obj, "output_tokens", 0) or 0)
+    if in_tok <= 0 and out_tok <= 0:
+        in_tok, out_tok = extract_sdk_usage_tokens(obj, prompt_text=prompt_txt, output_text=out_txt)
+    raw_cost = (usage_dict or {}).get("cost_usd", getattr(obj, "cost_usd", None))
+    try:
+        eff_cost: Optional[float] = float(raw_cost) if raw_cost is not None else None
+    except (TypeError, ValueError):
+        eff_cost = None
+    return in_tok, out_tok, eff_cost
+
+
+def _completed(outcome: Any) -> bool:
+    LivenessState = _symbol("LivenessState", _STREAM_MODULES)
+    return getattr(outcome, "state", None) == LivenessState.COMPLETED
+
+
+def _classify_failure(
+    outcome: Any,
+    failure: Exception | None,
+    status: int | None,
+    headers: dict[str, str] | None,
+) -> tuple[Any, float | None, bool]:
+    classify = _symbol("classify_http_or_exception", _ROUTE_MODULES)
+    FailureKind = _symbol("FailureKind", _ROUTE_MODULES)
+    target: Any = failure if failure is not None else (
+        status if status and status >= 400 else RuntimeError(getattr(outcome, "error", "") or "stream_drop")
+    )
+    kind, retry_after = classify(target, headers=headers)
+    if getattr(outcome, "error_code", "") in ("first_semantic_budget", "inter_semantic_budget", "eof_truncated"):
+        if kind == FailureKind.TRANSPORT and "budget" in str(getattr(outcome, "error_code", "")):
+            kind = FailureKind.STALL_SILENT
+    local_failure = kind in (
+        FailureKind.RATE_LIMIT_MODEL,
+        FailureKind.STALL_SILENT,
+        FailureKind.VALIDATION,
+    ) or (kind == FailureKind.SERVER_5XX and status == 503)
+    return kind, retry_after, local_failure
+
+
+def _stream_attempt(
+    candidate: _Candidate,
+    send_prompt: str,
+    history: list[dict[str, str]],
+    *,
+    attempt_id: str,
+    epoch: int,
+    stopped: Callable[[], bool],
+    mark_called: Callable[[], None],
+    active_handle_callback: Callable[[Any], None] | None,
+    on_delta: Callable[[str], None],
+) -> tuple[Any, int | None, dict[str, str] | None]:
+    AttemptAbortHandle = _symbol("AttemptAbortHandle", _STREAM_MODULES)
+    StreamRunner = _symbol("StreamRunner", _STREAM_MODULES)
+    StreamEventKind = _symbol("StreamEventKind", _STREAM_MODULES)
+    get_deadline_policy = _symbol("get_deadline_policy", _STREAM_MODULES)
+
+    policy = get_deadline_policy("frontier_reasoning", stage="synthesis", hard_ceiling_sec=0.0)
+    handle = AttemptAbortHandle(attempt_id=attempt_id, seat_id="synthesis", attempt_epoch=epoch)
+    _notify(active_handle_callback, handle)
+    last_status: list[int | None] = [None]
+    last_headers: list[dict[str, str] | None] = [None]
+
+    def _stream_factory(abort_h: Any):
+        gen_fn = candidate.provider.generate_stream
+        call_kw: dict[str, Any] = {"model_override": candidate.model, "abort_handle": abort_h}
+        try:
+            sig = inspect.signature(gen_fn)
+            if "history_messages" in sig.parameters and history:
+                call_kw["history_messages"] = history
+            if "timeout_policy" in sig.parameters:
+                call_kw["timeout_policy"] = policy
+        except (TypeError, ValueError):
+            pass
+        mark_called()
+        for ev in gen_fn(send_prompt, **call_kw):
+            if stopped():
+                abort_h.abort("operator_cancelled")
+                break
+            ek = getattr(ev, "kind", None)
+            if ek == StreamEventKind.HEADERS_RECEIVED:
+                last_status[0] = int(getattr(ev, "status_code", 0) or 0) or None
+                last_headers[0] = dict(getattr(ev, "headers", {}) or {})
+            elif ek == StreamEventKind.OUTPUT_DELTA and getattr(ev, "text", ""):
+                on_delta(ev.text)
+            yield ev
+
+    watcher_stop = Event()
+    def _watch_cancel() -> None:
+        while not watcher_stop.wait(0.05):
+            if stopped():
+                handle.abort("operator_cancelled")
+                break
+
+    Thread(target=_watch_cancel, daemon=True, name=f"synth-cancel-{attempt_id[:8]}").start()
+    try:
+        runner = StreamRunner(
+            attempt_id,
+            seat_id="synthesis",
+            attempt_epoch=epoch,
+            provider=candidate.name,
+            model=candidate.model,
+            policy=policy,
+            abort_handle=handle,
+        )
+        outcome = runner.execute(_stream_factory)
+        return outcome, last_status[0], last_headers[0]
+    finally:
+        watcher_stop.set()
+        _notify(active_handle_callback, None)
 
 
 def has_executable_image_tag(text: str, *, allow_empty_prompt: bool = False) -> bool:
@@ -57,6 +280,7 @@ class SynthesisResult:
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: Optional[float] = None
+    metadata: dict[str, Any] = field(default_factory=dict)
 
     @property
     def succeeded(self) -> bool:
@@ -84,13 +308,18 @@ class PalaceSynthesizer:
         personalization_context: str = "",
         conversational_scale: str = "balanced",
         history_messages: list[dict[str, str]] | None = None,
+        *,
+        cancel_event: Any = None,
+        health_registry: Any = None,
+        target_tick: int = 6,
+        hard_floor_tick: int = 5,
+        required_domains: tuple[str, ...] = ("synthesis",),
+        on_telemetry: Callable[[dict[str, Any]], None] | None = None,
+        on_draft_chunk: Callable[[str], None] | None = None,
+        active_handle_callback: Callable[[Any], None] | None = None,
     ) -> SynthesisResult:
-
         successful = [
-            (
-                name,
-                result.response.text
-            )
+            (name, result.response.text)
             for name, result in provider_results.items()
             if (
                 result.succeeded
@@ -98,39 +327,21 @@ class PalaceSynthesizer:
                 and (result.response.text or "").strip()
             )
         ]
-
-        contributors = tuple(
-            name
-            for name, _ in successful
-        )
-
+        contributors = tuple(name for name, _ in successful)
         if not successful:
             return SynthesisResult(
                 text=None,
                 provider_name=self.provider_name,
                 contributors=contributors,
-                error="No successful provider responses."
+                error="No successful provider responses.",
             )
-
-        # No need to spend another API call when only
-        # one provider produced an answer.
         if len(successful) == 1:
             name, text = successful[0]
+            return SynthesisResult(text=text, provider_name=name, contributors=contributors)
 
-            return SynthesisResult(
-                text=text,
-                provider_name=name,
-                contributors=contributors
-            )
-
-        # Filter out [PASS] tokens and bare deferral replies from synthesis input while keeping full contributor credit
         substantive = [
-            (name, text)
-            for name, text in successful
-            if not is_pass_or_defer_text(text)
+            (name, text) for name, text in successful if not is_pass_or_defer_text(text)
         ] or successful
-
-        # Speed optimization: if all peers except one replied [PASS], return the single substantive answer immediately
         if len(substantive) == 1:
             _, single_text = substantive[0]
             return SynthesisResult(
@@ -158,7 +369,6 @@ class PalaceSynthesizer:
             if len(txt) <= limit:
                 return txt
             if "[GENERATE_IMAGE" in upper:
-                # Keep full executable tags intact while clipping surrounding prose if massive
                 return txt[:limit] + "\n...[truncated]...\n" + txt[-2500:] if len(txt) > limit + 2500 else txt
             return txt[:limit] + "\n...[truncated for synthesis budget]"
 
@@ -166,7 +376,6 @@ class PalaceSynthesizer:
             f"--- {name.upper()} ---\n{_clip_for_synthesis(text)}"
             for name, text in substantive
         )
-
         detail_block = f"\n\n{detail_directive}" if detail_directive else ""
         pers_block = f"\n\n{personalization_context.strip()}" if (personalization_context or "").strip() else ""
         if scale_key == "casual":
@@ -227,61 +436,327 @@ Rules:
 {status_banner_rule}
 """.strip()
 
-        candidates: list[tuple[str, AIProvider]] = [(self.provider_name, self.provider)]
-        for c_name in contributors:
-            if c_name != self.provider_name and c_name in self.fallback_providers:
-                candidates.append((c_name, self.fallback_providers[c_name]))
-        for f_name, f_prov in self.fallback_providers.items():
-            if all(existing != f_name for existing, _ in candidates):
-                candidates.append((f_name, f_prov))
+        providers = {self.provider_name: self.provider}
+        for name in contributors:
+            if name in self.fallback_providers:
+                providers.setdefault(name, self.fallback_providers[name])
+        for name, provider in self.fallback_providers.items():
+            providers.setdefault(name, provider)
 
-        last_err = None
-        for cand_name, cand_prov in candidates:
+        initial_history = tuple(dict(message) for message in (history_messages or ()))
+        candidates: list[_Candidate] = []
+        registry = health_registry
+        last_error: str | None = None
+        routing_args = dict(
+            target_tick=target_tick, hard_floor_tick=hard_floor_tick, required_domains=required_domains,
+        )
+        attempts: list[dict[str, Any]] = []
+        interrupted: list[dict[str, Any]] = []
+        total_input = total_output = 0
+        known_cost = 0.0
+        cost_complete = True
+        api_called = False
+        sequence = uuid4().hex
+
+        def stopped() -> bool:
+            return cancel_event is not None and cancel_event.is_set()
+
+        def emit(event: str, **values: Any) -> None:
+            _notify(on_telemetry, {"stage": "synthesis", "event": event, **values})
+
+        def mark_called() -> None:
+            nonlocal api_called
+            api_called = True
+
+        def add_usage(record: dict[str, Any], tokens: tuple[int, int, Optional[float]]) -> None:
+            nonlocal total_input, total_output, known_cost, cost_complete
+            in_tok, out_tok, cost = tokens
+            record.update(input_tokens=in_tok, output_tokens=out_tok, cost_usd=cost)
+            total_input += in_tok
+            total_output += out_tok
+            if cost is None:
+                cost_complete = False
+            else:
+                known_cost += cost
+
+        def result(
+            text: str | None = None,
+            *,
+            candidate: _Candidate | None = None,
+            model: str = "",
+            error: str | None = None,
+            provenance: tuple[str, ...] = (),
+        ) -> SynthesisResult:
+            cancelled = stopped()
+            if cancelled:
+                text, error, provenance = None, "Synthesis cancelled.", ()
+            metadata: dict[str, Any] = {}
+            if attempts:
+                metadata["attempts"] = attempts
+            if interrupted:
+                metadata["interrupted_drafts"] = interrupted
+            if provenance:
+                metadata["provenance"] = provenance
+                metadata["continued"] = len(provenance) > 1
+            if cancelled:
+                metadata["cancelled"] = True
+            return SynthesisResult(
+                text=text,
+                provider_name=candidate.name if candidate is not None else self.provider_name,
+                contributors=contributors,
+                error=error,
+                api_called=api_called,
+                model_name=model,
+                input_tokens=total_input,
+                output_tokens=total_output,
+                cost_usd=known_cost if api_called and cost_complete else None,
+                metadata=metadata,
+            )
+
+        if stopped():
+            return result()
+
+        for name, provider in providers.items():
+            if not callable(getattr(provider, "generate_stream", None)):
+                candidates.append(_Candidate(name, provider))
+                continue
             try:
-                call_kw: dict[str, object] = {}
-                if history_messages:
-                    try:
-                        sig = inspect.signature(cand_prov.generate)
-                        params = sig.parameters
-                        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-                        if has_varkw or "history_messages" in params:
-                            call_kw["history_messages"] = history_messages
-                    except (TypeError, ValueError):
-                        pass
-                if "history_messages" in call_kw:
-                    try:
-                        from dispatcher import _strip_duplicate_inline_history
-                        send_prompt = _strip_duplicate_inline_history(prompt)
-                    except Exception:
-                        send_prompt = prompt
-                else:
-                    send_prompt = prompt
-                response = cand_prov.generate(send_prompt, **call_kw) if call_kw else cand_prov.generate(send_prompt)
-                in_tok = int(getattr(response, "input_tokens", 0) or 0)
-                out_tok = int(getattr(response, "output_tokens", 0) or 0)
-                if in_tok <= 0 and out_tok <= 0:
-                    in_tok, out_tok = extract_sdk_usage_tokens(response, prompt_text=prompt, output_text=response.text or "")
-                raw_cost = getattr(response, "cost_usd", None)
+                resolve = _symbol("resolve_eligible_routes", _ROUTE_MODULES)
+                routes = resolve(name, **routing_args, unknown_fails_closed=True)
+                if registry is None:
+                    registry = _symbol("HealthRegistry", _ROUTE_MODULES)()
+                seen_models: set[str] = set()
+                for route in routes:
+                    if route.provider.casefold() != name.casefold() or route.model in seen_models:
+                        continue
+                    seen_models.add(route.model)
+                    candidates.append(_Candidate(name, provider, route.model, _route_ref(provider, route)))
+                if not seen_models:
+                    emit("route_ineligible", provider=name)
+            except Exception as exc:
+                last_error = f"{name}: {exc}"
+                emit("route_unavailable", provider=name, error=str(exc))
+
+        streaming_enabled = any(candidate.streaming for candidate in candidates)
+        tried: set[tuple[str, str]] = set()
+        preferred: _Candidate | None = None
+        clean_retry: _Candidate | None = None
+        plan: Any = None
+        plan_source = ""
+        plan_draft = ""
+        continuation: Any = None
+
+        def eligible(candidate: _Candidate) -> bool:
+            return candidate.route is None or registry.is_route_eligible(candidate.route)
+
+        def next_candidate(*, stream_only: bool = False) -> _Candidate | None:
+            for candidate in (preferred, *candidates):
+                if (
+                    candidate is not None
+                    and candidate.key not in tried
+                    and (candidate.streaming or not stream_only)
+                    and eligible(candidate)
+                ):
+                    return candidate
+            return None
+
+        def remember_draft(record: dict[str, Any], outcome: Any, reason: str) -> None:
+            visible = getattr(outcome, "text", "") or ""
+            raw = getattr(outcome, "raw_text", "") or visible
+            if visible.strip() or raw.strip():
+                interrupted.append({
+                    "attempt_id": record["attempt_id"],
+                    "provider": record["provider"],
+                    "model": record["model"],
+                    "mode": record["mode"],
+                    "reason": reason,
+                    "text": visible,
+                    "raw_text": raw,
+                })
+
+        while not stopped():
+            if streaming_enabled and len(attempts) >= 1 + _MAX_REPLACEMENTS:
+                break
+            candidate = next_candidate(stream_only=plan is not None)
+            if candidate is None and plan is not None:
+                plan = None
+                candidate = next_candidate()
+            if candidate is None and plan is None and clean_retry is not None and eligible(clean_retry):
+                candidate, clean_retry = clean_retry, None
+            if candidate is None:
+                break
+
+            preferred = None
+            tried.add(candidate.key)
+            epoch = len(attempts) + 1
+            attempt_id = f"{sequence}:{epoch}"
+            continuing = plan is not None and candidate.streaming
+            record = {
+                "attempt_id": attempt_id,
+                "provider": candidate.name,
+                "model": candidate.model,
+                "mode": "continuation" if continuing else "clean",
+            }
+            send_prompt = prompt
+            if continuing:
                 try:
-                    eff_cost = float(raw_cost) if raw_cost is not None else None
-                except (TypeError, ValueError):
-                    eff_cost = None
-                return SynthesisResult(
-                    text=response.text,
-                    provider_name=cand_name,
-                    contributors=contributors,
-                    api_called=True,
-                    model_name=str(getattr(response, "model", "") or getattr(cand_prov, "model", "") or ""),
-                    input_tokens=in_tok,
-                    output_tokens=out_tok,
-                    cost_usd=eff_cost,
+                    send_prompt = continuation.build_continuation_prompt(prompt, plan)
+                except Exception as exc:
+                    emit("continuation_unavailable", error=str(exc))
+                    plan = None
+                    continuing = False
+                    record["mode"] = "clean"
+            attempts.append(record)
+            emit("attempt_started", **record, reset_draft=True)
+            if stopped():
+                break
+
+            history = [dict(message) for message in initial_history]
+            if not candidate.streaming:
+                try:
+                    generate = candidate.provider.generate
+                    legacy_prompt, call_kw = _prepare_call(generate, send_prompt, history)
+                    mark_called()
+                    response = generate(legacy_prompt, **call_kw)
+                    add_usage(record, _usage(response, {}, prompt, response.text or ""))
+                    model = str(getattr(response, "model", "") or getattr(candidate.provider, "model", "") or "")
+                    record.update(model=model, status="completed" if not stopped() else "cancelled")
+                    return result(response.text, candidate=candidate, model=model, provenance=(attempt_id,))
+                except Exception as exc:
+                    cost_complete = False
+                    last_error = str(exc)
+                    record.update(status="failed", error=last_error)
+                    emit("attempt_failed", **record)
+                    continue
+
+            def draft_delta(delta: str, current_id: str = attempt_id) -> None:
+                if not stopped():
+                    _notify(on_draft_chunk, delta)
+                    emit("draft_chunk", attempt_id=current_id, text=delta, provisional=True)
+
+            outcome = None
+            failure: Exception | None = None
+            status = None
+            headers = None
+            try:
+                outcome, status, headers = _stream_attempt(
+                    candidate, send_prompt, history,
+                    attempt_id=attempt_id, epoch=epoch, stopped=stopped, mark_called=mark_called,
+                    active_handle_callback=active_handle_callback, on_delta=draft_delta,
                 )
             except Exception as exc:
-                last_err = str(exc)
+                failure = exc
+            visible = (getattr(outcome, "text", "") or "")
+            if outcome is not None:
+                usage = getattr(outcome, "usage", None) or {}
+                add_usage(record, _usage(outcome, usage, send_prompt, visible))
+                record.update(
+                    state=_label(getattr(outcome, "state", None)),
+                    finish_reason=getattr(outcome, "finish_reason", ""),
+                    cost_unknown=bool(getattr(outcome, "cost_unknown", False)) and record["cost_usd"] is None,
+                )
+            else:
+                cost_complete = False
 
-        return SynthesisResult(
-            text=None,
-            provider_name=self.provider_name,
-            contributors=contributors,
-            error=last_err or "Synthesis failed across all candidate providers.",
-        )
+            if stopped():
+                record.update(status="cancelled")
+                remember_draft(record, outcome, "operator_stop")
+                break
+
+            if outcome is not None and _completed(outcome) and visible.strip():
+                registry.record_success(candidate.route)
+                if not continuing:
+                    record.update(status="completed")
+                    return result(visible, candidate=candidate, model=candidate.model, provenance=(attempt_id,))
+                try:
+                    restarted = continuation.detect_stream_restart(visible[:250], plan_draft, plan)
+                    if restarted:
+                        valid, merged, reason = False, "", "continuation restarted the original draft"
+                    else:
+                        valid, merged, reason = continuation.validate_and_merge(plan, visible)
+                except Exception as exc:
+                    valid, merged, reason = False, "", str(exc)
+                if valid and merged.strip():
+                    record.update(status="merged", continued_from=plan_source)
+                    return result(
+                        merged, candidate=candidate, model=candidate.model, provenance=(plan_source, attempt_id),
+                    )
+
+                # A usable API response with a bad seam is not a gateway failure.
+                # Never stack another continuation on top of a rejected seam.
+                last_error = reason or "Synthesis continuation failed seam validation."
+                record.update(status="seam_rejected", error=last_error)
+                remember_draft(record, outcome, "seam_rejected")
+                emit("continuation_rejected", **record)
+                plan = None
+                clean_retry = candidate
+                continue
+
+            last_error = (
+                str(failure) if failure is not None else
+                str(getattr(outcome, "error", "") or getattr(outcome, "error_code", "")
+                    or ("Synthesis stream did not complete." if visible.strip() else "Synthesis stream returned no answer."))
+            )
+            record.update(status="failed", error=last_error)
+            remember_draft(record, outcome, "stream_interrupted")
+            local_failure = False
+            try:
+                kind, retry_after, local_failure = _classify_failure(outcome, failure, status, headers)
+                registry.record_failure(candidate.route, kind, retry_after_sec=retry_after, error=last_error)
+                record["failure_kind"] = _label(kind)
+            except Exception as exc:
+                emit("health_update_failed", attempt_id=attempt_id, error=str(exc))
+            emit("attempt_failed", **record)
+
+            if len(attempts) >= 1 + _MAX_REPLACEMENTS or stopped():
+                break
+
+            # Failed continuations are never added to the prefix. The remaining
+            # replacement, if any, starts from the frozen contributor inputs.
+            plan = None
+            if visible.strip() and not continuing:
+                try:
+                    continuation = import_module("streaming.continuation")
+                    scrubbed, loop_at = continuation.scrub_macro_loops(visible)
+                    checkpoint = continuation.build_checkpoint_plan(scrubbed)
+                    record.update(
+                        checkpoint_mode=checkpoint.mode,
+                        loop_truncated_at_byte=(
+                            loop_at if loop_at is not None else checkpoint.loop_truncated_at_byte
+                        ),
+                    )
+                    if checkpoint.clean_prefix.strip() and checkpoint.verbatim_anchor.strip():
+                        plan = checkpoint
+                        plan_source = attempt_id
+                        plan_draft = visible
+                except Exception as exc:
+                    emit("checkpoint_unavailable", attempt_id=attempt_id, error=str(exc))
+
+            if local_failure:
+                try:
+                    select = _symbol("select_continuation_route", _ROUTE_MODULES)
+                    step_down = _symbol("get_step_down_route", _ROUTE_MODULES)
+                    route = select(
+                        candidate.route.provider, candidate.model, True, list(providers),
+                        **routing_args, health_registry=registry,
+                    )
+                    rung = step_down(
+                        candidate.route.provider, candidate.model, hard_floor_tick=hard_floor_tick,
+                        required_domains=required_domains, unknown_fails_closed=True,
+                    )
+                    if (
+                        route is not None and rung is not None
+                        and route.provider.casefold() == candidate.route.provider.casefold()
+                        and rung.provider.casefold() == route.provider.casefold()
+                        and rung.model == route.model
+                        and route.model != candidate.model
+                    ):
+                        replacement = _Candidate(
+                            candidate.name, candidate.provider, rung.model, _route_ref(candidate.provider, rung),
+                        )
+                        if replacement.key not in tried and eligible(replacement):
+                            preferred = replacement
+                except Exception as exc:
+                    emit("step_down_unavailable", attempt_id=attempt_id, error=str(exc))
+
+        return result(error=last_error or "Synthesis failed across all candidate providers.")

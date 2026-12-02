@@ -193,6 +193,13 @@ def sync_source_to_sandbox(
         return []
 
 
+_PALACE_MIRROR_HINT = (
+    ' (Note: [TOOL: ...] only inspects Fairybread\'s own Palace .py source_mirror. '
+    'For external repos/projects on disk, use [FILE_LIST path="<dir>"], '
+    '[FILE_READ path="<file>" start=1 end=120], or [REPO_INSPECT repo="<name>"].)'
+)
+
+
 def execute_sandbox_tool(
     tool_name: str,
     *,
@@ -242,7 +249,7 @@ def execute_sandbox_tool(
         safe = Path(file_arg or "palace_gui.py").name
         target = mirror_dir / safe
         if not target.exists():
-            return f"File '{safe}' not found in source_mirror."
+            return f"File '{safe}' not found in source_mirror.{_PALACE_MIRROR_HINT}"
         try:
             from palace_config import get_live_version_verification_info
             v_info = get_live_version_verification_info()
@@ -277,7 +284,7 @@ def execute_sandbox_tool(
         safe = Path(file_arg or "palace_gui.py").name
         target = mirror_dir / safe
         if not target.exists():
-            return f"File '{safe}' not found in source_mirror."
+            return f"File '{safe}' not found in source_mirror.{_PALACE_MIRROR_HINT}"
         sym = (query_arg or "").strip()
         if not sym:
             return 'Provide query="<function_or_method_name>" to read_symbol.'
@@ -337,7 +344,7 @@ def execute_sandbox_tool(
         safe = Path(file_arg or "palace_gui.py").name
         target = mirror_dir / safe
         if not target.exists():
-            return f"File '{safe}' not found in source_mirror."
+            return f"File '{safe}' not found in source_mirror.{_PALACE_MIRROR_HINT}"
         try:
             import ast as _ast
             src_txt = target.read_text(encoding="utf-8", errors="replace")
@@ -387,13 +394,13 @@ def execute_sandbox_tool(
         except OSError:
             pass
         if not hits:
-            return f"No matches for '{query_arg}'."
+            return f"No matches for '{query_arg}'.{_PALACE_MIRROR_HINT}"
         return "\n".join(hits) + ("\n\n" + "\n\n".join(context_blocks) if context_blocks else "")
     if name == "run_python_check":
         safe = Path(file_arg or "palace_gui.py").name
         target = mirror_dir / safe
         if not target.exists():
-            return f"File '{safe}' not found."
+            return f"File '{safe}' not found.{_PALACE_MIRROR_HINT}"
         try:
             import ast
             code_txt = target.read_text(encoding="utf-8", errors="replace")

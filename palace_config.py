@@ -92,11 +92,12 @@ def _resolve_default_config_path() -> Path:
 
 CONFIG_PATH = _resolve_default_config_path()
 
-FAIRYBREAD_BASE_VERSION = "0.95"
-FAIRYBREAD_VERSION = "0.95k"
+FAIRYBREAD_BASE_VERSION = "0.96"
+FAIRYBREAD_VERSION = "0.96"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
-FAIRYBREAD_EDITION = "developer"  # Hardwired to "public" in Public non-Dev builds
-IS_DEVELOPER_EDITION = (FAIRYBREAD_EDITION == "developer")
+# Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
+FAIRYBREAD_EDITION = "unified"
+IS_DEVELOPER_EDITION = (FAIRYBREAD_EDITION in {"unified", "developer"})
 COMMUNITY_CONTRIBUTORS: tuple[str, ...] = ()
 
 
@@ -1664,6 +1665,42 @@ _MODERATE_ANALYTICAL_KEYWORDS: tuple[str, ...] = (
 )
 
 
+try:
+    from streaming.capability_matrix import (
+        DOMAINS as _STREAMING_DOMAINS,
+        MODEL_CAPABILITY_MATRIX,
+        RouteCandidate,
+        get_step_down_route,
+        resolve_eligible_routes,
+    )
+except Exception:
+    _STREAMING_DOMAINS = ("coding", "architecture", "reasoning", "synthesis", "fast_chat", "vision", "voice")
+    MODEL_CAPABILITY_MATRIX = {}
+    RouteCandidate = None  # type: ignore[assignment]
+    get_step_down_route = None  # type: ignore[assignment]
+    resolve_eligible_routes = None  # type: ignore[assignment]
+
+
+def _wire_ladder_capabilities() -> None:
+    """Annotate each PROVIDER_MODEL_LADDER entry with `max_capability_tick` / `domains`."""
+    if not MODEL_CAPABILITY_MATRIX:
+        return
+    for _prov, _ladder in PROVIDER_MODEL_LADDER.items():
+        for _entry in _ladder:
+            _cap = MODEL_CAPABILITY_MATRIX.get((str(_prov), str(_entry.get("model", ""))))
+            if not isinstance(_cap, dict):
+                continue
+            _entry.setdefault(
+                "max_capability_tick",
+                int(_cap.get("max_capability_tick", _entry.get("tick", 1))),
+            )
+            _entry.setdefault("domains", dict(_cap.get("domain_ticks", {})))
+
+
+_wire_ladder_capabilities()
+del _wire_ladder_capabilities
+
+
 def get_provider_model_ladder(provider_name: str) -> list[dict[str, Any]]:
     """Return the 6-tick ordered model version ladder for a provider (or combined GPT/Gemini labels for 'auto')."""
     p_clean = (provider_name or "auto").strip().lower()
@@ -2162,12 +2199,53 @@ def _normalize_squad_entry(slug: str, val: dict[str, Any]) -> dict[str, Any]:
         else:
             raw_cat = "chat"
     show_in_quick = bool(val.get("show_in_quick_list", builtin_def.get("show_in_quick_list", True)))
+
+    def _as_int(value: Any, default: int) -> int:
+        if isinstance(value, bool):
+            return default
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return default
+        if isinstance(value, float) and value != parsed:
+            return default
+        return parsed
+
+    providers = [str(p).strip().lower() for p in (val.get("providers") or []) if str(p).strip()]
+    max_ais = max(0, _as_int(val.get("max_ais"), 0))
+    deliberate = bool(val.get("deliberate", True))
+    explicit_profile_kind = val.get("profile_kind")
+    if isinstance(explicit_profile_kind, str) and explicit_profile_kind in {"single", "squad"}:
+        profile_kind = explicit_profile_kind
+    elif max_ais == 1 or (len(providers) == 1 and not deliberate):
+        profile_kind = "single"
+    else:
+        profile_kind = "squad"
+
+    thinking_min_tick = min(6, max(1, _as_int(val.get("thinking_min_tick"), 3)))
+    thinking_max_tick = min(6, max(
+        thinking_min_tick,
+        _as_int(val.get("thinking_max_tick"), max(thinking_min_tick, 4)),
+    ))
+    thinking_locked = bool(val.get("thinking_locked", False))
+    if thinking_locked:
+        thinking_max_tick = thinking_min_tick
+
+    raw_rounds = val.get("deliberation_rounds")
+    legacy_rounds = 2 if deliberate else 1
+    if profile_kind == "single":
+        deliberation_rounds = 1
+    elif isinstance(raw_rounds, int) and not isinstance(raw_rounds, bool) and raw_rounds in {0, 1, 2, 3, 4, 5}:
+        deliberation_rounds = raw_rounds
+    else:
+        deliberation_rounds = legacy_rounds
+
     return {
         "label": str(val.get("label") or slug).strip(),
-        "providers": [str(p).strip().lower() for p in (val.get("providers") or []) if str(p).strip()],
-        "deliberate": bool(val.get("deliberate", True)),
+        "providers": providers,
+        "deliberate": (deliberation_rounds != 1),
         "code_access": bool(val.get("code_access", False)),
-        "max_ais": max(0, int(val.get("max_ais") or 0)),
+        "max_ais": max_ais,
         "context_depth": depth,
         "timing_profile": timing_prof,
         "voice_mode": voice_mode,
@@ -2175,7 +2253,69 @@ def _normalize_squad_entry(slug: str, val: dict[str, Any]) -> dict[str, Any]:
         "show_in_quick_list": show_in_quick,
         "category": raw_cat,
         "model_overrides": overrides,
+        "profile_kind": profile_kind,
+        "thinking_min_tick": thinking_min_tick,
+        "thinking_max_tick": thinking_max_tick,
+        "thinking_locked": thinking_locked,
+        "deliberation_rounds": deliberation_rounds,
+        "use_memory_palace": bool(val.get("use_memory_palace", bool(builtin_def.get("use_memory_palace", True)))),
+        "use_user_profile": bool(val.get("use_user_profile", bool(builtin_def.get("use_user_profile", True)))),
     }
+
+
+def migrate_legacy_text_sliders_from_voice(config_path: Path = CONFIG_PATH) -> bool:
+    """Seed unset text defaults from legacy voice settings exactly once."""
+    data = _read_raw_config(config_path)
+    if data.get("legacy_sliders_migrated") is True:
+        return False
+
+    voice_settings = data.get("voice_settings")
+    if not isinstance(voice_settings, dict):
+        voice_settings = {}
+    agent_defaults = data.get("agent_defaults")
+    if not isinstance(agent_defaults, dict):
+        agent_defaults = {}
+    else:
+        agent_defaults = dict(agent_defaults)
+
+    def _legacy_value(key: str) -> Any:
+        value = voice_settings.get(key)
+        if value is not None:
+            return value
+        return data.get(key)
+
+    legacy_fields = {
+        "voice_min_thinking_tick": "text_thinking_min_tick",
+        "voice_max_thinking_tick": "text_thinking_max_tick",
+        "voice_lock_single_model": "text_thinking_locked",
+        "voice_memory_depth": "text_default_context_depth",
+        "voice_memory_palace_access": "text_use_memory_palace",
+        "voice_user_profile_access": "text_use_user_profile",
+    }
+    depth_map = {
+        "moderate": "standard",
+        "short": "short",
+        "deep": "deep",
+        "unlimited": "unlimited",
+    }
+    for voice_key, text_key in legacy_fields.items():
+        if text_key in agent_defaults:
+            continue
+        value = _legacy_value(voice_key)
+        if value is None:
+            continue
+        if voice_key == "voice_memory_depth":
+            raw_depth = str(value).strip().lower()
+            mapped_depth = depth_map.get(raw_depth, raw_depth)
+            if mapped_depth not in CONTEXT_DEPTH_LIMITS:
+                continue
+            value = mapped_depth
+        agent_defaults[text_key] = value
+
+    data["agent_defaults"] = agent_defaults
+    data["legacy_sliders_migrated"] = True
+    _write_raw_config(data, config_path)
+    return True
 
 
 def load_ai_squads(config_path: Path = CONFIG_PATH) -> dict[str, dict[str, Any]]:

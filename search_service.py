@@ -28,8 +28,13 @@ _SLASH_SEARCH_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
+_START_AUTOPATCH_RE = re.compile(
+    r"^\s*/aut(?:o-?patch|hpatch)\b",
+    re.IGNORECASE,
+)
+
 _INLINE_COMMAND_RE = re.compile(
-    r"(?:^|(?<=\s))/(autopatch|auto-patch|authpatch|code|tangent|fullrender|single|searchd|deepsearch|searchm|msearch|search)(?=\b|\s|$|[.,!?;:])",
+    r"(?:^|(?<=\s))/(code|tangent|fullrender|single|searchd|deepsearch|searchm|msearch|search)(?=\b|\s|$|[.,!?;:])",
     re.IGNORECASE,
 )
 
@@ -68,10 +73,9 @@ _AUTO_REALTIME_RE = re.compile(
 
 _NATURAL_AUTOPATCH_RE = re.compile(
     r"\b(?:"
-    r"autopatch|authpatch|auto[\s-]+patch(?:es|ing)?|"
     r"(?:apply|deploy|push|run|execute)\s+(?:the\s+|this\s+|staged\s+|experimental\s+mode\s+)?patch(?:es)?|"
     r"deploy\s+and\s+(?:auto[\s-]?patch|authpatch|patch)|"
-    r"apply\s+for\s+real|self[\s-]+deploy|self[\s-]+patch"
+    r"apply\s+for\s+real|self[\s-]+deploy"
     r")\b",
     re.IGNORECASE,
 )
@@ -128,8 +132,8 @@ _ORGANIC_DETAIL_HIGH_RE = re.compile(
 
 _READ_ONLY_ADVISORY_RE = re.compile(
     r"\b(?:"
-    r"read[- ]only|advisory(?:\s+review)?|review\s+only|audit\s+only|report\s+only|"
-    r"do\s+not\s+(?:edit|modify|patch|change|write)|don'?t\s+(?:edit|modify|patch|change|write)|"
+    r"read[- ]only|advisory(?:\s+review)?|review[- ]only|audit[- ]only|report[- ]only|"
+    r"do\s+not\s+(?:edit|modify|patch|change|write|apply)|don'?t\s+(?:edit|modify|patch|change|write|apply)|"
     r"plan\s+first|without\s+editing"
     r")\b",
     re.IGNORECASE,
@@ -143,13 +147,20 @@ def detect_organic_turn_intents(text: str) -> dict[str, Any]:
         return {"auto_approved": False, "self_code_change_intent": False, "output_detail_override": ""}
     att_marker = "\n\nATTACHED FILE EXCERPTS (user-provided reference material):"
     clean = raw.split(att_marker, 1)[0].strip()
-    explicit_slash_autopatch = bool(re.search(r"(?:^|\s)/aut(?:o-?patch|hpatch)\b", clean, re.IGNORECASE))
+    explicit_slash_autopatch = bool(_START_AUTOPATCH_RE.search(clean))
     is_read_only_request = bool(_READ_ONLY_ADVISORY_RE.search(clean)) and not explicit_slash_autopatch
     auto_approved = False if is_read_only_request else bool(_ORGANIC_AUTO_APPROVE_RE.search(clean))
     self_code_change_intent = (
         False
         if is_read_only_request
-        else bool(_FAIRYBREAD_SELF_TARGET_RE.search(clean) and _CODE_MODIFY_VERB_RE.search(clean))
+        else bool(
+            re.search(
+                r"\b(?:patch\s+(?:the\s+|fairybread'?s\s+)?(?:source\s+)?code|edit\s+fairybread'?s\s+(?:source\s+)?code)\b",
+                clean,
+                re.IGNORECASE,
+            )
+            or explicit_slash_autopatch
+        )
     )
     if _ORGANIC_DETAIL_CONCISE_RE.search(clean):
         detail_ov = "concise"
@@ -223,6 +234,12 @@ def parse_turn_commands(
         found_cmds.add(cmd_tok)
         return ""
 
+    raw_user_part = user_part
+    start_slash_autopatch = bool(_START_AUTOPATCH_RE.search(user_part))
+    if start_slash_autopatch:
+        found_cmds.add("autopatch")
+        user_part = _START_AUTOPATCH_RE.sub("", user_part).lstrip(" :,-")
+
     cleaned_user = _INLINE_COMMAND_RE.sub(_strip_cmd, user_part).strip()
     cleaned_user = re.sub(r"[ \t]{2,}", " ", cleaned_user).strip(" ,;:-")
     if found_cmds:
@@ -236,7 +253,10 @@ def parse_turn_commands(
         cleaned_user = user_part.strip()
 
     autopatch = ("autopatch" in found_cmds) or bool(_NATURAL_AUTOPATCH_RE.search(cleaned_user))
-    if autopatch:
+    if autopatch and not start_slash_autopatch and bool(_READ_ONLY_ADVISORY_RE.search(raw_user_part)):
+        autopatch = False
+        found_cmds.discard("autopatch")
+    elif autopatch:
         found_cmds.add("autopatch")
     include_code = autopatch or ("code" in found_cmds)
     tangent = "tangent" in found_cmds
@@ -251,7 +271,7 @@ def parse_turn_commands(
     else:
         resolved_depth, cleaned_user = parse_search_command(cleaned_user, ui_search_depth)
 
-    organic = detect_organic_turn_intents(user_part)
+    organic = detect_organic_turn_intents(raw_user_part)
     final_q = (cleaned_user + att_tail) if att_tail else cleaned_user
     return {
         "cleaned_question": final_q,

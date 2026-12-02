@@ -225,7 +225,8 @@ def _build_service_request(
         raise ValueError(f"Service '{sid}' Base URL must start with http:// or https://.")
     store = credential_store or CredentialStore()
     api_key = (store.get_api_key(get_service_cred_key(sid)) or "").strip()
-    if not api_key:
+    allow_anon_public_github = sid == "github" and method.upper() == "GET" and not api_key
+    if not api_key and not allow_anon_public_github:
         raise ValueError(f"No API key configured for '{meta['display_name']}'. Add it in Options → Providers → Option 3.")
 
     clean_path = str(path or "/").strip()
@@ -247,7 +248,8 @@ def _build_service_request(
             f'DeviceId="FairybreadDesktop", Version="0.95", Token="{api_key}"'
         )
     elif auth_style == "bearer":
-        headers["Authorization"] = f"Bearer {api_key}"
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
     elif auth_style == "x_api_key":
         headers["X-Api-Key"] = api_key
     elif auth_style == "x_plex_token":
@@ -320,12 +322,17 @@ def call_service_connector(
             body_txt = exc.read(4096).decode("utf-8", errors="replace")
         except Exception:
             pass
+        err_msg = f"HTTP {exc.code}: {exc.reason} {body_txt[:240]}".strip()
+        if str(service_id or "").strip().lower() == "github" and int(exc.code) in {401, 403, 404}:
+            store_chk = credential_store or CredentialStore()
+            if not (store_chk.get_api_key(get_service_cred_key("github")) or "").strip():
+                err_msg += " (Anonymous GitHub API request — if this is a private repository or rate-limited, add a GitHub PAT in Options → Providers → Option 3.)"
         return {
             "ok": False,
             "status_code": int(exc.code),
             "data": None,
             "text": body_txt,
-            "error": f"HTTP {exc.code}: {exc.reason} {body_txt[:240]}".strip(),
+            "error": err_msg,
         }
     except Exception as exc:
         return {

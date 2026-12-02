@@ -1,11 +1,11 @@
-﻿{
+{
   "schema_version": 1,
-  "updated_at": "2026-11-27T06:30:00Z",
-  "latest_app_version": "0.95e",
-  "release_summary": "v0.95e Beta: Design 1A Slim 22px Decluttered Composer Toolbar (icon-only {} Code & â†— Tangent pills, compact 2 AIs â–¾ selector, context-aware ðŸ§­ Steer â–¾ & âš¡ Parallel hidden when idle), Option 2 Segmented Multi-Color 8â€“15 AI Progress Bar + [5/8 AIs â–¾] Popover Pill in Live Parallel Operations Bar, uTorrent-Style System Tray Controls (Close/Minimize to tray, Always show tray icon, Single click to open, Balloon notifications, Confirm on exit), Wide 380px Auto-Completing ðŸ“ Home Location Box, #Fairybread Rizon IRC Live Support Channel, Universal WCAG 4.5:1 Theme Contrast Engine & Dual-Stroke Checkbox Ticks, Live Voice Anti-Cutoff Sensitivity & Noise Filter, and Option 3 App/Service API Keys Vault (Jellyfin).",
-  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.95e/Fairybread_v0.95e_Win_x64_Setup.exe",
+  "updated_at": "2026-12-02T13:45:00Z",
+  "latest_app_version": "0.96",
+  "release_summary": "v0.96 Unified Release: Single unified repository & build (retired two-edition split; in-app Access Policy switch), Token Streaming + Wire/Semantic Heartbeat protecting 10+ min Deep Thinking/Synthesis, Objective Capability Ceilings (no silent low-tier downgrades on complex coding), Autonomous Mid-Stream Continuation + AST validation, 2-Model Watcher Panel, Live 10 Hz Seat Telemetry with Per-Seat Escape Hatches & Route Health Inspector.",
+  "download_url": "https://github.com/bm069au/fairybread/releases/latest",
   "release_page_url": "https://github.com/bm069au/fairybread/releases/latest",
-  "installer_sha256": "ee4672f698db18a4e5f7e1527603feb564ea212da56a577c8bd22a08bc50e411",
+  "installer_sha256": "",
   "model_token_rates_per_1m": {
     "gemini-4-carbon": [
       2.0,
@@ -30,50 +30,6 @@
     "gemini-2.5-flash": [
       0.15,
       0.6
-    ],
-    "gpt-6.2-astra-pro": [
-      15.0,
-      60.0
-    ],
-    "gpt-6.2-astra": [
-      8.0,
-      40.0
-    ],
-    "gpt-6.2-sol-pro": [
-      4.0,
-      16.0
-    ],
-    "gpt-6.2-sol": [
-      2.0,
-      10.0
-    ],
-    "gpt-6-sol": [
-      2.0,
-      10.0
-    ],
-    "gpt-sol-latest": [
-      2.0,
-      10.0
-    ],
-    "gpt-6.1-terra": [
-      1.0,
-      5.0
-    ],
-    "gpt-6-luna": [
-      0.1,
-      0.5
-    ],
-    "pixtral-large-2502": [
-      2.0,
-      6.0
-    ],
-    "daisyrose-27b": [
-      0.25,
-      0.75
-    ],
-    "inkling-2-mini": [
-      0.1,
-      0.4
     ],
     "gpt-5.6-sol": [
       1.5,
@@ -123,14 +79,6 @@
       3.0,
       15.0
     ],
-    "deepseek-v4-pro": [
-      0.66,
-      1.98
-    ],
-    "deepseek-flash": [
-      0.15,
-      0.6
-    ],
     "deepseek-reasoner": [
       0.55,
       2.19
@@ -146,34 +94,6 @@
     "qwen/": [
       0.15,
       0.6
-    ],
-    "mistral-large-2411": [
-      2.0,
-      6.0
-    ],
-    "mistral-large-latest": [
-      2.0,
-      6.0
-    ],
-    "mistral-medium-3.1": [
-      0.4,
-      2.0
-    ],
-    "mistral-medium-latest": [
-      0.4,
-      2.0
-    ],
-    "mistral-small-3.1": [
-      0.1,
-      0.3
-    ],
-    "mistral-small-latest": [
-      0.1,
-      0.3
-    ],
-    "codestral-2508": [
-      0.3,
-      0.9
     ],
     "codestral-latest": [
       0.3,
@@ -191,8 +111,6 @@
   "tts_cost_per_minute_usd": {
     "openai:gpt-4o-mini-tts": 0.015,
     "openai:tts-1": 0.015,
-    "openrouter:gpt-audio-mini": 0.015,
-    "openrouter:gpt-audio": 0.06,
     "gemini:gemini-3.8-flash-lite-tts": 0.012,
     "gemini:gemini-3.8-flash-tts": 0.018,
     "gemini:gemini-2.5-flash-preview-tts": 0.015,
@@ -200,7 +118,6 @@
   },
   "stt_cost_per_minute_usd": {
     "groq:whisper-large-v3-turbo": 0.00067,
-    "deepseek:asr": 0.00097,
     "openai:whisper-1": 0.006,
     "gemini:gemini-4-hydrogen": 0.002,
     "gemini:gemini-2.5-flash": 0.002,
@@ -233,17 +150,11 @@
       "billing_note": "Free tier available via Google AI Studio, or pay-as-you-go via Google Cloud."
     },
     "openai": {
-      "default_model": "gpt-5-mini",
+      "default_model": "gpt-4o-mini",
       "suggested_models": [
-        "gpt-6-luna",
-        "gpt-6.2-sol",
-        "gpt-6.2-sol-pro",
-        "gpt-6.2-astra",
-        "gpt-6.2-astra-pro",
-        "gpt-6.1-terra",
-        "gpt-5-mini",
-        "gpt-5.4",
-        "gpt-4o-mini"
+        "gpt-4o-mini",
+        "gpt-4o",
+        "o3-mini"
       ],
       "key_url": "https://platform.openai.com/api-keys",
       "billing_note": "Prepaid credit wallet (turn off auto-recharge for a strict spend cap)."
@@ -269,15 +180,13 @@
       "billing_note": "Prepaid credits & monthly invoice caps in xAI Console."
     },
     "deepseek": {
-      "default_model": "deepseek-flash",
+      "default_model": "deepseek-chat",
       "suggested_models": [
-        "deepseek-flash",
-        "deepseek-v4-pro",
         "deepseek-chat",
         "deepseek-reasoner"
       ],
       "key_url": "https://platform.deepseek.com/api_keys",
-      "billing_note": "Strict prepaid top-up balance ($2/$5/$10) \u2014 unlocks DeepSeek-V4.1-Flash (1M context + Vision), DeepSeek-V4-Pro, Web Search/Fetch, OCR, and Neural TTS/ASR."
+      "billing_note": "Strict prepaid top-up balance ($2/$5/$10) \u2014 never auto-charges past your balance."
     },
     "qwen": {
       "default_model": "Qwen/Qwen3.8-27B",
@@ -301,37 +210,25 @@
       "billing_note": "Free Trial keys available out of the box, or Production pay-as-you-go keys."
     },
     "mistral": {
-      "default_model": "mistral-medium-latest",
+      "default_model": "codestral-latest",
       "suggested_models": [
-        "mistral-medium-latest",
-        "mistral-small-latest",
+        "codestral-latest",
         "mistral-large-latest",
-        "magistral-medium-latest",
-        "ministral-14b-latest",
-        "codestral-latest"
+        "mistral-small-latest"
       ],
       "key_url": "https://console.mistral.ai/api-keys/",
-      "billing_note": "Mistral Console (console.mistral.ai) Experiment plan or pay-as-you-go budget unlocks chat, vision, Voxtral Voice, and Mistral OCR (or use OpenRouter)."
+      "billing_note": "Free Experiment tier available on La Plateforme, or prepaid/pay-as-you-go."
     },
     "openrouter": {
       "default_model": "qwen/qwen3-32b",
       "suggested_models": [
         "qwen/qwen3-32b",
-        "openai/gpt-6.2-sol-pro",
-        "openai/gpt-6.2-astra-pro",
-        "openai/gpt-6.2-astra",
-        "google/gemini-4-neon",
-        "mistralai/mistral-large-2411",
-        "mistralai/mistral-medium-3.1",
-        "mistralai/pixtral-large-2502",
-        "radixark/daisyrose-27b",
-        "thinkingmachines/inkling-2-mini",
         "anthropic/claude-3.7-sonnet",
         "deepseek/deepseek-r1",
         "google/gemini-2.5-pro"
       ],
       "key_url": "https://openrouter.ai/settings/keys",
-      "billing_note": "Strict prepaid credit wallet + optional per-key dollar cap. Over 300 models (including full Mistral) with one key."
+      "billing_note": "Strict prepaid credit wallet + optional per-key dollar cap. Over 300 models with one key."
     },
     "deepinfra": {
       "default_model": "meta-llama/Llama-3.3-70B-Instruct-Turbo",
@@ -394,4 +291,3 @@
     }
   }
 }
-
