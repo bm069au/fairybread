@@ -21,6 +21,18 @@ const LEGACY_KEYS_TO_CLEAR = [
 
 const DEFAULT_NEWS = [
   {
+    id: 'news-v096b-release',
+    title: 'Fairybread v0.96b: Live Gemini 3.5/4 Model Migration, Auto 404 Failover & Hardened Drawing Pipeline',
+    tag: 'Release v0.96b',
+    date: '2026-12-03',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Fairybread v0.96b (Win_x64 Unified Release) fixes the retired Gemini 2.5 model 404 outage and hardens drawing failover:
+
+• Live Gemini 3.5 / 3.8 / 4 Model Migration: Replaces retired gemini-2.5-* defaults across all thinking ladders, tiers, squads, voice profiles, and capability matrices with live verified models (gemini-3.5-flash-lite, gemini-3.5-flash, gemini-3.8-flash, gemini-4-hydrogen, gemini-4-neon, gemini-4-carbon).
+• Automatic Gemini 404 Retired-Model Fallback: GeminiProvider now automatically detects retired/404 model IDs and retries seamlessly on the live successor model mid-turn.
+• Hardened Drawing Failover & Error Visibility: Strips binary image attachments when falling back to non-vision providers, preserves direct image-render fallback when all prompt optimizers pass/fail, extracts clear human-readable API errors, and logs runtime failures cleanly to %LOCALAPPDATA%\\Palace\\runtime_errors.log.`,
+  },
+  {
     id: 'news-v096a-release',
     title: 'Fairybread v0.96a: Live Agents Bar Telemetry Polish, Uniform Options Grid & Compact Sliders',
     tag: 'Release v0.96a',
@@ -837,7 +849,7 @@ async function autoUpdateLatestRelease() {
     const cleanTag = rawTag.replace(/-beta$/i, '');
 
     // Never downgrade if fetched release tag is older than the currently published baseline
-    const currentSiteVersion = 'v0.96a';
+    const currentSiteVersion = 'v0.96b';
     if (compareVersionTags(cleanTag, currentSiteVersion) < 0) {
       return;
     }

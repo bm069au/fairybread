@@ -969,13 +969,13 @@ def ai_update_memory_summary(
                 emit_llm_cost("openai", "gpt-4o-mini", in_t, out_t, prompt_text=full_p, output_text=updated_md, source="memory")
             except Exception:
                 pass
-        # 3. Try Gemini (Hydrogen fast model -> 2.5-flash fallback)
+        # 3. Try Gemini (Hydrogen fast model -> 3.5-flash fallback)
         gem_key = store.get_api_key("gemini")
         if gem_key and not updated_md:
             from google import genai
             from google.genai import types
             client = genai.Client(api_key=gem_key, http_options=types.HttpOptions(timeout=15000))
-            for gm in ("gemini-4-hydrogen", "gemini-2.5-flash"):
+            for gm in ("gemini-4-hydrogen", "gemini-3.5-flash"):
                 try:
                     resp = client.models.generate_content(
                         model=gm,

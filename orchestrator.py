@@ -2457,6 +2457,7 @@ Instructions:
             target_providers: list[str] | None,
             *,
             allow_grace: bool = True,
+            strip_images: bool = False,
         ) -> dict[str, ProviderResult]:
             dispatch_fn = self.dispatcher.dispatch
             params: dict[str, inspect.Parameter] = {}
@@ -2477,7 +2478,7 @@ Instructions:
                 kw["on_result"] = _record_initial
                 sent_on_result = True
             if _supports("images"):
-                kw["images"] = attached_images or None
+                kw["images"] = None if strip_images else (attached_images or None)
             if _supports("history_messages") and parsed_history_messages:
                 kw["history_messages"] = parsed_history_messages
             if _supports("model_overrides") and eff_overrides:
@@ -2574,11 +2575,30 @@ Instructions:
                     "Fairybread's Python Image Engine automatically sends your tag straight to the configured image renderer (e.g. Gemini Imagen / fallback engines) — "
                     "do NOT reply `[PASS]`, do NOT wrap the tag in backticks or code fences, and do NOT defer to Gemini or any other peer."
                 )
+                _vision_capable = {"gemini", "openai", "anthropic", "claude", "xai", "openrouter"}
+                _failover_errors: dict[str, ProviderResult] = {}
                 for fallback_arch in [p for p in architect_order if p not in tried_draw]:
                     if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
                         break
-                    fb_results = _dispatch_with_compat(failover_prompt, [fallback_arch], allow_grace=False)
+                    use_strip = bool(attached_images) and (fallback_arch not in _vision_capable)
+                    fb_results = _dispatch_with_compat(
+                        failover_prompt, [fallback_arch], allow_grace=False, strip_images=use_strip
+                    )
                     fb_r = fb_results.get(fallback_arch)
+                    if (
+                        fb_r is not None
+                        and not fb_r.succeeded
+                        and not use_strip
+                        and attached_images
+                        and any(
+                            tok in str(fb_r.error or "").lower()
+                            for tok in ("image", "vision", "multimodal", "invalid_argument", "unsupported", "400")
+                        )
+                    ):
+                        fb_results = _dispatch_with_compat(
+                            failover_prompt, [fallback_arch], allow_grace=False, strip_images=True
+                        )
+                        fb_r = fb_results.get(fallback_arch)
                     had_any_substantive = any(
                         r.succeeded
                         and r.response is not None
@@ -2595,8 +2615,19 @@ Instructions:
                         and not _is_silent_pass_or_defer(fb_r.response.text or "")
                     ):
                         provider_results.update(fb_results)
+                    elif fb_r is not None and not fb_r.succeeded:
+                        _failover_errors[fallback_arch] = fb_r
                     if any(_has_image_tag_result(r) for r in provider_results.values()):
                         break
+                if _failover_errors and not any(
+                    r.succeeded
+                    and r.response is not None
+                    and (r.response.text or "").strip()
+                    and not _is_silent_pass_or_defer(r.response.text or "")
+                    for r in provider_results.values()
+                ):
+                    for _fk, _fv in _failover_errors.items():
+                        provider_results.setdefault(_fk, _fv)
         elif drawing_mode == "none" and not any(
             r.succeeded
             and r.response is not None
@@ -3926,6 +3957,50 @@ Instructions:
                         contributors=tuple(succeeded_initial) or ("palace",),
                         error=None,
                     )
+
+        # Direct-render safety net for non-draft drawing turns when every prompt optimizer fails or [PASS]es
+        if (
+            drawing_mode in {"direct_draw", "council_draw"}
+            and selected_draft_num is None
+            and not is_autopatch
+            and not (cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set())
+            and q_no_att.strip()
+        ):
+            _has_draw_answer = bool(
+                (synthesis and synthesis.succeeded and (synthesis.text or "").strip())
+                or any(
+                    _r.succeeded
+                    and _r.response is not None
+                    and (_r.response.text or "").strip()
+                    and not _is_silent_pass_or_defer(_r.response.text or "")
+                    for _r in provider_results.values()
+                )
+            )
+            if not _has_draw_answer:
+                try:
+                    from palace_config import append_runtime_error_log
+                    err_notes = "; ".join(
+                        f"{k}: {getattr(v, 'error', '')}"
+                        for k, v in provider_results.items()
+                        if not getattr(v, "succeeded", False)
+                    )
+                    append_runtime_error_log(
+                        "orchestrator.draw_fallback",
+                        f"All prompt optimizers unavailable ({err_notes or 'no usable output'}); synthesizing direct image tag.",
+                    )
+                except Exception:
+                    pass
+                req_sz_fb = _extract_requested_image_size(q_no_att) or "1024x1024"
+                clean_q_fb = re.sub(r"\s+", " ", q_no_att).replace('"', "'").strip()[:480]
+                clean_title_fb = (clean_q_fb[:42] or "Generated Image").replace('"', "'")
+                fb_tag = f'[GENERATE_IMAGE prompt="{clean_q_fb}" title="{clean_title_fb}" size="{req_sz_fb}" quality="high"]'
+                synthesis = SynthesisResult(
+                    text=f"Prompt optimizer AIs were unavailable — rendering directly from your request:\n\n{fb_tag}",
+                    provider_name="direct_image_fallback",
+                    contributors=("direct_image",),
+                    api_called=False,
+                    error=None,
+                )
 
         executed_actions: list[dict[str, Any]] = []
         pending_actions: list[dict[str, Any]] = []

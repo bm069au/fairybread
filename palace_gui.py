@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from typing import Any
 import webbrowser
 
@@ -79,7 +80,9 @@ from palace_config import (
     PROVIDER_CATALOG,
     PROVIDER_CEILING_GROUPS,
     VIDEO_ENGINE_CHOICES,
+    append_runtime_error_log,
     clean_given_name,
+    format_inline_provider_error,
     get_app_install_dir,
     get_appdata_root,
     get_experimental_data_root,
@@ -1060,6 +1063,7 @@ class TaskThread(QThread):
         try:
             self.succeeded.emit(self.function())
         except Exception as exc:
+            append_runtime_error_log("TaskThread", traceback.format_exc() or (str(exc) or type(exc).__name__))
             self.failed.emit(str(exc) or type(exc).__name__)
 
 
@@ -22567,11 +22571,15 @@ class PalaceWindow(QMainWindow):
                 error = response.error or 'Unknown provider error'
                 chip_status, chip_col = self._classify_provider_error_chip(error)
                 self.set_provider_status(name, chip_status, chip_col, error)
-                failed_notes.append(f'{provider_display_name(name)} ({error[:75]})')
+                short_err = format_inline_provider_error(error, max_len=160)
+                failed_notes.append(f'{provider_display_name(name)} ({short_err})')
+                append_runtime_error_log(f'provider.{name}', error)
         warnings = [result.context_error, result.memory_error]
         if result.synthesis and not result.synthesis.succeeded:
             warnings.append(f'Synthesis: {result.synthesis.error}')
-            failed_notes.append(f'Synthesizer fallback ({str(result.synthesis.error or "error")[:75]})')
+            syn_err_short = format_inline_provider_error(str(result.synthesis.error or "error"), max_len=160)
+            failed_notes.append(f'Synthesizer fallback ({syn_err_short})')
+            append_runtime_error_log('synthesis', str(result.synthesis.error or 'Unknown synthesis error'))
         if failed_notes:
             self.append_status_message(
                 'Status: ' + ' · '.join(failed_notes),

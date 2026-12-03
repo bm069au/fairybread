@@ -875,7 +875,7 @@ class VoiceCompanion:
             gem_cfg_model = str((p_cfgs.get("gemini") or {}).get("model") or "").strip()
             tier_gem = _resolve_provider_tier_model("gemini")
             if ov_model and (pref in {"gemini", "auto"} or not preferred_provider):
-                gem_models = [ov_model, tier_gem, "gemini-2.5-flash", "gemini-3.8-flash", "gemini-4-neon"]
+                gem_models = [ov_model, tier_gem, "gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-neon"]
             else:
                 gem_models = [tier_gem] if tier_gem else []
                 if gem_cfg_model and (v_tier == "heavy" or not talk_only):
@@ -883,7 +883,7 @@ class VoiceCompanion:
                         gem_models.append("gemini-4-neon")
                     else:
                         gem_models.append(gem_cfg_model)
-                for fb_gem in ("gemini-2.5-flash", "gemini-3.8-flash", "gemini-4-neon"):
+                for fb_gem in ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-neon"):
                     if fb_gem not in gem_models:
                         gem_models.append(fb_gem)
             gem_models = list(dict.fromkeys(m for m in gem_models if m))

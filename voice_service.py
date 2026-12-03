@@ -4751,7 +4751,7 @@ def transcribe_audio_file(
 
         client = genai.Client(api_key=gem_key, http_options=types.HttpOptions(timeout=25000))
         raw_bytes = audio_path.read_bytes()
-        for gm in ("gemini-2.5-flash", "gemini-3.8-flash"):
+        for gm in ("gemini-3.5-flash", "gemini-3.8-flash"):
             try:
                 resp = client.models.generate_content(
                     model=gm,

@@ -1,3 +1,17 @@
+# Fairybread — v0.96b Unified Release (Win_x64) Changelog
+**Release Date:** 2026-12-03
+**Version:** `0.96b` (`0.96.2.0`)
+
+## Summary of Changes in `v0.96b`
+1. **Live Gemini 3.5 / 3.8 / 4 Model Migration & Automatic 404 Fallback (`palace_config.py`, `gemini_provider.py`, `streaming/capability_matrix.py`, `cost_service.py`, `voice_companion.py`, `voice_service.py`, `memory_service.py`, `voice_visualizer.py`):**
+   - Replaces retired `gemini-2.5-*` and `gemini-2.0-*` defaults (`404 NOT_FOUND`) across all thinking ladders (`Tick 1: gemini-3.5-flash-lite`, `Tick 2: gemini-3.5-flash`, `Tick 3: gemini-3.8-flash`, `Tick 4: gemini-4-hydrogen`, `Tick 5: gemini-4-neon`, `Tick 6: gemini-4-carbon`), tier mappings, default squads, voice profiles, catalog feeds, and capability matrices.
+   - Adds automatic retired-model `404 NOT_FOUND` detection and transparent one-shot model fallback in `GeminiProvider._stream_content()` and `_generate_blocking_mock()`.
+2. **Hardened Drawing Failover, Non-Vision Strip & Runtime Error Logging (`orchestrator.py`, `palace_gui.py`, `palace_config.py`):**
+   - Strips binary `images` attachments when drawing failover falls back to non-vision text providers (and retries without images on 400 vision errors), while keeping user reference images attached to the final image renderer.
+   - Adds a direct-render `[GENERATE_IMAGE]` fallback if every prompt-optimizer AI fails or `[PASS]`es on a non-draft drawing turn, preserves failover error status on agent chips, extracts concise error reasons (`160` chars) instead of cutting off mid-model-name, and writes timestamped errors/tracebacks to `%LOCALAPPDATA%\Palace\runtime_errors.log`.
+
+---
+
 # Fairybread — Beta v0.95h (Win_x64) Changelog
 **Release Date:** 2026-11-28
 **Version:** `0.95h` (`0.95.8.0`)

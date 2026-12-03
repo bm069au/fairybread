@@ -57,12 +57,16 @@ MODEL_CAPABILITY_MATRIX: dict[tuple[str, str], dict[str, Any]] = {
     # ------------------------------------------------------------------ #
     # Gemini
     # ------------------------------------------------------------------ #
-    ("gemini", "gemini-2.5-flash-lite"): _cap(1, coding=1),
-    ("gemini", "gemini-2.5-flash"): _cap(2, coding=2, reasoning=2),
+    ("gemini", "gemini-3.5-flash-lite"): _cap(1, coding=1),
+    ("gemini", "gemini-3.5-flash"): _cap(2, coding=2, reasoning=2),
     ("gemini", "gemini-3.8-flash"): _cap(3, coding=3, reasoning=3, synthesis=3, vision=3),
-    ("gemini", "gemini-2.5-pro"): _cap(4, coding=4, reasoning=4, synthesis=4, architecture=3, vision=4),
+    ("gemini", "gemini-4-hydrogen"): _cap(4, coding=4, reasoning=4, synthesis=4, architecture=3, vision=4),
     ("gemini", "gemini-4-neon"): _cap(5, coding=5, reasoning=5, synthesis=5, architecture=5, vision=5),
     ("gemini", "gemini-4-carbon"): _cap(6, coding=6, reasoning=6, synthesis=6, architecture=6, vision=6),
+    # Legacy aliases preserved for historical lookups
+    ("gemini", "gemini-2.5-flash-lite"): _cap(1, coding=1),
+    ("gemini", "gemini-2.5-flash"): _cap(2, coding=2, reasoning=2),
+    ("gemini", "gemini-2.5-pro"): _cap(4, coding=4, reasoning=4, synthesis=4, architecture=3, vision=4),
 
     # ------------------------------------------------------------------ #
     # DeepSeek
@@ -139,6 +143,8 @@ MODEL_CAPABILITY_MATRIX: dict[tuple[str, str], dict[str, Any]] = {
     ("openrouter", "openai/gpt-6.2-astra-pro"): _cap(6, coding=6, reasoning=6, synthesis=6, architecture=6, vision=5),
     ("openrouter", "openai/gpt-6.2-astra"): _cap(6, coding=6, reasoning=6, synthesis=6, architecture=6, vision=5),
     ("openrouter", "google/gemini-4-neon"): _cap(5, coding=5, reasoning=5, synthesis=5, architecture=5, vision=5),
+    ("openrouter", "google/gemini-3.8-flash"): _cap(3, coding=3, reasoning=3, synthesis=3, vision=3),
+    ("openrouter", "google/gemini-4-hydrogen"): _cap(4, coding=4, reasoning=4, synthesis=4, architecture=3, vision=4),
     ("openrouter", "google/gemini-2.5-pro"): _cap(4, coding=4, reasoning=4, synthesis=4, architecture=3, vision=4),
     ("openrouter", "mistralai/mistral-large-2411"): _cap(5, coding=5, reasoning=4, synthesis=5, architecture=5),
     ("openrouter", "mistralai/mistral-medium-3.1"): _cap(3, coding=3, reasoning=3, synthesis=3, architecture=2),

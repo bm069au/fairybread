@@ -4090,10 +4090,10 @@ class ThinkingRangeSliderTrack(QWidget):
         self._active_handle: str = ""  # "min" | "max" | "single"
         self._provider_slug = "auto"
         self._tick_labels: list[str] = [
-            "4o Mini\nFlash-Lite",
-            "5 Mini\nFlash",
+            "4o Mini\n3.5 Lite",
+            "5 Mini\n3.5 Flash",
             "5.4\n3.8 Flash",
-            "6 Luna\n2.5 Pro",
+            "6 Luna\n4 Hydrogen",
             "6.1 Terra\n4 Neon",
             "6.2 Sol\n4 Carbon",
         ]

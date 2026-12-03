@@ -1,11 +1,11 @@
-﻿{
+{
   "schema_version": 1,
-  "updated_at": "2026-11-27T06:30:00Z",
-  "latest_app_version": "0.95e",
-  "release_summary": "v0.95e Beta: Design 1A Slim 22px Decluttered Composer Toolbar (icon-only {} Code & â†— Tangent pills, compact 2 AIs â–¾ selector, context-aware ðŸ§­ Steer â–¾ & âš¡ Parallel hidden when idle), Option 2 Segmented Multi-Color 8â€“15 AI Progress Bar + [5/8 AIs â–¾] Popover Pill in Live Parallel Operations Bar, uTorrent-Style System Tray Controls (Close/Minimize to tray, Always show tray icon, Single click to open, Balloon notifications, Confirm on exit), Wide 380px Auto-Completing ðŸ“ Home Location Box, #Fairybread Rizon IRC Live Support Channel, Universal WCAG 4.5:1 Theme Contrast Engine & Dual-Stroke Checkbox Ticks, Live Voice Anti-Cutoff Sensitivity & Noise Filter, and Option 3 App/Service API Keys Vault (Jellyfin).",
-  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.95e/Fairybread_v0.95e_Win_x64_Setup.exe",
+  "updated_at": "2026-12-03T05:43:30Z",
+  "latest_app_version": "0.96b",
+  "release_summary": "v0.96b Unified Release: Live Gemini 3.5/3.8/4 model migration replacing retired gemini-2.5-* defaults, automatic Gemini 404 retired-model fallback, hardened drawing failover with non-vision attachment stripping and direct-render safety net, clear inline error extraction, and persistent runtime_errors.log diagnostics.",
+  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96b/Fairybread_v0.96b_Win_x64_Setup.exe",
   "release_page_url": "https://github.com/bm069au/fairybread/releases/latest",
-  "installer_sha256": "ee4672f698db18a4e5f7e1527603feb564ea212da56a577c8bd22a08bc50e411",
+  "installer_sha256": "b616d7cc1436e8e5f2d1a54294fce7151fac9a83e0617ec51e09ead9dbe2e90a",
   "model_token_rates_per_1m": {
     "gemini-4-carbon": [
       2.0,
@@ -18,6 +18,18 @@
     "gemini-4-hydrogen": [
       0.15,
       0.6
+    ],
+    "gemini-3.8-flash": [
+      0.15,
+      0.6
+    ],
+    "gemini-3.5-flash": [
+      0.15,
+      0.6
+    ],
+    "gemini-3.5-flash-lite": [
+      0.075,
+      0.3
     ],
     "gemini-2.5-pro": [
       1.25,
@@ -226,8 +238,8 @@
         "gemini-4-hydrogen",
         "gemini-4-carbon",
         "gemini-3.8-flash",
-        "gemini-2.5-flash",
-        "gemini-2.5-pro"
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite"
       ],
       "key_url": "https://aistudio.google.com/app/apikey",
       "billing_note": "Free tier available via Google AI Studio, or pay-as-you-go via Google Cloud."
@@ -328,7 +340,7 @@
         "thinkingmachines/inkling-2-mini",
         "anthropic/claude-3.7-sonnet",
         "deepseek/deepseek-r1",
-        "google/gemini-2.5-pro"
+        "google/gemini-3.8-flash"
       ],
       "key_url": "https://openrouter.ai/settings/keys",
       "billing_note": "Strict prepaid credit wallet + optional per-key dollar cap. Over 300 models (including full Mistral) with one key."
@@ -394,4 +406,3 @@
     }
   }
 }
-

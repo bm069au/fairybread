@@ -1,8 +1,10 @@
 import ctypes
+from datetime import datetime
 import json
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,46 @@ def get_appdata_root() -> Path:
     appdata_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Palace"
     appdata_dir.mkdir(parents=True, exist_ok=True)
     return appdata_dir
+
+
+_RUNTIME_LOG_LOCK = threading.Lock()
+_MAX_RUNTIME_LOG_BYTES = 512 * 1024
+
+
+def append_runtime_error_log(source: str, detail: str, *, log_path: Path | None = None) -> None:
+    """Append a bounded timestamped diagnostic entry to %LOCALAPPDATA%\\Palace\\runtime_errors.log."""
+    msg = str(detail or "").strip()
+    if not msg:
+        return
+    try:
+        target = log_path if log_path is not None else (get_appdata_root() / "runtime_errors.log")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        entry = f"[{stamp}] [{str(source or 'runtime').strip()}] {msg}\n"
+        with _RUNTIME_LOG_LOCK:
+            if target.exists() and target.stat().st_size > _MAX_RUNTIME_LOG_BYTES:
+                tail = target.read_text(encoding="utf-8", errors="ignore")[-(_MAX_RUNTIME_LOG_BYTES // 2):]
+                nl = tail.find("\n")
+                target.write_text(tail[nl + 1:] if nl >= 0 else tail, encoding="utf-8")
+            with target.open("a", encoding="utf-8") as fh:
+                fh.write(entry)
+    except Exception:
+        pass
+
+
+def format_inline_provider_error(error: str, max_len: int = 160) -> str:
+    """Condense raw provider/JSON errors into a readable single-line message without mid-model truncation."""
+    raw = re.sub(r"\s+", " ", str(error or "")).strip()
+    if not raw:
+        return "Unknown provider error"
+    msg_match = re.search(r"""['"]message['"]\s*:\s*['"]([^'"]{4,})['"]""", raw)
+    if msg_match:
+        prefix_m = re.match(r"^(\d{3}\s+[A-Z_]+)", raw)
+        inner = msg_match.group(1).strip()
+        raw = f"{prefix_m.group(1)}: {inner}" if prefix_m else inner
+    if len(raw) <= max_len:
+        return raw
+    return raw[: max(12, max_len - 1)].rstrip() + "…"
 
 
 def get_app_install_dir() -> Path:
@@ -93,7 +135,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.96a"
+FAIRYBREAD_VERSION = "0.96b"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -214,8 +256,8 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
             "gemini-4-hydrogen",
             "gemini-4-carbon",
             "gemini-3.8-flash",
-            "gemini-2.5-flash",
-            "gemini-2.5-pro",
+            "gemini-3.5-flash",
+            "gemini-3.5-flash-lite",
         ],
         "billing_note": "Free tier available via Google AI Studio, or pay-as-you-go via Google Cloud.",
     },
@@ -332,7 +374,7 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
             "thinkingmachines/inkling-2-mini",
             "anthropic/claude-3.7-sonnet",
             "deepseek/deepseek-r1",
-            "google/gemini-2.5-pro",
+            "google/gemini-3.8-flash",
         ],
         "billing_note": "Strict prepaid credit wallet + optional per-key dollar cap. Over 300 models (including full Mistral) with one key.",
     },
@@ -842,7 +884,7 @@ def save_provider_attribution(
 OPENROUTER_PRESET_TIERS: dict[str, dict[str, dict[str, str]]] = {
     "free": {
         "claude": {"model": "meta-llama/llama-3.3-70b-instruct:free", "label": "Llama 3.3 70B (Free)"},
-        "gemini": {"model": "google/gemini-2.0-flash-exp:free", "label": "Gemini Flash (Free)"},
+        "gemini": {"model": "google/gemini-3.5-flash:free", "label": "Gemini 3.5 Flash (Free)"},
         "openai": {"model": "openai/gpt-oss-120b:free", "label": "GPT-OSS 120B (Free)"},
         "deepseek": {"model": "deepseek/deepseek-chat-v3-0324:free", "label": "DeepSeek Chat (Free)"},
         "qwen": {"model": "qwen/qwen3-32b:free", "label": "Qwen 3 32B (Free)"},
@@ -1332,7 +1374,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "show_in_quick_list": True,
         "category": "voice",
         "model_overrides": {
-            "gemini": "gemini-2.5-flash",
+            "gemini": "gemini-3.5-flash",
             "openai": "gpt-5-mini",
             "deepseek": "deepseek-flash",
         },
@@ -1421,7 +1463,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "show_in_quick_list": True,
         "category": "chat",
         "model_overrides": {
-            "gemini": "gemini-2.5-flash",
+            "gemini": "gemini-3.5-flash",
             "openai": "gpt-6-luna",
             "deepseek": "deepseek-chat",
             "mistral": "mistral-medium-latest",
@@ -1461,7 +1503,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "show_in_quick_list": True,
         "category": "chat",
         "model_overrides": {
-            "gemini": "gemini-2.5-flash",
+            "gemini": "gemini-3.5-flash",
             "openai": "gpt-6-luna",
             "deepseek": "deepseek-flash",
             "mistral": "mistral-medium-latest",
@@ -1502,7 +1544,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
 
 PROVIDER_MODEL_TIERS: dict[str, dict[str, dict[str, str]]] = {
     "gemini": {
-        "light": {"model": "gemini-2.5-flash", "short": "2.5 Flash", "desc": "Light & Fast (Low cost, instant voice/chat)"},
+        "light": {"model": "gemini-3.5-flash", "short": "3.5 Flash", "desc": "Light & Fast (Low cost, instant voice/chat)"},
         "intermediate": {"model": "gemini-3.8-flash", "short": "3.8 Flash", "desc": "Intermediate (Balanced IQ & speed)"},
         "heavy": {"model": "gemini-4-neon", "short": "4 Neon", "desc": "Heavy / Deep Pro (Frontier reasoning)"},
     },
@@ -1564,10 +1606,10 @@ PROVIDER_MODEL_LADDER: dict[str, list[dict[str, Any]]] = {
         {"tick": 6, "model": "gpt-6.2-sol", "short": "GPT-6.2 Sol Pro", "tier_label": "Rocket Scientist"},
     ],
     "gemini": [
-        {"tick": 1, "model": "gemini-2.5-flash-lite", "short": "2.5 Flash-Lite", "tier_label": "Entry Fast"},
-        {"tick": 2, "model": "gemini-2.5-flash", "short": "2.5 Flash", "tier_label": "Light & Fast"},
+        {"tick": 1, "model": "gemini-3.5-flash-lite", "short": "3.5 Flash-Lite", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "gemini-3.5-flash", "short": "3.5 Flash", "tier_label": "Light & Fast"},
         {"tick": 3, "model": "gemini-3.8-flash", "short": "3.8 Flash", "tier_label": "Moderate"},
-        {"tick": 4, "model": "gemini-2.5-pro", "short": "2.5 Pro", "tier_label": "High Balanced"},
+        {"tick": 4, "model": "gemini-4-hydrogen", "short": "4 Hydrogen", "tier_label": "High Balanced"},
         {"tick": 5, "model": "gemini-4-neon", "short": "4 Neon", "tier_label": "Deep Pro"},
         {"tick": 6, "model": "gemini-4-carbon", "short": "4 Carbon", "tier_label": "Rocket Scientist"},
     ],
@@ -1636,7 +1678,7 @@ PROVIDER_MODEL_LADDER: dict[str, list[dict[str, Any]]] = {
         {"tick": 6, "model": "claude-3-7-sonnet-latest", "short": "3.7 Sonnet", "tier_label": "Rocket Scientist"},
     ],
     "openrouter": [
-        {"tick": 1, "model": "google/gemini-2.0-flash-exp:free", "short": "Gemini Flash", "tier_label": "Entry Fast"},
+        {"tick": 1, "model": "google/gemini-3.5-flash:free", "short": "Gemini 3.5 Flash", "tier_label": "Entry Fast"},
         {"tick": 2, "model": "qwen/qwen3-32b", "short": "Qwen 3 32B", "tier_label": "Light & Fast"},
         {"tick": 3, "model": "mistralai/mistral-medium-3.1", "short": "Mistral Med 3.1", "tier_label": "Moderate"},
         {"tick": 4, "model": "~openai/gpt-sol-latest", "short": "GPT-Sol", "tier_label": "High Balanced"},
@@ -1798,7 +1840,7 @@ def resolve_model_for_thinking_range(
 
 
 def format_short_model_version(provider_name: str, model_id: str) -> str:
-    """Return a clean, compact human-readable model version badge (e.g. '2.5 Flash', 'GPT-6 Luna', '4 Neon')."""
+    """Return a clean, compact human-readable model version badge (e.g. '3.5 Flash', 'GPT-6 Luna', '4 Neon')."""
     p_clean = (provider_name or "").strip().lower()
     m_clean = (model_id or "").strip()
     if not m_clean:
@@ -1887,7 +1929,7 @@ DEFAULT_VOICE_PROFILES: dict[str, dict[str, Any]] = {
     "light_fast": {
         "id": "light_fast",
         "label": "Light & Fast (Quick Amnesia)",
-        "description": "Starts at Light & Fast (GPT-5 Mini / Gemini 2.5 Flash) with ~15–20 min short memory, plus full Memory Palace & Personal User Profile access.",
+        "description": "Starts at Light & Fast (GPT-5 Mini / Gemini 3.5 Flash) with ~15–20 min short memory, plus full Memory Palace & Personal User Profile access.",
         "provider": "auto",
         "min_thinking_tick": 2,
         "max_thinking_tick": 3,
@@ -1901,7 +1943,7 @@ DEFAULT_VOICE_PROFILES: dict[str, dict[str, Any]] = {
     "moderate_chat": {
         "id": "moderate_chat",
         "label": "Moderate Conversation (30+ Min Memory)",
-        "description": "Balanced higher reasoning (GPT-5.4 → GPT-6 Luna / Gemini 3.8 Flash → 2.5 Pro) with 30–45 min conversation memory (no amnesia under 30 mins) + Memory Palace & User Profile.",
+        "description": "Balanced higher reasoning (GPT-5.4 → GPT-6 Luna / Gemini 3.8 Flash → 4 Hydrogen) with 30–45 min conversation memory (no amnesia under 30 mins) + Memory Palace & User Profile.",
         "provider": "auto",
         "min_thinking_tick": 3,
         "max_thinking_tick": 4,
@@ -1929,7 +1971,7 @@ DEFAULT_VOICE_PROFILES: dict[str, dict[str, Any]] = {
     "moderate_unlimited": {
         "id": "moderate_unlimited",
         "label": "Moderate Reasoning · Unlimited Context (Antigravity Style)",
-        "description": "Moderate reasoning baseline (Ticks 3–4: GPT-5.4/6 Luna · Gemini 3.8 Flash/2.5 Pro) paired with ∞ Unlimited Context (zero amnesia) and full Memory Palace & User Profile access.",
+        "description": "Moderate reasoning baseline (Ticks 3–4: GPT-5.4/6 Luna · Gemini 3.8 Flash/4 Hydrogen) paired with ∞ Unlimited Context (zero amnesia) and full Memory Palace & User Profile access.",
         "provider": "auto",
         "min_thinking_tick": 3,
         "max_thinking_tick": 4,

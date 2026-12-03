@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-03T05:16:00Z",
-  "latest_app_version": "0.96a",
-  "release_summary": "v0.96a Unified Release: Live Agents Bar telemetry alignment & color preservation, strict uniform Options menu grid with zero clipping at default window sizes, and proportional non-clipping Thinking Range & Memory Depth sliders — built on v0.96 streaming heartbeat, capability floors, autonomous continuation, and 2-Watcher architecture.",
-  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96a/Fairybread_v0.96a_Win_x64_Setup.exe",
+  "updated_at": "2026-12-03T05:43:30Z",
+  "latest_app_version": "0.96b",
+  "release_summary": "v0.96b Unified Release: Live Gemini 3.5/3.8/4 model migration replacing retired gemini-2.5-* defaults, automatic Gemini 404 retired-model fallback, hardened drawing failover with non-vision attachment stripping and direct-render safety net, clear inline error extraction, and persistent runtime_errors.log diagnostics.",
+  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96b/Fairybread_v0.96b_Win_x64_Setup.exe",
   "release_page_url": "https://github.com/bm069au/fairybread/releases/latest",
-  "installer_sha256": "1829aca316849664a94b2d3bd2b9800400c3470cfe19a25ff9cb51749534d413",
+  "installer_sha256": "b616d7cc1436e8e5f2d1a54294fce7151fac9a83e0617ec51e09ead9dbe2e90a",
   "model_token_rates_per_1m": {
     "gemini-4-carbon": [
       2.0,
@@ -18,6 +18,18 @@
     "gemini-4-hydrogen": [
       0.15,
       0.6
+    ],
+    "gemini-3.8-flash": [
+      0.15,
+      0.6
+    ],
+    "gemini-3.5-flash": [
+      0.15,
+      0.6
+    ],
+    "gemini-3.5-flash-lite": [
+      0.075,
+      0.3
     ],
     "gemini-2.5-pro": [
       1.25,
@@ -143,8 +155,8 @@
         "gemini-4-hydrogen",
         "gemini-4-carbon",
         "gemini-3.8-flash",
-        "gemini-2.5-flash",
-        "gemini-2.5-pro"
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite"
       ],
       "key_url": "https://aistudio.google.com/app/apikey",
       "billing_note": "Free tier available via Google AI Studio, or pay-as-you-go via Google Cloud."
@@ -225,7 +237,7 @@
         "qwen/qwen3-32b",
         "anthropic/claude-3.7-sonnet",
         "deepseek/deepseek-r1",
-        "google/gemini-2.5-pro"
+        "google/gemini-3.8-flash"
       ],
       "key_url": "https://openrouter.ai/settings/keys",
       "billing_note": "Strict prepaid credit wallet + optional per-key dollar cap. Over 300 models with one key."

@@ -67,6 +67,55 @@ def _rejects_thinking(exc: Exception) -> bool:
         )
     )
 
+
+_RETIRED_GEMINI_MODEL_MAP: dict[str, str] = {
+    "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-2.5-flash": "gemini-3.5-flash",
+    "gemini-2.5-pro": "gemini-4-hydrogen",
+    "gemini-2.0-flash": "gemini-3.5-flash",
+    "gemini-2.0-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-2.0-flash-exp": "gemini-3.5-flash",
+    "gemini-1.5-flash": "gemini-3.5-flash",
+    "gemini-1.5-pro": "gemini-4-hydrogen",
+}
+_GEMINI_FALLBACK_MODEL = "gemini-3.8-flash"
+
+
+def _is_retired_gemini_model_error(exc: Exception) -> bool:
+    status = (
+        _get(exc, "status_code")
+        or _get(exc, "code")
+        or _get(_get(exc, "response"), "status_code")
+    )
+    if str(status) == "404":
+        return True
+    message = str(exc).lower()
+    return any(
+        marker in message
+        for marker in (
+            "404",
+            "not_found",
+            "no longer available",
+            "is not found",
+            "not supported for generatecontent",
+        )
+    )
+
+
+def _resolve_retired_gemini_fallback(model: str) -> str | None:
+    clean = (model or "").strip().lower().removeprefix("models/")
+    if not clean:
+        return None
+    if clean in _RETIRED_GEMINI_MODEL_MAP:
+        return _RETIRED_GEMINI_MODEL_MAP[clean]
+    if clean != _GEMINI_FALLBACK_MODEL and (
+        clean.startswith("gemini-2.")
+        or clean.startswith("gemini-1.")
+        or clean.startswith("gemini-")
+    ):
+        return _GEMINI_FALLBACK_MODEL
+    return None
+
 class _AttemptEvents:
     def __init__(self, handle: AttemptAbortHandle):
         self.handle = handle
@@ -230,8 +279,11 @@ class GeminiProvider(AIProvider):
         self, client: genai.Client, model: str, system: str, prompt: str,
         parts: list[Any], events: _AttemptEvents,
     ) -> Iterator[StreamEvent]:
+        original_model = model
         config, thoughts_enabled = self._stream_config(system, thoughts=True)
-        for request_no in range(2):
+        used_model_fallback = False
+        tried_no_thinking = False
+        for _attempt in range(3):
             saw_chunk = False
             finish_reason = ""
             request = self._stream_request(model, system, prompt, parts, config)
@@ -275,15 +327,27 @@ class GeminiProvider(AIProvider):
                         yield from self._usage_event(chunk, events)
             except Exception as exc:
                 events.check()
-                if request_no or saw_chunk:
+                if saw_chunk:
                     raise
-                if thoughts_enabled and _rejects_thinking(exc):
+                if not used_model_fallback and _is_retired_gemini_model_error(exc):
+                    fb_model = _resolve_retired_gemini_fallback(model)
+                    if fb_model and fb_model.lower() != model.lower():
+                        # Discard headers from the 404 attempt before retrying on fallback.
+                        for _ in events.drain():
+                            pass
+                        model = fb_model
+                        used_model_fallback = True
+                        if (self.model or "").strip().lower() == original_model.strip().lower():
+                            self.model = fb_model
+                        continue
+                if thoughts_enabled and not tried_no_thinking and _rejects_thinking(exc):
                     # These headers belong to the rejected config, not the retry.
                     for _ in events.drain():
                         pass
                     config, thoughts_enabled = self._stream_config(system, thoughts=False)
+                    tried_no_thinking = True
                     continue
-                if isinstance(exc, TypeError) and config is not None and not events.saw_traffic:
+                if isinstance(exc, TypeError) and config is not None and not events.saw_traffic and not tried_no_thinking:
                     # Older SDKs may reject the config argument itself. Preserve
                     # the system prompt in contents when we have to omit config.
                     message = str(exc).lower()
@@ -293,15 +357,18 @@ class GeminiProvider(AIProvider):
                         config, thoughts_enabled = self._stream_config(system, thoughts=False)
                     else:
                         config, thoughts_enabled = None, False
+                    tried_no_thinking = True
                     continue
                 raise
 
             yield from events.drain()
             events.check()
             if finish_reason:
-                yield events.event(StreamEventKind.DONE, finish_reason=finish_reason)
+                yield events.event(
+                    StreamEventKind.DONE, finish_reason=finish_reason, usage={"model": model}
+                )
             else:
-                yield events.event(StreamEventKind.EOF)
+                yield events.event(StreamEventKind.EOF, usage={"model": model})
             return
 
     def generate_stream(
@@ -406,8 +473,9 @@ class GeminiProvider(AIProvider):
             raise TruncatedStreamError(f"{label} ended without a finish reason")
 
         text = outcome.text
+        actual_model = str((terminal.usage or {}).get("model") or model) if terminal is not None else model
         if not text.strip():
-            raise RuntimeError(f"{label} returned empty output")
+            raise RuntimeError(f"gemini ({actual_model}) returned empty output")
         in_tok = outcome.usage.get("input_tokens")
         out_tok = outcome.usage.get("output_tokens")
         if in_tok is None or out_tok is None:
@@ -417,7 +485,7 @@ class GeminiProvider(AIProvider):
             in_tok = estimated_in if in_tok is None else in_tok
             out_tok = estimated_out if out_tok is None else out_tok
         return ProviderResponse(
-            text=text, model=model, provider="gemini", input_tokens=in_tok, output_tokens=out_tok
+            text=text, model=actual_model, provider="gemini", input_tokens=in_tok, output_tokens=out_tok
         )
 
     def _generate_blocking_mock(
@@ -432,46 +500,56 @@ class GeminiProvider(AIProvider):
             except Exception:
                 pass
 
-        if parts:
-            contents = (
-                [f"SYSTEM INSTRUCTIONS:\n{system}\n", *parts, effective_prompt]
-                if system and "config" not in cfg_kw
-                else [*parts, effective_prompt]
-            )
-            try:
-                response = self.client.models.generate_content(
-                    model=model, contents=contents, **cfg_kw
+        def _invoke_once(active_model: str) -> tuple[Any, str]:
+            if parts:
+                contents = (
+                    [f"SYSTEM INSTRUCTIONS:\n{system}\n", *parts, effective_prompt]
+                    if system and "config" not in cfg_kw
+                    else [*parts, effective_prompt]
                 )
-            except TypeError:
-                response = self.client.models.generate_content(model=model, contents=[*parts, prompt])
-            text = getattr(response, "text", None) or ""
-            if not text.strip():
-                raise RuntimeError(f"gemini ({model}) returned empty multimodal response")
-        elif not system and not prefix:
-            try:
-                response = self.client.interactions.create(model=model, input=prompt)
-                text = getattr(response, "output_text", None) or ""
-            except AttributeError:
-                if not hasattr(self.client, "models"):
-                    raise
-                response = self.client.models.generate_content(model=model, contents=prompt)
-                text = getattr(response, "text", None) or ""
-        elif hasattr(self.client, "models"):
-            try:
-                response = self.client.models.generate_content(
-                    model=model,
-                    contents=(
-                        effective_prompt if "config" in cfg_kw
-                        else f"SYSTEM INSTRUCTIONS:\n{system}\n\n{effective_prompt}"
-                    ),
-                    **cfg_kw,
-                )
-            except TypeError:
-                response = self.client.models.generate_content(model=model, contents=estimate)
-            text = getattr(response, "text", None) or ""
-        else:
-            response = self.client.interactions.create(model=model, input=estimate)
-            text = getattr(response, "output_text", None) or ""
+                try:
+                    resp = self.client.models.generate_content(
+                        model=active_model, contents=contents, **cfg_kw
+                    )
+                except TypeError:
+                    resp = self.client.models.generate_content(model=active_model, contents=[*parts, prompt])
+                txt = getattr(resp, "text", None) or ""
+                if not txt.strip():
+                    raise RuntimeError(f"gemini ({active_model}) returned empty multimodal response")
+                return resp, txt
+            if not system and not prefix:
+                try:
+                    resp = self.client.interactions.create(model=active_model, input=prompt)
+                    return resp, getattr(resp, "output_text", None) or ""
+                except AttributeError:
+                    if not hasattr(self.client, "models"):
+                        raise
+                    resp = self.client.models.generate_content(model=active_model, contents=prompt)
+                    return resp, getattr(resp, "text", None) or ""
+            if hasattr(self.client, "models"):
+                try:
+                    resp = self.client.models.generate_content(
+                        model=active_model,
+                        contents=(
+                            effective_prompt if "config" in cfg_kw
+                            else f"SYSTEM INSTRUCTIONS:\n{system}\n\n{effective_prompt}"
+                        ),
+                        **cfg_kw,
+                    )
+                except TypeError:
+                    resp = self.client.models.generate_content(model=active_model, contents=estimate)
+                return resp, getattr(resp, "text", None) or ""
+            resp = self.client.interactions.create(model=active_model, input=estimate)
+            return resp, getattr(resp, "output_text", None) or ""
+
+        try:
+            response, text = _invoke_once(model)
+        except Exception as exc:
+            fb_model = _resolve_retired_gemini_fallback(model) if _is_retired_gemini_model_error(exc) else None
+            if not fb_model or fb_model.lower() == model.lower():
+                raise
+            model = fb_model
+            response, text = _invoke_once(model)
 
         if not text.strip():
             raise RuntimeError(f"gemini ({model}) returned empty output")
