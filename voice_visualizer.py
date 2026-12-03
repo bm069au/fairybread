@@ -4079,8 +4079,9 @@ class ThinkingRangeSliderTrack(QWidget):
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.setMinimumHeight(88)
-        self.setMinimumWidth(420)
+        self.setMinimumHeight(56)
+        self.setMinimumWidth(260)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
         self._min_tick = 3
@@ -4089,12 +4090,12 @@ class ThinkingRangeSliderTrack(QWidget):
         self._active_handle: str = ""  # "min" | "max" | "single"
         self._provider_slug = "auto"
         self._tick_labels: list[str] = [
-            "GPT-4o Mini /\nGemini 2.5\nFlash-Lite",
-            "GPT-5 Mini /\nGemini 2.5\nFlash",
-            "GPT-5.4 /\nGemini 3.8\nFlash",
-            "GPT-6 Luna /\nGemini 2.5\nPro",
-            "GPT-6.1 Terra /\nGemini 4\nNeon",
-            "GPT-6.2 Sol Pro /\nGemini 4\nCarbon",
+            "4o Mini\nFlash-Lite",
+            "5 Mini\nFlash",
+            "5.4\n3.8 Flash",
+            "6 Luna\n2.5 Pro",
+            "6.1 Terra\n4 Neon",
+            "6.2 Sol\n4 Carbon",
         ]
 
     def set_provider_ladder(self, provider_slug: str = "auto") -> None:
@@ -4108,15 +4109,23 @@ class ThinkingRangeSliderTrack(QWidget):
                 p = "anthropic"
             if p in PROVIDER_MODEL_LADDER:
                 ladder = PROVIDER_MODEL_LADDER[p]
-                self._tick_labels = [
-                    f"{item['short']}\n({item['tier_label']})"
-                    for item in ladder[:6]
-                ]
+                def _short_2line(s: str) -> str:
+                    txt = str(s or "").strip()
+                    parts = txt.split()
+                    if len(parts) >= 2 and len(txt) > 10:
+                        mid = max(1, len(parts) // 2)
+                        return " ".join(parts[:mid]) + "\n" + " ".join(parts[mid:])
+                    return txt
+                self._tick_labels = [_short_2line(item["short"]) for item in ladder[:6]]
             else:
                 oai = PROVIDER_MODEL_LADDER["openai"]
                 gem = PROVIDER_MODEL_LADDER["gemini"]
+                def _compact_pair(o_s: str, g_s: str) -> str:
+                    o_c = str(o_s or "").replace("GPT-", "").strip()
+                    g_c = str(g_s or "").replace("Gemini ", "").strip()
+                    return f"{o_c}\n{g_c}"
                 self._tick_labels = [
-                    f"{oai[i]['short']} /\nGemini {gem[i]['short']}"
+                    _compact_pair(oai[i]["short"], gem[i]["short"])
                     for i in range(6)
                 ]
         except Exception:
@@ -4146,13 +4155,13 @@ class ThinkingRangeSliderTrack(QWidget):
         return self._locked_single
 
     def _tick_x(self, tick_1_to_6: int) -> float:
-        pad_x = 46.0
+        pad_x = 28.0
         usable_w = max(80.0, float(self.width()) - pad_x * 2.0)
         idx = max(0, min(5, int(tick_1_to_6) - 1))
         return pad_x + (usable_w * idx / 5.0)
 
     def _x_to_nearest_tick(self, x_pos: float) -> int:
-        pad_x = 46.0
+        pad_x = 28.0
         usable_w = max(80.0, float(self.width()) - pad_x * 2.0)
         norm = max(0.0, min(1.0, (float(x_pos) - pad_x) / usable_w))
         return int(round(norm * 5.0)) + 1
@@ -4208,92 +4217,107 @@ class ThinkingRangeSliderTrack(QWidget):
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        track_y = 26.0
+        w = max(160.0, float(self.width()))
+        track_y = 20.0
         x1 = self._tick_x(1)
         x6 = self._tick_x(6)
 
         # Base horizontal line
-        painter.setPen(QPen(QColor("#475569"), 2.4))
+        painter.setPen(QPen(QColor("#475569"), 2.2))
         painter.drawLine(QPointF(x1, track_y), QPointF(x6, track_y))
 
         x_lo = self._tick_x(self._min_tick)
         x_hi = self._tick_x(self._min_tick if self._locked_single else self._max_tick)
 
-        # Highlighted active range bar between Min and Max points (matches Concept 5 cropped screenshot)
+        # Highlighted active range bar between Min and Max points
         if not self._locked_single and x_hi > x_lo:
             grad = QLinearGradient(QPointF(x_lo, track_y), QPointF(x_hi, track_y))
             grad.setColorAt(0.0, QColor(56, 232, 255, 210))
             grad.setColorAt(0.5, QColor(129, 140, 248, 220))
             grad.setColorAt(1.0, QColor(192, 132, 252, 235))
-            glow_rect = QRectF(x_lo, track_y - 5.5, x_hi - x_lo, 11.0)
+            glow_rect = QRectF(x_lo, track_y - 4.5, x_hi - x_lo, 9.0)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(grad)
-            painter.drawRoundedRect(glow_rect, 5.0, 5.0)
+            painter.drawRoundedRect(glow_rect, 4.5, 4.5)
 
-        # Draw 6 version tick nodes + drop lines + labels
-        lbl_font = QFont("Segoe UI", 8)
+        # Draw 6 version tick nodes + compact drop lines + non-clipping labels
+        lbl_font = QFont("Segoe UI", 7.5)
         painter.setFont(lbl_font)
+        slot_w = max(44.0, (w - 8.0) / 6.0)
         for tick in range(1, 7):
             tx = self._tick_x(tick)
             in_range = (self._min_tick <= tick <= (self._min_tick if self._locked_single else self._max_tick))
-            painter.setPen(QPen(QColor("#94a3b8" if in_range else "#475569"), 1.5))
-            painter.drawLine(QPointF(tx, track_y + 6.0), QPointF(tx, track_y + 16.0))
+            painter.setPen(QPen(QColor("#94a3b8" if in_range else "#475569"), 1.3))
+            painter.drawLine(QPointF(tx, track_y + 4.5), QPointF(tx, track_y + 10.0))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor("#94a3b8" if in_range else "#64748b"))
-            painter.drawEllipse(QPointF(tx, track_y), 4.5, 4.5)
+            painter.drawEllipse(QPointF(tx, track_y), 3.8, 3.8)
 
             lbl_txt = self._tick_labels[tick - 1] if (tick - 1) < len(self._tick_labels) else f"Tick {tick}"
             painter.setPen(QColor("#f8fafc" if in_range else "#94a3b8"))
-            box = QRectF(tx - 46.0, track_y + 18.0, 92.0, 48.0)
-            painter.drawText(box, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, lbl_txt)
+            if tick == 1:
+                bx = 2.0
+                bw = min(slot_w + 10.0, w - 4.0)
+                align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+            elif tick == 6:
+                bw = min(slot_w + 10.0, w - 4.0)
+                bx = max(2.0, w - bw - 2.0)
+                align = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop
+            else:
+                bx = max(2.0, min(w - slot_w - 2.0, tx - slot_w * 0.5))
+                bw = slot_w
+                align = Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
+            box = QRectF(bx, track_y + 11.0, bw, 28.0)
+            painter.drawText(box, align | Qt.TextFlag.TextWordWrap, lbl_txt)
+
+        def _clamped_tag_rect(cx: float, half_w: float) -> QRectF:
+            rx = max(2.0, min(w - half_w * 2.0 - 2.0, cx - half_w))
+            return QRectF(rx, 0.0, half_w * 2.0, 12.0)
 
         # Draw adjustable handle point(s)
-        tag_font = QFont("Segoe UI", 7, QFont.Weight.Bold)
+        tag_font = QFont("Segoe UI", 6.8, QFont.Weight.Bold)
         painter.setFont(tag_font)
         if self._locked_single:
-            # Single Locked Handle
-            glow = QRadialGradient(QPointF(x_lo, track_y), 16.0)
+            glow = QRadialGradient(QPointF(x_lo, track_y), 13.0)
             glow.setColorAt(0.0, QColor(192, 132, 252, 180))
             glow.setColorAt(1.0, QColor(192, 132, 252, 0))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(glow)
-            painter.drawEllipse(QPointF(x_lo, track_y), 16.0, 16.0)
-            painter.setPen(QPen(QColor("#ffffff"), 2.0))
+            painter.drawEllipse(QPointF(x_lo, track_y), 13.0, 13.0)
+            painter.setPen(QPen(QColor("#ffffff"), 1.8))
             painter.setBrush(QColor("#a855f7"))
-            painter.drawEllipse(QPointF(x_lo, track_y), 8.0, 8.0)
+            painter.drawEllipse(QPointF(x_lo, track_y), 6.5, 6.5)
             painter.setPen(QColor("#e9d5ff"))
-            painter.drawText(QRectF(x_lo - 30.0, 1.0, 60.0, 14.0), Qt.AlignmentFlag.AlignCenter, "LOCKED")
+            painter.drawText(_clamped_tag_rect(x_lo, 28.0), Qt.AlignmentFlag.AlignCenter, "LOCKED")
         else:
-            # Left Handle (Min / Floor — Cyan)
-            glow_lo = QRadialGradient(QPointF(x_lo, track_y), 14.0)
+            glow_lo = QRadialGradient(QPointF(x_lo, track_y), 12.0)
             glow_lo.setColorAt(0.0, QColor(56, 232, 255, 165))
             glow_lo.setColorAt(1.0, QColor(56, 232, 255, 0))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(glow_lo)
-            painter.drawEllipse(QPointF(x_lo, track_y), 14.0, 14.0)
-            painter.setPen(QPen(QColor("#ffffff"), 1.8))
+            painter.drawEllipse(QPointF(x_lo, track_y), 12.0, 12.0)
+            painter.setPen(QPen(QColor("#ffffff"), 1.6))
             painter.setBrush(QColor("#38bdf8"))
-            painter.drawEllipse(QPointF(x_lo, track_y), 7.0, 7.0)
+            painter.drawEllipse(QPointF(x_lo, track_y), 6.0, 6.0)
 
-            # Right Handle (Max / Ceiling — Violet)
-            glow_hi = QRadialGradient(QPointF(x_hi, track_y), 16.0)
+            glow_hi = QRadialGradient(QPointF(x_hi, track_y), 13.0)
             glow_hi.setColorAt(0.0, QColor(192, 132, 252, 185))
             glow_hi.setColorAt(1.0, QColor(192, 132, 252, 0))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(glow_hi)
-            painter.drawEllipse(QPointF(x_hi, track_y), 16.0, 16.0)
-            painter.setPen(QPen(QColor("#ffffff"), 2.0))
+            painter.drawEllipse(QPointF(x_hi, track_y), 13.0, 13.0)
+            painter.setPen(QPen(QColor("#ffffff"), 1.8))
             painter.setBrush(QColor("#c084fc"))
-            painter.drawEllipse(QPointF(x_hi, track_y), 8.0, 8.0)
+            painter.drawEllipse(QPointF(x_hi, track_y), 6.5, 6.5)
 
             if self._min_tick == self._max_tick:
                 painter.setPen(QColor("#e9d5ff"))
-                painter.drawText(QRectF(x_lo - 34.0, 1.0, 68.0, 14.0), Qt.AlignmentFlag.AlignCenter, "MIN = MAX")
+                painter.drawText(_clamped_tag_rect(x_lo, 30.0), Qt.AlignmentFlag.AlignCenter, "MIN = MAX")
             else:
                 painter.setPen(QColor("#7dd3fc"))
-                painter.drawText(QRectF(x_lo - 24.0, 1.0, 48.0, 14.0), Qt.AlignmentFlag.AlignCenter, "MIN")
+                painter.drawText(_clamped_tag_rect(x_lo, 20.0), Qt.AlignmentFlag.AlignCenter, "MIN")
                 painter.setPen(QColor("#e9d5ff"))
-                painter.drawText(QRectF(x_hi - 24.0, 1.0, 48.0, 14.0), Qt.AlignmentFlag.AlignCenter, "MAX")
+                painter.drawText(_clamped_tag_rect(x_hi, 20.0), Qt.AlignmentFlag.AlignCenter, "MAX")
         painter.end()
 
 
@@ -4305,16 +4329,20 @@ class ThinkingRangeSliderWidget(QFrame):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("thinkingRangeSliderCard")
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setStyleSheet(
-            "QFrame#thinkingRangeSliderCard { background: #140c1c; border: 1px solid #332042; border-radius: 10px; }"
+            "QFrame#thinkingRangeSliderCard { background: #140c1c; border: 1px solid #332042; border-radius: 8px; }"
         )
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(6)
+        lay.setContentsMargins(10, 7, 10, 7)
+        lay.setSpacing(4)
 
         top_row = QHBoxLayout()
-        self.title_label = QLabel("<b>🧠 AI Thinking Range (Minimum Floor &amp; Maximum Ceiling)</b>")
-        self.title_label.setStyleSheet("color: #f0f6fc; font-size: 12.5px; background: transparent;")
+        self.title_label = QLabel("<b>🧠 AI Thinking Range</b>")
+        self.title_label.setWordWrap(True)
+        self.title_label.setMinimumWidth(0)
+        self.title_label.setStyleSheet("color: #f0f6fc; font-size: 12px; background: transparent;")
         self.title_label.setToolTip(
             "Controls which internal model versions the AI is allowed to use.\n"
             "• Left Point (MIN): Prevents the AI from ever defaulting to a lower/dumber model.\n"
@@ -4322,9 +4350,9 @@ class ThinkingRangeSliderWidget(QFrame):
         )
         top_row.addWidget(self.title_label, 1)
 
-        self.lock_single_chk = QCheckBox("Lock to Single Model Version")
+        self.lock_single_chk = QCheckBox("Lock Single Model")
         self.lock_single_chk.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.lock_single_chk.setStyleSheet("color: #e9d5ff; font-size: 11.5px; font-weight: 600; background: transparent;")
+        self.lock_single_chk.setStyleSheet("color: #e9d5ff; font-size: 11px; font-weight: 600; background: transparent;")
         self.lock_single_chk.setToolTip(
             "Tick this box to collapse the bar into a single point so the AI stays strictly locked to one exact model version with zero internal model switching."
         )
@@ -4335,14 +4363,15 @@ class ThinkingRangeSliderWidget(QFrame):
         self.track = ThinkingRangeSliderTrack(self)
         self.track.setToolTip(
             "Drag the MIN (cyan) and MAX (violet) points along the 6 version markings, or click any mark to snap.\n"
-            "Tick 'Lock to Single Model Version' above if you want a single point with no automatic model switching."
+            "Tick 'Lock Single Model' above if you want a single point with no automatic model switching."
         )
         self.track.range_changed.connect(self._on_track_changed)
         lay.addWidget(self.track)
 
         self.explainer_label = QLabel()
         self.explainer_label.setWordWrap(True)
-        self.explainer_label.setStyleSheet("color: #a3b3c6; font-size: 11px; background: transparent;")
+        self.explainer_label.setMinimumWidth(0)
+        self.explainer_label.setStyleSheet("color: #a3b3c6; font-size: 10.5px; background: transparent;")
         lay.addWidget(self.explainer_label)
         self._refresh_explainer()
 
@@ -4379,13 +4408,11 @@ class ThinkingRangeSliderWidget(QFrame):
         hi_txt = labels[hi - 1] if 1 <= hi <= len(labels) else f"Tick {hi}"
         if locked or lo == hi:
             self.explainer_label.setText(
-                f"🔒 <b>Locked to Single Model (Tick {lo}: {lo_txt})</b> — "
-                f"The agent will strictly use this model version on every turn and never switch down or up."
+                f"🔒 <b>Locked (Tick {lo}: {lo_txt})</b> — fixed model, no auto-switching."
             )
         else:
             self.explainer_label.setText(
-                f"⚡ <b>Starts at Tick {lo} ({lo_txt})</b> and prevents defaulting any lower. "
-                f"Automatically steps up to <b>Tick {hi} ({hi_txt})</b> when the discussion turns to law, psychology, science, code, or deep analysis."
+                f"⚡ <b>Tick {lo} ({lo_txt}) → Tick {hi} ({hi_txt})</b> — floor to auto-escalation ceiling."
             )
 
 
@@ -4396,16 +4423,17 @@ class MemoryDepthSliderTrack(QWidget):
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.setMinimumHeight(74)
-        self.setMinimumWidth(420)
+        self.setMinimumHeight(46)
+        self.setMinimumWidth(240)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
         self._pos = 1  # 0..3 ('short', 'moderate', 'deep', 'unlimited')
         self._stops = [
-            ("short", "15–20m Short\n(Last 15 turns)"),
-            ("moderate", "30–45m Moderate\n(Last 35 turns)"),
-            ("deep", "1–2h Deep\n(Last 80 turns)"),
-            ("unlimited", "∞ Unlimited\n(Zero Amnesia)"),
+            ("short", "15–20m"),
+            ("moderate", "30–45m"),
+            ("deep", "1–2h"),
+            ("unlimited", "∞ Unlimited"),
         ]
 
     def set_slug(self, slug: str, *, emit_signal: bool = False) -> None:
@@ -4426,12 +4454,12 @@ class MemoryDepthSliderTrack(QWidget):
         return self._stops[self._pos][0]
 
     def _stop_x(self, idx: int) -> float:
-        pad_x = 54.0
+        pad_x = 28.0
         usable_w = max(80.0, float(self.width()) - pad_x * 2.0)
         return pad_x + (usable_w * max(0, min(3, idx)) / 3.0)
 
     def _x_to_nearest_idx(self, x_pos: float) -> int:
-        pad_x = 54.0
+        pad_x = 28.0
         usable_w = max(80.0, float(self.width()) - pad_x * 2.0)
         norm = max(0.0, min(1.0, (float(x_pos) - pad_x) / usable_w))
         return int(round(norm * 3.0))
@@ -4457,12 +4485,13 @@ class MemoryDepthSliderTrack(QWidget):
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        track_y = 20.0
+        w = max(160.0, float(self.width()))
+        track_y = 16.0
         x0 = self._stop_x(0)
         x3 = self._stop_x(3)
         x_cur = self._stop_x(self._pos)
 
-        painter.setPen(QPen(QColor("#475569"), 2.4))
+        painter.setPen(QPen(QColor("#475569"), 2.2))
         painter.drawLine(QPointF(x0, track_y), QPointF(x3, track_y))
 
         if x_cur > x0:
@@ -4471,34 +4500,39 @@ class MemoryDepthSliderTrack(QWidget):
             grad.setColorAt(1.0, QColor(192, 132, 252, 235))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(grad)
-            painter.drawRoundedRect(QRectF(x0, track_y - 4.5, x_cur - x0, 9.0), 4.5, 4.5)
+            painter.drawRoundedRect(QRectF(x0, track_y - 4.0, x_cur - x0, 8.0), 4.0, 4.0)
 
         lbl_font = QFont("Segoe UI", 8)
         painter.setFont(lbl_font)
+        slot_w = max(56.0, (w - 8.0) / 4.0)
         for idx, (_slug, lbl_txt) in enumerate(self._stops):
             sx = self._stop_x(idx)
             active = (idx <= self._pos)
-            painter.setPen(QPen(QColor("#94a3b8" if active else "#475569"), 1.5))
-            painter.drawLine(QPointF(sx, track_y + 5.0), QPointF(sx, track_y + 14.0))
+            painter.setPen(QPen(QColor("#94a3b8" if active else "#475569"), 1.3))
+            painter.drawLine(QPointF(sx, track_y + 4.5), QPointF(sx, track_y + 10.0))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor("#38bdf8" if active else "#64748b"))
-            painter.drawEllipse(QPointF(sx, track_y), 4.5, 4.5)
+            painter.drawEllipse(QPointF(sx, track_y), 3.8, 3.8)
             painter.setPen(QColor("#f8fafc" if idx == self._pos else "#94a3b8"))
-            painter.drawText(
-                QRectF(sx - 56.0, track_y + 16.0, 112.0, 38.0),
-                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
-                lbl_txt,
-            )
+            if idx == 0:
+                bx, bw, align = 2.0, min(slot_w, w - 4.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
+            elif idx == 3:
+                bw = min(slot_w + 14.0, w - 4.0)
+                bx, align = max(2.0, w - bw - 2.0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop
+            else:
+                bx = max(2.0, min(w - slot_w - 2.0, sx - slot_w * 0.5))
+                bw, align = slot_w, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop
+            painter.drawText(QRectF(bx, track_y + 12.0, bw, 20.0), align, lbl_txt)
 
-        glow = QRadialGradient(QPointF(x_cur, track_y), 15.0)
+        glow = QRadialGradient(QPointF(x_cur, track_y), 13.0)
         glow.setColorAt(0.0, QColor(56, 232, 255, 185))
         glow.setColorAt(1.0, QColor(56, 232, 255, 0))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(glow)
-        painter.drawEllipse(QPointF(x_cur, track_y), 15.0, 15.0)
-        painter.setPen(QPen(QColor("#ffffff"), 2.0))
+        painter.drawEllipse(QPointF(x_cur, track_y), 13.0, 13.0)
+        painter.setPen(QPen(QColor("#ffffff"), 1.8))
         painter.setBrush(QColor("#38e8ff" if self._pos < 3 else "#c084fc"))
-        painter.drawEllipse(QPointF(x_cur, track_y), 7.5, 7.5)
+        painter.drawEllipse(QPointF(x_cur, track_y), 6.5, 6.5)
         painter.end()
 
 
@@ -4510,16 +4544,19 @@ class MemoryDepthSliderWidget(QFrame):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("memoryDepthSliderCard")
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setStyleSheet(
-            "QFrame#memoryDepthSliderCard { background: #140c1c; border: 1px solid #332042; border-radius: 10px; }"
+            "QFrame#memoryDepthSliderCard { background: #140c1c; border: 1px solid #332042; border-radius: 8px; }"
         )
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(6)
+        lay.setContentsMargins(10, 7, 10, 7)
+        lay.setSpacing(4)
 
         top_row = QHBoxLayout()
-        self.title_label = QLabel("<b>🏛 Conversation Memory Depth (How Long Before Old Turns Roll Off)</b>")
-        self.title_label.setStyleSheet("color: #f0f6fc; font-size: 12.5px; background: transparent;")
+        self.title_label = QLabel("<b>🏛 Memory Depth</b>")
+        self.title_label.setMinimumWidth(0)
+        self.title_label.setStyleSheet("color: #f0f6fc; font-size: 12px; background: transparent;")
         self.title_label.setToolTip(
             "Controls how much active conversation history is remembered during a chat before older exchanges roll off.\n"
             "• 15–20m Short (Last 15 turns): Fast & low token cost for quick chats.\n"
@@ -4530,7 +4567,7 @@ class MemoryDepthSliderWidget(QFrame):
         top_row.addWidget(self.title_label, 1)
 
         self.badge_label = QLabel()
-        self.badge_label.setStyleSheet("color: #38e8ff; font-size: 11.5px; font-weight: 700; background: transparent;")
+        self.badge_label.setStyleSheet("color: #38e8ff; font-size: 11px; font-weight: 700; background: transparent;")
         top_row.addWidget(self.badge_label)
         lay.addLayout(top_row)
 
@@ -4541,7 +4578,8 @@ class MemoryDepthSliderWidget(QFrame):
 
         self.explainer_label = QLabel()
         self.explainer_label.setWordWrap(True)
-        self.explainer_label.setStyleSheet("color: #a3b3c6; font-size: 11px; background: transparent;")
+        self.explainer_label.setMinimumWidth(0)
+        self.explainer_label.setStyleSheet("color: #a3b3c6; font-size: 10.5px; background: transparent;")
         lay.addWidget(self.explainer_label)
         self._refresh_explainer()
 
@@ -4561,5 +4599,5 @@ class MemoryDepthSliderWidget(QFrame):
         pos = memory_depth_slug_to_slider_pos(self.track.current_slug())
         stop = VOICE_MEMORY_DEPTH_STOPS[pos]
         self.badge_label.setText(str(stop["short_label"]))
-        self.explainer_label.setText(f"<b>{stop['title']}:</b> {stop['fine_print']}")
+        self.explainer_label.setText(f"<b>{stop['title']}</b> — {stop['fine_print']}")
 

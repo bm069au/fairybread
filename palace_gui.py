@@ -2909,82 +2909,139 @@ class ManageAIsDialog(QDialog):
         return w, lay
 
     def _polish_settings_forms_and_combos(self):
-        """Apply LibreOffice Options tidy form widths, compact left-aligned controls, and clean combos without stretching across the dialog."""
-        def _cap_control_widget(w: QWidget) -> None:
-            if isinstance(w, QComboBox):
-                def _fit_combo_to_active_text(cb: QComboBox = w) -> None:
-                    max_len = max(
-                        [len(cb.currentText() or "")]
-                        + [len(cb.itemText(i) or "") for i in range(cb.count())]
-                    )
-                    icon_pad = 20 if any(not cb.itemIcon(i).isNull() for i in range(min(cb.count(), 3))) else 0
-                    req_c = max(140, min(520, int(max_len * 6.6 + 28 + icon_pad)))
-                    cb.setFixedWidth(req_c)
+        """Enforce uniform strict-grid box widths, non-clipping shrinking, and clean multi-widget Bento rows."""
+        STD_CTRL_W = 360
+        SPLIT_CTRL_W = 285
 
-                w.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-                w.setMinimumContentsLength(6)
-                w.setMinimumHeight(25)
-                w.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-                _fit_combo_to_active_text(w)
-                if not getattr(w, "_libre_width_hooked", False):
-                    w._libre_width_hooked = True
-                    w.currentTextChanged.connect(lambda _t, cb=w: _fit_combo_to_active_text(cb))
-                    w.currentIndexChanged.connect(lambda _i, cb=w: _fit_combo_to_active_text(cb))
-                    mdl = w.model()
-                    if mdl is not None:
-                        mdl.rowsInserted.connect(lambda *_a, cb=w: _fit_combo_to_active_text(cb))
-                        mdl.rowsRemoved.connect(lambda *_a, cb=w: _fit_combo_to_active_text(cb))
-                view = w.view()
-                if view is not None:
-                    view.setTextElideMode(Qt.TextElideMode.ElideNone)
+        def _configure_combo(cb: QComboBox, max_w: int) -> None:
+            cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(2)
+            cb.setMinimumHeight(25)
+            cb.setMinimumWidth(0)
+            cb.setMaximumWidth(max_w)
+            cb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            view = cb.view()
+            if view is not None:
+                view.setTextElideMode(Qt.TextElideMode.ElideNone)
+                try:
+                    max_len = max(
+                        [len(cb.currentText() or '')]
+                        + [len(cb.itemText(i) or '') for i in range(cb.count())]
+                    )
+                    popup_w = max(max_w, min(560, int(max_len * 6.8 + 44)))
+                    view.setMinimumWidth(popup_w)
+                except Exception:
+                    pass
+
+        def _cap_control_widget(w: QWidget, target_w: int = STD_CTRL_W) -> None:
+            if isinstance(w, QComboBox):
+                _configure_combo(w, target_w)
             elif isinstance(w, QLineEdit):
                 if isinstance(w.parentWidget(), (QSpinBox, QDoubleSpinBox, QComboBox)):
                     return
-                tooltip_txt = (f"{w.toolTip()} {w.placeholderText()}").lower()
-                is_wide = isinstance(w, LocationAutocompleteLineEdit) or any(k in tooltip_txt for k in ('path', 'folder', 'directory', 'key', 'url', 'endpoint', 'override', 'password', 'token', 'email', 'gmail', 'vault', 'location', 'city', 'suburb', 'postcode', 'adelaide'))
-                w.setMinimumWidth(max(w.minimumWidth(), 360 if isinstance(w, LocationAutocompleteLineEdit) else (220 if is_wide else 130)))
-                w.setMaximumWidth(480 if isinstance(w, LocationAutocompleteLineEdit) else (420 if is_wide else 250))
+                w.setMinimumWidth(0)
+                w.setMaximumWidth(target_w)
                 w.setMinimumHeight(25)
-                w.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+                w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
-                w.setMaximumWidth(130)
+                w.setMinimumWidth(0)
+                w.setMaximumWidth(110)
                 w.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            elif isinstance(w, QSlider):
+                w.setMinimumWidth(80)
+                w.setMaximumWidth(max(120, target_w - 84))
+                w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             elif isinstance(w, QCheckBox):
+                w.setMinimumWidth(0)
                 w.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
             elif isinstance(w, (QPushButton, QToolButton)):
-                if w.maximumWidth() > 240:
-                    w.setMaximumWidth(220)
+                if w.maximumWidth() > 220:
+                    w.setMaximumWidth(200)
                 w.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
             elif isinstance(w, QTextEdit):
+                w.setMinimumWidth(0)
                 if bool(w.property('fullWidthPhraseBox')):
-                    w.setMinimumWidth(260)
                     w.setMaximumWidth(16777215)
                     w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-                elif w.maximumWidth() > 540:
-                    w.setMaximumWidth(520)
+                else:
+                    w.setMaximumWidth(target_w)
+                    w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
-        def _cap_layout_items(lay_obj) -> None:
+        def _collect_row_widgets(lay_obj, out: list[QWidget]) -> None:
             if lay_obj is None:
                 return
-            has_stretch = False
-            has_expanding_phrase_box = False
             for i in range(lay_obj.count()):
                 it = lay_obj.itemAt(i)
                 if it is None:
                     continue
                 if it.widget() is not None:
-                    if bool(it.widget().property('fullWidthPhraseBox')):
-                        has_expanding_phrase_box = True
-                    _cap_control_widget(it.widget())
+                    out.append(it.widget())
                 elif it.layout() is not None:
-                    _cap_layout_items(it.layout())
-                elif it.spacerItem() is not None:
-                    has_stretch = True
-            if isinstance(lay_obj, QHBoxLayout) and not has_stretch and not has_expanding_phrase_box:
+                    _collect_row_widgets(it.layout(), out)
+
+        def _has_stretch(lay_obj) -> bool:
+            if lay_obj is None:
+                return False
+            for i in range(lay_obj.count()):
+                it = lay_obj.itemAt(i)
+                if it is not None and it.spacerItem() is not None:
+                    return True
+            return False
+
+        def _cap_field_layout(lay_obj, target_w: int) -> None:
+            if lay_obj is None:
+                return
+            if isinstance(lay_obj, QVBoxLayout):
+                for i in range(lay_obj.count()):
+                    it = lay_obj.itemAt(i)
+                    if it is None:
+                        continue
+                    if it.widget() is not None:
+                        _cap_control_widget(it.widget(), target_w)
+                    elif it.layout() is not None:
+                        _cap_field_layout(it.layout(), target_w)
+                return
+
+            widgets: list[QWidget] = []
+            _collect_row_widgets(lay_obj, widgets)
+            visible_ctrls = [w for w in widgets if not w.isHidden()]
+            expand_boxes = [w for w in visible_ctrls if isinstance(w, (QComboBox, QLineEdit, QTextEdit))]
+            compact_btns = [w for w in visible_ctrls if isinstance(w, (QPushButton, QToolButton, QSpinBox, QDoubleSpinBox))]
+            sliders = [w for w in visible_ctrls if isinstance(w, QSlider)]
+            spacing = max(4, lay_obj.spacing() if lay_obj.spacing() >= 0 else 6)
+
+            for b in compact_btns:
+                _cap_control_widget(b, target_w)
+            for s in sliders:
+                _cap_control_widget(s, target_w)
+            for w in visible_ctrls:
+                if w not in expand_boxes and w not in compact_btns and w not in sliders:
+                    _cap_control_widget(w, target_w)
+
+            if expand_boxes:
+                btn_reserve = sum(min(130, max(58, b.sizeHint().width())) for b in compact_btns)
+                gaps = spacing * max(0, len(visible_ctrls) - 1)
+                avail_for_boxes = max(140, target_w - btn_reserve - gaps)
+                per_box_w = max(96, avail_for_boxes // len(expand_boxes))
+                for box in expand_boxes:
+                    _cap_control_widget(box, per_box_w)
+
+            if isinstance(lay_obj, QHBoxLayout) and not _has_stretch(lay_obj):
                 lay_obj.addStretch(1)
 
+        def _is_in_split_card(form: QFormLayout) -> bool:
+            pw = form.parentWidget()
+            while pw is not None:
+                if pw.objectName() == 'profileRightCard':
+                    return True
+                pw = pw.parentWidget()
+            return False
+
         for form in self.findChildren(QFormLayout):
-            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
+            in_split = _is_in_split_card(form)
+            lbl_w = 122 if in_split else 165
+            ctrl_w = SPLIT_CTRL_W if in_split else STD_CTRL_W
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
             form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
@@ -2993,32 +3050,53 @@ class ManageAIsDialog(QDialog):
             for row in range(form.rowCount()):
                 lbl_item = form.itemAt(row, QFormLayout.ItemRole.LabelRole)
                 if lbl_item is not None and lbl_item.widget() is not None:
-                    lbl_w = lbl_item.widget()
-                    lbl_w.setFixedWidth(165)
-                    if isinstance(lbl_w, QLabel) and not lbl_w.wordWrap():
-                        lbl_w.setWordWrap(True)
+                    lbl_w_item = lbl_item.widget()
+                    lbl_w_item.setFixedWidth(lbl_w)
+                    if isinstance(lbl_w_item, QLabel) and not lbl_w_item.wordWrap():
+                        lbl_w_item.setWordWrap(True)
                 fld_item = form.itemAt(row, QFormLayout.ItemRole.FieldRole)
                 if fld_item is not None:
                     if fld_item.widget() is not None:
-                        _cap_control_widget(fld_item.widget())
+                        fw_item = fld_item.widget()
+                        if type(fw_item) is QWidget and fw_item.layout() is not None:
+                            _cap_field_layout(fw_item.layout(), ctrl_w)
+                        else:
+                            _cap_control_widget(fw_item, ctrl_w)
                     elif fld_item.layout() is not None:
-                        _cap_layout_items(fld_item.layout())
+                        _cap_field_layout(fld_item.layout(), ctrl_w)
 
         for lbl in self.pages.findChildren(QLabel):
-            if lbl.minimumWidth() == 0 and lbl.maximumWidth() > 220 and len(lbl.text()) > 24:
+            lbl.setMinimumWidth(0)
+            if lbl.maximumWidth() > 200 and len(lbl.text()) > 24:
                 lbl.setWordWrap(True)
             st_low = (lbl.styleSheet() or '').lower()
             if 'color:#c9d1d9' in st_low.replace(' ', '') or 'color:#e6edf3' in st_low.replace(' ', ''):
                 lbl.setStyleSheet('')
 
         for w_ctrl in self.pages.findChildren(QWidget):
-            if isinstance(w_ctrl, (QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox, QPushButton, QToolButton, QTextEdit)):
-                _cap_control_widget(w_ctrl)
+            if isinstance(w_ctrl, QComboBox):
+                _configure_combo(w_ctrl, min(w_ctrl.maximumWidth(), STD_CTRL_W))
+            elif isinstance(w_ctrl, QLineEdit):
+                if not isinstance(w_ctrl.parentWidget(), (QSpinBox, QDoubleSpinBox, QComboBox)):
+                    w_ctrl.setMinimumWidth(0)
+                    if w_ctrl.maximumWidth() > STD_CTRL_W:
+                        w_ctrl.setMaximumWidth(STD_CTRL_W)
+            elif isinstance(w_ctrl, (QSpinBox, QDoubleSpinBox)):
+                if w_ctrl.maximumWidth() > 130:
+                    w_ctrl.setMaximumWidth(120)
+            elif isinstance(w_ctrl, (QPushButton, QToolButton)):
+                if w_ctrl.maximumWidth() > 240:
+                    w_ctrl.setMaximumWidth(220)
+            elif isinstance(w_ctrl, QTextEdit):
+                w_ctrl.setMinimumWidth(0)
+                if not bool(w_ctrl.property('fullWidthPhraseBox')) and w_ctrl.maximumWidth() > STD_CTRL_W:
+                    w_ctrl.setMaximumWidth(STD_CTRL_W)
             elif isinstance(w_ctrl, QTableWidget):
                 w_ctrl.setStyleSheet('')
                 if w_ctrl.maximumWidth() > 680:
                     w_ctrl.setMaximumWidth(640)
             elif isinstance(w_ctrl, QFrame):
+                w_ctrl.setMinimumWidth(0)
                 st_f = (w_ctrl.styleSheet() or '').lower().replace(' ', '')
                 if 'background:#0d1117' in st_f or 'background:#161b22' in st_f:
                     w_ctrl.setStyleSheet('')
@@ -3699,9 +3777,9 @@ class ManageAIsDialog(QDialog):
         form1.addRow('Primary Synthesizer:', self.ad_synth_combo)
         c_lay.addLayout(form1)
 
-        self.ad_smart_routing_check = QCheckBox('Hybrid / Smart Intent Routing (Auto-route fast AIs vs. specialists)')
+        self.ad_smart_routing_check = QCheckBox('Hybrid / Smart Intent Routing')
         self.ad_smart_routing_check.setChecked(bool(ad_cfg.get('smart_routing', True)))
-        self.ad_smart_routing_check.setToolTip('Uses 2 fast AIs for quick lookups and 3–4 specialists for coding/graphics instead of waking all AIs on every prompt')
+        self.ad_smart_routing_check.setToolTip('Auto-route fast AIs vs. specialists: uses 2 fast AIs for quick lookups and 3–4 specialists for coding/graphics instead of waking all AIs on every prompt')
         c_lay.addWidget(self.ad_smart_routing_check)
 
         self.ad_inline_status_check = QCheckBox('Show inline AI status && failover notices in chat')
@@ -3844,7 +3922,7 @@ class ManageAIsDialog(QDialog):
         hb_lay = QHBoxLayout(hb_row)
         hb_lay.setContentsMargins(0, 0, 0, 0)
         hb_lay.setSpacing(10)
-        self.ad_heartbeat_check = QCheckBox('Enable Server Heartbeat & Socket Liveness Detection')
+        self.ad_heartbeat_check = QCheckBox('Enable Server Heartbeat & Liveness')
         self.ad_heartbeat_check.setChecked(bool(ad_cfg.get('heartbeat_enabled', True)))
         self.ad_heartbeat_check.setToolTip(
             'Monitors active socket/process liveness every interval so deep-thinking AIs can run for 10+ minutes or hours without timing out, while dead connections or HTTP errors fail immediately.'
@@ -4467,22 +4545,19 @@ class ManageAIsDialog(QDialog):
         bc_sub.setStyleSheet('font-size: 12px; color: #8b949e;')
         bc_lay.addWidget(bc_sub)
 
-        # Single-Agent Voice Profile Selector + New / Save / Delete buttons
+        # Single-Agent Voice Profile Selector + New / Save / Delete buttons (aligned in b_form)
+        b_form = QFormLayout()
         vprof_row = QHBoxLayout()
         vprof_row.setSpacing(6)
-        vprof_lbl = QLabel('<b>Voice Profile (1 AI):</b>')
-        vprof_lbl.setToolTip('Select a Single-Agent Voice Profile (Light & Fast, Moderate Conversation, Rocket Scientist, Moderate + Unlimited, or your custom profiles)')
-        vprof_row.addWidget(vprof_lbl)
-
         self.voice_profile_combo = QComboBox()
-        self.voice_profile_combo.setMinimumWidth(240)
+        self.voice_profile_combo.setMinimumWidth(0)
         self.voice_profile_combo.setToolTip(
             'Choose your Single-Agent Voice Profile (never called a Squad). '
             'You can switch between these profiles anytime from the Voice Window dropdown.'
         )
         vprof_row.addWidget(self.voice_profile_combo, 1)
 
-        new_vprof_btn = QPushButton('+ New Profile…')
+        new_vprof_btn = QPushButton('+ New…')
         new_vprof_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         new_vprof_btn.setToolTip('Create a new custom Single-Agent Voice Profile with your chosen Thinking Range and Memory Depth')
         vprof_row.addWidget(new_vprof_btn)
@@ -4491,9 +4566,7 @@ class ManageAIsDialog(QDialog):
         del_vprof_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         del_vprof_btn.setToolTip('Delete the selected custom Single-Agent Voice Profile (built-in profiles cannot be deleted)')
         vprof_row.addWidget(del_vprof_btn)
-        bc_lay.addLayout(vprof_row)
-
-        b_form = QFormLayout()
+        b_form.addRow('Voice Profile (1 AI):', vprof_row)
         all_brain_keys = ['gemini', 'openai', 'xai', 'deepseek', 'groq', 'qwen', 'cohere', 'mistral', 'cerebras', 'openrouter']
         self.voice_llm_combo = QComboBox()
         self.voice_llm_combo.setToolTip(
@@ -4554,7 +4627,7 @@ class ManageAIsDialog(QDialog):
 
         # Default-ON Memory Palace & Personal User Profile checkboxes
         self.voice_palace_access_check = QCheckBox(
-            'Access Shared Memory Palace (Read & save durable facts — ON by default for every agent)',
+            'Access Shared Memory Palace (ON by default)',
             checked=bool(v_cfg.get('voice_memory_palace_access', True)),
         )
         self.voice_palace_access_check.setToolTip(
@@ -4563,7 +4636,7 @@ class ManageAIsDialog(QDialog):
         bc_lay.addWidget(self.voice_palace_access_check)
 
         self.voice_profile_access_check = QCheckBox(
-            'Access & Evolve Personal User Profile (Read & store user profile information — ON by default)',
+            'Access & Evolve Personal User Profile (ON by default)',
             checked=bool(v_cfg.get('voice_user_profile_access', True)),
         )
         self.voice_profile_access_check.setToolTip(
@@ -4708,14 +4781,14 @@ class ManageAIsDialog(QDialog):
         squad_gate_row = QHBoxLayout()
         squad_gate_row.setSpacing(8)
         self.main_multi_ai_voice_check = QCheckBox(
-            'Enable Multi-Agent Squad Discussion (Talk to 2+ AIs at the same time — Squads greyed out until ticked)',
+            'Enable Multi-Agent Squads (2+ AIs)',
             checked=bool(v_cfg.get('multi_ai_voice_enabled', False)),
         )
         self.main_multi_ai_voice_check.setToolTip(
             'By default, Voice Mode talks to only 1 Single-Agent Voice Profile. '
             'Tick this box to unlock Multi-Agent Voice Squads (2–4 AIs talking together).'
         )
-        self.open_voice_squads_tab_btn = QPushButton('👥 Configure Multi-Agent Squads →')
+        self.open_voice_squads_tab_btn = QPushButton('👥 Configure Squads →')
         self.open_voice_squads_tab_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.open_voice_squads_tab_btn.setEnabled(bool(v_cfg.get('multi_ai_voice_enabled', False)))
         self.open_voice_squads_tab_btn.setToolTip('Open the Multi-Agent Voice Squads builder (enabled when Multi-Agent Squad Discussion is ticked)')
@@ -6066,7 +6139,7 @@ class ManageAIsDialog(QDialog):
 
         top_q_row = QHBoxLayout()
         self.multi_ai_voice_check = QCheckBox(
-            'Enable Multi-Agent Squad Discussion (2+ AIs at the same time)',
+            'Enable Multi-Agent Squads (2+ AIs)',
             checked=bool(v_cfg.get('multi_ai_voice_enabled', False)),
         )
         self.multi_ai_voice_check.setToolTip(
@@ -6099,23 +6172,27 @@ class ManageAIsDialog(QDialog):
         # Quick "Insert Existing Profile into Squad" bar
         insert_prof_row = QHBoxLayout()
         insert_prof_row.setSpacing(6)
-        ins_lbl = QLabel('<b>Insert Profile into Squad:</b>')
+        ins_lbl = QLabel('<b>Insert Profile:</b>')
         ins_lbl.setToolTip('Pick any Single-Agent Voice Profile and assign it to a seat in this Multi-Agent Squad')
         insert_prof_row.addWidget(ins_lbl)
 
         self.squad_insert_profile_combo = QComboBox()
+        self.squad_insert_profile_combo.setMinimumWidth(0)
+        self.squad_insert_profile_combo.setMaximumWidth(230)
         self.squad_insert_profile_combo.setToolTip('Select an existing Single-Agent Voice Profile to insert into the Squad')
         for pid_k, p_entry in self._voice_profiles_data.items():
             self.squad_insert_profile_combo.addItem(str(p_entry.get('label', pid_k)), pid_k)
         insert_prof_row.addWidget(self.squad_insert_profile_combo, 1)
 
         self.squad_insert_seat_combo = QComboBox()
+        self.squad_insert_seat_combo.setMinimumWidth(0)
+        self.squad_insert_seat_combo.setMaximumWidth(130)
         self.squad_insert_seat_combo.setToolTip('Which seat in the Multi-Agent Squad to place this profile into')
         for s_i, s_nm in ((0, 'Seat 1 (Lead AI)'), (1, 'Seat 2 (2nd AI)'), (2, 'Seat 3 (3rd AI)'), (3, 'Seat 4 (4th AI)')):
             self.squad_insert_seat_combo.addItem(s_nm, s_i)
         insert_prof_row.addWidget(self.squad_insert_seat_combo)
 
-        insert_prof_btn = QPushButton('＋ Insert into Squad')
+        insert_prof_btn = QPushButton('＋ Insert')
         insert_prof_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         insert_prof_btn.setToolTip('Apply the selected Voice Profile (and its model tier / persona) into the chosen Squad seat')
         insert_prof_row.addWidget(insert_prof_btn)
@@ -6164,11 +6241,13 @@ class ManageAIsDialog(QDialog):
             sp_idx = prov_cb.findData(cur_sp)
             if sp_idx >= 0:
                 prov_cb.setCurrentIndex(sp_idx)
-            prov_cb.setMinimumWidth(122)
+            prov_cb.setMinimumWidth(0)
+            prov_cb.setMaximumWidth(200)
             row_a.addWidget(prov_cb, 1)
 
             voice_cb = QComboBox()
-            voice_cb.setMinimumWidth(100)
+            voice_cb.setMinimumWidth(0)
+            voice_cb.setMaximumWidth(180)
             voice_cb.setToolTip('Distinct speaking voice for this seat so you recognize who is talking immediately')
             for vid, vlbl in OPENAI_TTS_VOICES:
                 voice_cb.addItem(vlbl.split('—', 1)[0].strip(), vid)
@@ -6176,10 +6255,11 @@ class ManageAIsDialog(QDialog):
             sv_idx = voice_cb.findData(cur_sv)
             if sv_idx >= 0:
                 voice_cb.setCurrentIndex(sv_idx)
-            row_a.addWidget(voice_cb, 0)
+            row_a.addWidget(voice_cb, 1)
 
             shape_cb = QComboBox()
-            shape_cb.setMinimumWidth(182)
+            shape_cb.setMinimumWidth(0)
+            shape_cb.setMaximumWidth(210)
             shape_cb.setToolTip('3D Avatar geometric shape for this AI seat')
             for sid, slbl in AVATAR_SHAPES:
                 shape_cb.addItem(slbl, sid)
@@ -6187,10 +6267,10 @@ class ManageAIsDialog(QDialog):
             sh_i = shape_cb.findData(cur_sh)
             if sh_i >= 0:
                 shape_cb.setCurrentIndex(sh_i)
-            row_a.addWidget(shape_cb, 2)
 
             pal_cb = QComboBox()
-            pal_cb.setMinimumWidth(155)
+            pal_cb.setMinimumWidth(0)
+            pal_cb.setMaximumWidth(210)
             pal_cb.setToolTip('3D Avatar glow color palette for this AI seat')
             for pid_c, plbl_c in AVATAR_PALETTES:
                 pal_cb.addItem(plbl_c, pid_c)
@@ -6198,7 +6278,6 @@ class ManageAIsDialog(QDialog):
             pal_i = pal_cb.findData(cur_pal)
             if pal_i >= 0:
                 pal_cb.setCurrentIndex(pal_i)
-            row_a.addWidget(pal_cb, 1)
             sb_v.addLayout(row_a)
 
             row_b = QHBoxLayout()
@@ -6209,6 +6288,8 @@ class ManageAIsDialog(QDialog):
             row_b.addWidget(spacer_lbl)
 
             persona_cb = QComboBox()
+            persona_cb.setMinimumWidth(0)
+            persona_cb.setMaximumWidth(220)
             persona_cb.setToolTip('Roleplay Persona attached to this AI seat')
             for pid_p, p_obj in personas_map.items():
                 persona_cb.addItem(str(p_obj.get('label') or pid_p), pid_p)
@@ -6219,17 +6300,29 @@ class ManageAIsDialog(QDialog):
             row_b.addWidget(persona_cb, 2)
 
             model_ed = QLineEdit(str(s_data.get('model') or ''))
+            model_ed.setMinimumWidth(0)
             model_ed.setMaximumWidth(120)
             model_ed.setPlaceholderText('Model (fast)')
             model_ed.setToolTip('Optional pinned model for this seat (e.g. gpt-6-luna, gpt-6.2-sol, deepseek-chat, gemini-4-hydrogen)')
-            row_b.addWidget(model_ed)
+            row_b.addWidget(model_ed, 1)
 
             speaker_ed = QLineEdit(str(s_data.get('speaker_name') or ''))
+            speaker_ed.setMinimumWidth(0)
             speaker_ed.setMaximumWidth(105)
             speaker_ed.setPlaceholderText('Name')
             speaker_ed.setToolTip('Speaker name used at the table (peers address each other by this name)')
-            row_b.addWidget(speaker_ed)
+            row_b.addWidget(speaker_ed, 1)
             sb_v.addLayout(row_b)
+
+            row_c = QHBoxLayout()
+            row_c.setSpacing(6)
+            av_lbl = QLabel('3D Avatar:')
+            av_lbl.setFixedWidth(74)
+            av_lbl.setStyleSheet('border:none; font-size:11.5px; color:#8b949e;')
+            row_c.addWidget(av_lbl)
+            row_c.addWidget(shape_cb, 1)
+            row_c.addWidget(pal_cb, 1)
+            sb_v.addLayout(row_c)
 
             def _on_slot_persona_picked(_i=0, _pcb=persona_cb, _provcb=prov_cb, _vcb=voice_cb, _sed=speaker_ed, _shcb=shape_cb, _palcb=pal_cb):
                 if getattr(self, '_loading_voice_cast_ui', False):
@@ -6358,6 +6451,8 @@ class ManageAIsDialog(QDialog):
         preset_row = QHBoxLayout()
         preset_row.setSpacing(6)
         self.voice_preset_manage_combo = QComboBox()
+        self.voice_preset_manage_combo.setMinimumWidth(0)
+        self.voice_preset_manage_combo.setMaximumWidth(340)
         self.voice_preset_manage_combo.setToolTip('Multi-Agent Voice Squads (includes OpenRouter Multi-AI Demo Squad by default)')
         save_preset_btn = QPushButton('+ Save Squad…')
         save_preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -6869,23 +6964,21 @@ class ManageAIsDialog(QDialog):
         badge_form.addRow('Background Areas:', self.bg_placement_combo)
 
         wash_row = QHBoxLayout()
+        wash_row.setSpacing(6)
         self.bg_washout_slider = QSlider(Qt.Orientation.Horizontal)
         self.bg_washout_slider.setRange(60, 96)
         self.bg_washout_slider.setValue(int(ui_cfg.get('bg_washout_percent', 90)))
-        self.bg_washout_slider.setMaximumWidth(200)
         self.bg_washout_slider.setToolTip('Higher washout blends more of the solid theme color over the picture (60–96%; 82% shows picture art clearly)')
         self.bg_washout_spin = QSpinBox()
         self.bg_washout_spin.setRange(60, 96)
         self.bg_washout_spin.setSuffix('%')
         self.bg_washout_spin.setValue(self.bg_washout_slider.value())
-        self.bg_washout_spin.setFixedWidth(78)
+        self.bg_washout_spin.setFixedWidth(74)
         self.bg_washout_spin.setKeyboardTracking(False)
         self.bg_washout_lbl = QLabel(f"{self.bg_washout_slider.value()}% washout")
-        self.bg_washout_lbl.setMinimumWidth(92)
-        wash_row.addWidget(self.bg_washout_slider)
+        self.bg_washout_lbl.hide()
+        wash_row.addWidget(self.bg_washout_slider, 1)
         wash_row.addWidget(self.bg_washout_spin)
-        wash_row.addWidget(self.bg_washout_lbl)
-        wash_row.addStretch(1)
         badge_form.addRow('Washout Strength:', wash_row)
 
         pic_row = QHBoxLayout()
@@ -7696,81 +7789,80 @@ class ManageAIsDialog(QDialog):
         svc_hdr.setTextFormat(Qt.TextFormat.RichText)
         svc_lay.addWidget(svc_hdr)
 
+        svc_form = QFormLayout()
         svc_top_row = QHBoxLayout()
-        svc_top_row.setSpacing(8)
-        svc_top_row.addWidget(QLabel('<b>Service / App:</b>'))
+        svc_top_row.setSpacing(6)
         self.service_connector_combo = QComboBox()
+        self.service_connector_combo.setMinimumWidth(0)
         self.service_connector_combo.setToolTip('Choose which external app or service API key to configure (e.g. Jellyfin Media Server)')
         for sid, meta in SERVICE_CONNECTOR_CATALOG.items():
             self.service_connector_combo.addItem(str(meta.get('display_name') or sid), sid)
         svc_top_row.addWidget(self.service_connector_combo, 1)
 
-        self.service_connector_enabled_check = QCheckBox('Enable for AI Tools')
+        self.service_connector_enabled_check = QCheckBox('Enable')
         self.service_connector_enabled_check.setChecked(True)
         self.service_connector_enabled_check.setToolTip('Allow Fairybread AIs to query or trigger this service locally when you ask')
         svc_top_row.addWidget(self.service_connector_enabled_check)
 
-        self.service_open_portal_btn = QPushButton('🔑 Open Keys Page ↗')
+        self.service_open_portal_btn = QPushButton('🔑 Keys ↗')
         self.service_open_portal_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.service_open_portal_btn.setToolTip('Open the API keys dashboard for this service in your web browser (e.g. localhost:8096/#/dashboard/keys)')
         self.service_open_portal_btn.clicked.connect(self._open_selected_service_key_portal)
         svc_top_row.addWidget(self.service_open_portal_btn)
-        svc_lay.addLayout(svc_top_row)
+        svc_form.addRow('Service / App:', svc_top_row)
 
         self.service_connector_desc_label = QLabel('')
         self.service_connector_desc_label.setWordWrap(True)
         self.service_connector_desc_label.setStyleSheet('color: #8b949e; font-size: 11.5px;')
-        svc_lay.addWidget(self.service_connector_desc_label)
+        svc_form.addRow('', self.service_connector_desc_label)
 
         # Custom Service Name + Auth Header row (shown only for custom_1 / custom_2 / custom_3)
         self.service_custom_row_widget = QWidget()
         cust_row = QHBoxLayout(self.service_custom_row_widget)
         cust_row.setContentsMargins(0, 0, 0, 0)
-        cust_row.setSpacing(8)
-        cust_row.addWidget(QLabel('Custom Name:'))
+        cust_row.setSpacing(6)
         self.service_custom_name_edit = QLineEdit()
-        self.service_custom_name_edit.setPlaceholderText('e.g. Sonarr, Radarr, Obsidian Local REST, Ollama Server…')
+        self.service_custom_name_edit.setMinimumWidth(0)
+        self.service_custom_name_edit.setPlaceholderText('e.g. Sonarr, Radarr, Obsidian REST…')
         self.service_custom_name_edit.setToolTip('Give this custom API slot a friendly name')
         cust_row.addWidget(self.service_custom_name_edit, 1)
-        cust_row.addWidget(QLabel('Auth Header:'))
         self.service_auth_style_combo = QComboBox()
+        self.service_auth_style_combo.setMinimumWidth(0)
         self.service_auth_style_combo.setToolTip('How the API key should be attached to HTTP requests for this custom service')
         for a_slug, a_lbl in AUTH_STYLE_CHOICES:
             self.service_auth_style_combo.addItem(a_lbl, a_slug)
-        cust_row.addWidget(self.service_auth_style_combo)
+        cust_row.addWidget(self.service_auth_style_combo, 1)
         self.service_custom_row_widget.hide()
-        svc_lay.addWidget(self.service_custom_row_widget)
+        svc_form.addRow('Custom Name / Auth:', self.service_custom_row_widget)
 
-        svc_url_row = QHBoxLayout()
-        svc_url_row.setSpacing(8)
-        svc_url_row.addWidget(QLabel('Server / Base URL:'))
         self.service_connector_url_edit = QLineEdit()
+        self.service_connector_url_edit.setMinimumWidth(0)
         self.service_connector_url_edit.setPlaceholderText('http://localhost:8096')
         self.service_connector_url_edit.setToolTip('Base URL of the local server or web API (e.g. http://localhost:8096 for Jellyfin)')
-        svc_url_row.addWidget(self.service_connector_url_edit, 1)
-        svc_lay.addLayout(svc_url_row)
+        svc_form.addRow('Server / Base URL:', self.service_connector_url_edit)
 
         svc_key_row = QHBoxLayout()
-        svc_key_row.setSpacing(8)
-        svc_key_row.addWidget(QLabel('Service API Key:'))
+        svc_key_row.setSpacing(6)
         self.service_connector_key_edit = QLineEdit()
+        self.service_connector_key_edit.setMinimumWidth(0)
         self.service_connector_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.service_connector_key_edit.setPlaceholderText('Paste Jellyfin or service API key here — auto-saves & encrypts immediately')
+        self.service_connector_key_edit.setPlaceholderText('Paste API key — auto-saves & encrypts (DPAPI)')
         self.service_connector_key_edit.setToolTip('Paste the API key generated by Jellyfin or your external service (encrypted via Windows DPAPI)')
         svc_key_row.addWidget(self.service_connector_key_edit, 1)
 
-        self.service_test_btn = QPushButton('🔌 Test Service')
+        self.service_test_btn = QPushButton('🔌 Test')
         self.service_test_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.service_test_btn.setToolTip('Test the connection and API key against the configured server URL right now')
         self.service_test_btn.clicked.connect(self._test_current_service_connector)
         svc_key_row.addWidget(self.service_test_btn)
 
-        self.service_clear_key_btn = QPushButton('🗑 Clear Key')
+        self.service_clear_key_btn = QPushButton('🗑 Clear')
         self.service_clear_key_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.service_clear_key_btn.setToolTip('Remove the stored API key for this service from the Windows DPAPI Vault')
         self.service_clear_key_btn.clicked.connect(self._clear_current_service_connector_key)
         svc_key_row.addWidget(self.service_clear_key_btn)
-        svc_lay.addLayout(svc_key_row)
+        svc_form.addRow('Service API Key:', svc_key_row)
+        svc_lay.addLayout(svc_form)
 
         self.service_connector_status_label = QLabel('✓ Service keys are encrypted locally in Windows DPAPI Vault')
         self.service_connector_status_label.setWordWrap(True)
@@ -8028,30 +8120,46 @@ class ManageAIsDialog(QDialog):
         split_row.setSpacing(14)
 
         left_col = QVBoxLayout()
-        left_col.addWidget(QLabel('<b>Profiles / Squads (Drag or use ↑ / ↓ to reorder):</b>'))
+        sq_list_hdr = QLabel('<b>Profiles / Squads:</b>')
+        sq_list_hdr.setWordWrap(True)
+        sq_list_hdr.setMaximumWidth(205)
+        sq_list_hdr.setToolTip('Drag or use ↑ / ↓ below to reorder Profiles / Squads')
+        left_col.addWidget(sq_list_hdr)
         self.squad_list_widget = QListWidget()
-        self.squad_list_widget.setFixedWidth(220)
+        self.squad_list_widget.setFixedWidth(205)
+        self.squad_list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.squad_list_widget.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.squad_list_widget.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.squad_list_widget.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.squad_list_widget.setToolTip('Select a Profile to customize, tick/untick its checkbox to show/hide in quick menus, or drag to reorder')
         left_col.addWidget(self.squad_list_widget, 1)
 
         order_btn_row = QHBoxLayout()
-        move_up_sq_btn = QPushButton('↑ Move Up')
+        order_btn_row.setSpacing(4)
+        move_up_sq_btn = QPushButton('↑ Up')
         move_up_sq_btn.setToolTip('Move selected Profile up in the menu order')
-        move_dn_sq_btn = QPushButton('↓ Move Down')
+        move_dn_sq_btn = QPushButton('↓ Down')
         move_dn_sq_btn.setToolTip('Move selected Profile down in the menu order')
+        for _sb in (move_up_sq_btn, move_dn_sq_btn):
+            _sb.setMinimumWidth(0)
+            _sb.setMaximumWidth(98)
+            _sb.setStyleSheet('padding: 3px 6px;')
         order_btn_row.addWidget(move_up_sq_btn)
         order_btn_row.addWidget(move_dn_sq_btn)
         left_col.addLayout(order_btn_row)
 
         sq_btn_row = QHBoxLayout()
+        sq_btn_row.setSpacing(4)
         add_sq_btn = QPushButton('+ New')
         add_sq_btn.setToolTip('Create a new custom Profile')
-        del_sq_btn = QPushButton('🗑 Delete')
+        del_sq_btn = QPushButton('🗑 Del')
         del_sq_btn.setToolTip('Delete selected Profile')
-        reset_sq_btn = QPushButton('↺ Defaults')
+        reset_sq_btn = QPushButton('↺ Reset')
         reset_sq_btn.setToolTip('Restore built-in default Profiles')
+        for _sb in (add_sq_btn, del_sq_btn, reset_sq_btn):
+            _sb.setMinimumWidth(0)
+            _sb.setMaximumWidth(64)
+            _sb.setStyleSheet('padding: 3px 4px;')
         sq_btn_row.addWidget(add_sq_btn)
         sq_btn_row.addWidget(del_sq_btn)
         sq_btn_row.addWidget(reset_sq_btn)
@@ -8149,28 +8257,22 @@ class ManageAIsDialog(QDialog):
 
         self.squad_thinking_slider = ThinkingRangeSliderWidget()
         self.squad_thinking_slider.set_values(3, 4, False)
-        self.squad_thinking_slider.title_label.setWordWrap(True)
         self.squad_thinking_lock_check = self.squad_thinking_slider.lock_single_chk
-        self.squad_thinking_lock_check.setText('Lock to Single Model')
-        thinking_layout = self.squad_thinking_slider.layout()
-        thinking_layout.itemAt(0).layout().removeWidget(self.squad_thinking_lock_check)
-        thinking_layout.insertWidget(1, self.squad_thinking_lock_check)
         right_lay.addWidget(self.squad_thinking_slider)
 
         self.squad_memory_slider = MemoryDepthSliderWidget()
         self.squad_memory_slider.set_slug('moderate')
-        self.squad_memory_slider.title_label.setWordWrap(True)
-        self.squad_memory_slider.badge_label.setWordWrap(True)
         right_lay.addWidget(self.squad_memory_slider)
         right_lay.addWidget(self.squad_context_depth_combo)
         self.squad_context_depth_combo.setAccessibleName('Conversation Memory Depth')
+        self.squad_context_depth_combo.hide()
 
         self.squad_use_palace_check = QCheckBox('Access Shared Memory Palace')
         self.squad_use_profile_check = QCheckBox('Evolve Personal User Profile')
         right_lay.addWidget(self.squad_use_palace_check)
         right_lay.addWidget(self.squad_use_profile_check)
 
-        self.squad_code_check = QCheckBox('Fairybread Source Code Access ({} Code ON)')
+        self.squad_code_check = QCheckBox('Share Fairybread Source Code ({} Code)')
         self.squad_code_check.setToolTip('Automatically enable read-only source code sharing in this Profile')
         right_lay.addWidget(self.squad_code_check)
 
@@ -9093,10 +9195,10 @@ class ManageAIsDialog(QDialog):
             c_lay.addLayout(top_row)
 
             switch_row = QHBoxLayout()
-            switch_row.setSpacing(14)
-            foreman_chk = QCheckBox('Foreman Mode (App Drives Fairybread)')
+            switch_row.setSpacing(12)
+            foreman_chk = QCheckBox('Foreman Mode')
             foreman_chk.setToolTip('Let this application send tasks to Fairybread (no CLI installation needed)')
-            council_chk = QCheckBox('Council Member (Optional Local CLI)')
+            council_chk = QCheckBox('Council Member (CLI)')
             council_chk.setToolTip('Optional reverse mode: lets Fairybread call a local terminal CLI as a council member (not needed when this app drives Fairybread)')
 
             saved_mode = str(saved_platforms.get(pk, 'off') or 'off').lower()
@@ -14680,10 +14782,13 @@ class PalaceWindow(QMainWindow):
         label = self.provider_labels.get(name)
         if not label:
             return
+        prev_text = label.text()
+        prev_vis = label.isVisible()
+        prev_status = (self.provider_details.get(name) or {}).get('status')
         self.provider_details[name] = {'status': status, 'detail': detail, 'color': colour}
         if status == 'Off':
             label.setVisible(False)
-            if not getattr(self, '_in_agent_bar_relayout', False):
+            if (prev_vis or prev_status != 'Off') and not getattr(self, '_in_agent_bar_relayout', False):
                 self._relayout_agent_bar()
             return
         if label.parent() is None and hasattr(self, 'agent_chips_host'):
@@ -14710,10 +14815,14 @@ class PalaceWindow(QMainWindow):
                 f'padding: 2px 6px; border-radius: 4px; font-size: 11.5px; font-weight: 600; }} '
                 f'QPushButton:hover {{ background: #1c2128; }}'
             )
-            label.setToolTip(f'{icon} {display_name} — Active ({status})\nClick to toggle ON/OFF for this discussion')
+            detail_txt = str(detail or '').strip()
+            if detail_txt:
+                label.setToolTip(f'{detail_txt}\n\nClick to toggle ON/OFF for this discussion')
+            else:
+                label.setToolTip(f'{icon} {display_name} — Active ({status})\nClick to toggle ON/OFF for this discussion')
         else:
             suffix = '' if status == 'Inactive' else f' · {status}'
-            if status in {'Cutoff', 'Timeout', 'Limited', 'No Plan', 'Auth Err', 'Bad Model', 'Unavailable', 'Failed'}:
+            if status in {'Cutoff', 'Timeout', 'Limited', 'No Plan', 'Auth Err', 'Bad Model', 'Unavailable', 'Failed', 'Stopped'}:
                 chip_col = str(colour or '#6e7681')
                 chip_weight = '500' if chip_col == '#6e7681' else '600'
             else:
@@ -14734,7 +14843,8 @@ class PalaceWindow(QMainWindow):
                 f'QPushButton:hover {{ background: #1c2128; }}'
             )
             label.setToolTip(self._format_human_agent_issue_tooltip(display_name, status, detail))
-        if not getattr(self, '_in_agent_bar_relayout', False):
+        needs_relayout = (label.text() != prev_text) or (label.isVisible() != prev_vis) or (status != prev_status)
+        if needs_relayout and not getattr(self, '_in_agent_bar_relayout', False):
             self._relayout_agent_bar()
 
     def _apply_experimental_topbar_indicator(self, active: bool):
@@ -22230,7 +22340,7 @@ class PalaceWindow(QMainWindow):
                     'telemetry_badge': badge_txt,
                 }
                 try:
-                    self.set_provider_status(seat_key, badge_txt or ui_status, ui_col, tip_txt)
+                    self.set_provider_status(seat_key, ui_status, ui_col, tip_txt)
                 except Exception:
                     pass
 
