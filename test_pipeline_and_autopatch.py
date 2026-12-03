@@ -4177,7 +4177,7 @@ class V092fConformanceWeatherAndIntegrityTests(unittest.TestCase):
         self.assertEqual(version_to_windows_4part("0.95"), "0.95.0.0")
         self.assertEqual(version_to_windows_4part("0.95a"), "0.95.1.0")
         self.assertEqual(version_to_windows_4part("0.95b"), "0.95.2.0")
-        self.assertEqual(FAIRYBREAD_WINDOWS_VERSION, "0.95.11.0")
+        self.assertEqual(FAIRYBREAD_WINDOWS_VERSION, "0.96.3.0")
         self.assertEqual(version_to_windows_4part("0.9.1a"), "0.9.1.1")
         self.assertFalse(DEFAULT_UI_SETTINGS["close_to_tray"])
         self.assertTrue((Path(__file__).with_name("PRIVACY.md")).is_file())
@@ -4760,8 +4760,8 @@ class V093ReleaseFeaturesTests(unittest.TestCase):
 
     def test_7_installer_iss_v093_and_update_only(self):
         iss = (Path(__file__).with_name("fairybread_setup.iss")).read_text(encoding="utf-8")
-        self.assertIn('AppDispVer "0.95k"', iss)
-        self.assertIn('AppWinVer "0.95.11.0"', iss)
+        self.assertIn('AppDispVer "0.96c"', iss)
+        self.assertIn('AppWinVer "0.96.3.0"', iss)
         self.assertIn("1. Update only (Recommended", iss)
         self.assertIn("/UPDATEONLY", iss)
         self.assertIn("ShouldAutoRelaunchUpdateOnly", iss)
@@ -5773,6 +5773,65 @@ class GraphicsOpenAIAndDeepChatProfileTests(unittest.TestCase):
                 self.assertEqual(local_cli_provider.find_cli_binary("claude", home_dir=cli_home), str(claude_exe))
             self.assertIn("flux-1-schnell", cost_service.IMAGE_COST_PER_RENDER_USD)
             self.assertIn("openai/gpt-5-image-mini", cost_service.IMAGE_COST_PER_RENDER_USD)
+
+    def test_streaming_subpackage_self_patch_and_progressive_image_retry(self):
+        import threading
+        import palace_ouroboros
+        from palace_theme import generate_ai_image_to_png
+
+        # 1. normalize_editable_relpath + EDITABLE_PALACE_FILES support streaming/*.py
+        self.assertIn("streaming/health.py", palace_ouroboros.EDITABLE_PALACE_FILES)
+        self.assertEqual(
+            palace_ouroboros.normalize_editable_relpath(r"C:\Palace_Live\streaming\health.py"),
+            "streaming/health.py",
+        )
+        self.assertEqual(palace_ouroboros.normalize_editable_relpath("../secret.py"), "")
+
+        # 2. Progressive primary image engine retries honor cancel_event and progressive delays
+        cancel_ev = threading.Event()
+        statuses: list[str] = []
+        attempts = {"n": 0}
+
+        class _FakeResp:
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+            def read(self):
+                return self._raw
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        sample_png = _make_sample_png_bytes(16, 16, 0xFF3366FF)
+        ok_body = {"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "image/png", "data": base64.b64encode(sample_png).decode("ascii")}}]}}]}
+
+        def _fake_urlopen(_req, timeout=75):
+            attempts["n"] += 1
+            if attempts["n"] <= 2:
+                raise RuntimeError("HTTP Error 503: Busy")
+            return _FakeResp(ok_body)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gen_dir = Path(tmp) / "generated_images"
+            gen_dir.mkdir()
+            with patch("palace_theme.get_generated_images_dir", return_value=gen_dir), \
+                 patch("palace_theme.CredentialStore", return_value=SimpleNamespace(get_api_key=lambda n: "k" if n == "gemini" else "")), \
+                 patch("palace_theme.urllib_request.urlopen", side_effect=_fake_urlopen):
+                out = generate_ai_image_to_png(
+                    "Progressive retry test art",
+                    title="ProgRetry",
+                    size="256x256",
+                    quality="high",
+                    allow_network=True,
+                    primary_engine="gemini-3-pro-image",
+                    fallback_engines=["gemini-3.1-flash-image"],
+                    primary_retry_delays=(0.01, 0.01),
+                    cancel_event=cancel_ev,
+                    on_status=statuses.append,
+                )
+            self.assertIsNotNone(out)
+            self.assertEqual(attempts["n"], 3)
+            self.assertEqual(len(statuses), 2)
 
 
 if __name__ == "__main__":

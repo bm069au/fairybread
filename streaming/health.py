@@ -48,6 +48,7 @@ class FailureKind(str, Enum):
     RATE_LIMIT_MODEL = "RATE_LIMIT_MODEL"
     RATE_LIMIT_ACCOUNT = "RATE_LIMIT_ACCOUNT"
     RATE_LIMIT_GATEWAY = "RATE_LIMIT_GATEWAY"
+    PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE"
     STALL_SILENT = "STALL_SILENT"
     AUTH = "AUTH"
     CANCEL = "CANCEL"
@@ -85,6 +86,7 @@ _WEIGHTS = {
     FailureKind.RATE_LIMIT_MODEL: 1.0,
     FailureKind.RATE_LIMIT_ACCOUNT: 1.0,
     FailureKind.RATE_LIMIT_GATEWAY: 1.0,
+    FailureKind.PAYLOAD_TOO_LARGE: 0.0,
     FailureKind.STALL_SILENT: 0.3,
     FailureKind.AUTH: 1.0,
     FailureKind.CANCEL: 0.0,
@@ -117,6 +119,7 @@ class _Probe:
     local: _Circuit | None
     model: _Circuit | None
     account: _Circuit | None
+    token: int = 0
 
     def circuits(self) -> tuple[_Circuit | None, _Circuit | None, _Circuit | None]:
         return self.local, self.model, self.account
@@ -154,6 +157,203 @@ class HealthRegistry:
         self._model_circuits: dict[tuple[str, str], _Circuit] = {}
         self.account_circuits: dict[tuple[str, str], _Circuit] = {}
         self._probe: _Probe | None = None
+        self._probe_seq: int = 0
+        self._reset_at: dict[str, float] = {}
+        self._tier_profiles: dict[tuple[str, str], dict[str, Any]] = {}
+        self._provider_tier_profiles: dict[str, dict[str, Any]] = {}
+
+    def reset_provider(self, provider: str) -> int:
+        """Clear open circuits, auth blocks, and failure evidence for `provider`."""
+        prov_key = str(provider or "").strip().casefold()
+        if not prov_key:
+            return 0
+        with self._lock:
+            self._reset_at[prov_key] = time.monotonic()
+            cleared = 0
+            for route, record in self._routes.items():
+                if route.provider.casefold() != prov_key:
+                    continue
+                if (
+                    record.circuit is not None
+                    or record.auth_blocked
+                    or record.last_error
+                    or record.outcomes
+                ):
+                    cleared += 1
+                record.circuit = None
+                record.auth_blocked = False
+                record.last_error = ""
+                record.outcomes.clear()
+            for key in [k for k in self._model_circuits if k[0].casefold() == prov_key]:
+                del self._model_circuits[key]
+                cleared += 1
+            matching_domains = {
+                route.failure_domain()
+                for route in self._routes
+                if route.provider.casefold() == prov_key
+            }
+            for dom in matching_domains:
+                if dom in self.account_circuits:
+                    del self.account_circuits[dom]
+                    cleared += 1
+            if self._probe is not None and self._probe.route.provider.casefold() == prov_key:
+                self._probe = None
+                try:
+                    _PROBE_GATE.release()
+                except ValueError:
+                    pass
+            return cleared
+
+    def _profile_entry(self, provider: str, model_id: str = "") -> dict[str, Any]:
+        prov_key = str(provider or "").strip().casefold()
+        mod_key = str(model_id or "").strip().casefold()
+        if mod_key:
+            return self._tier_profiles.setdefault(
+                (prov_key, mod_key),
+                {"tightly_limited": False, "max_input_tokens": None, "account_tier": "auto"},
+            )
+        return self._provider_tier_profiles.setdefault(
+            prov_key,
+            {"tightly_limited": False, "max_input_tokens": None, "account_tier": "auto"},
+        )
+
+    def set_account_tier_override(self, provider: str, tier: str) -> None:
+        """Apply optional user config override ('auto' | 'free_limited' | 'paid')."""
+        prov_key = str(provider or "").strip().casefold()
+        clean_tier = str(tier or "auto").strip().lower()
+        if clean_tier not in {"auto", "free_limited", "paid"}:
+            clean_tier = "auto"
+        if not prov_key:
+            return
+        with self._lock:
+            prof = self._profile_entry(prov_key, "")
+            prof["account_tier"] = clean_tier
+            if clean_tier == "paid":
+                prof["tightly_limited"] = False
+            elif clean_tier == "free_limited":
+                prof["tightly_limited"] = True
+
+    def observe_headers(self, route: RouteRef, headers: Mapping[str, Any] | None) -> None:
+        """Detect free/limited account tiers and token caps from HTTP response headers."""
+        if not headers:
+            return
+        lower_h = {str(k).lower(): str(v) for k, v in headers.items() if v is not None}
+
+        def _parse_int(val: Any) -> int | None:
+            if val is None:
+                return None
+            m = re.search(r"\d+", str(val).replace(",", ""))
+            return int(m.group(0)) if m else None
+
+        tok_limit = (
+            _parse_int(lower_h.get("x-ratelimit-limit-tokens"))
+            or _parse_int(lower_h.get("anthropic-ratelimit-input-tokens-limit"))
+            or _parse_int(lower_h.get("anthropic-ratelimit-tokens-limit"))
+        )
+        req_limit = (
+            _parse_int(lower_h.get("x-ratelimit-limit-requests"))
+            or _parse_int(lower_h.get("anthropic-ratelimit-requests-limit"))
+        )
+        if tok_limit is None and req_limit is None:
+            return
+        with self._lock:
+            p_prof = self._profile_entry(route.provider, "")
+            m_prof = self._profile_entry(route.provider, route.model_id)
+            if p_prof.get("account_tier") == "paid":
+                return
+            for prof in (p_prof, m_prof):
+                if tok_limit is not None:
+                    new_cap = max(1000, int(tok_limit * 0.85))
+                    cur_cap = prof.get("max_input_tokens")
+                    if tok_limit <= 20000:
+                        prof["tightly_limited"] = True
+                        prof["max_input_tokens"] = (
+                            new_cap if cur_cap is None else min(int(cur_cap), new_cap)
+                        )
+                    else:
+                        if req_limit is None or req_limit > 20:
+                            prof["tightly_limited"] = False
+                        if cur_cap is None or new_cap > int(cur_cap):
+                            prof["max_input_tokens"] = new_cap
+                if req_limit is not None and req_limit <= 20:
+                    prof["tightly_limited"] = True
+
+    def observe_limit_error(
+        self, route: RouteRef, error_text: str, status_code: int = 0
+    ) -> None:
+        """Learn input-token caps and free-tier constraints from 413/429 error bodies."""
+        raw = str(error_text or "")
+        low = raw.lower()
+        limit_num: int | None = None
+        for pat in (
+            r"\blimit(?:\s+of)?\s*[:=]?\s*(\d{3,6})\b",
+            r"\bmaximum\s+context\s+length\s+is\s+(\d{3,7})\b",
+        ):
+            m = re.search(pat, low)
+            if m:
+                limit_num = int(m.group(1))
+                break
+        is_free_marker = any(
+            tok in low
+            for tok in (
+                "on_demand",
+                "upgrade to dev tier",
+                "free tier",
+                "trial",
+                "itpm",
+                "input tokens per minute",
+            )
+        )
+        if limit_num is None and not is_free_marker and status_code != 413:
+            return
+        with self._lock:
+            p_prof = self._profile_entry(route.provider, "")
+            m_prof = self._profile_entry(route.provider, route.model_id)
+            if p_prof.get("account_tier") == "paid" and status_code != 413:
+                return
+            for prof in (p_prof, m_prof):
+                if is_free_marker or status_code == 413 or (limit_num is not None and limit_num <= 20000):
+                    prof["tightly_limited"] = True
+                if limit_num is not None:
+                    cap = max(1000, int(limit_num * 0.90))
+                    prev = prof.get("max_input_tokens")
+                    prof["max_input_tokens"] = cap if prev is None else min(prev, cap)
+
+    def is_tightly_limited(self, provider: str, model_id: str = "") -> bool:
+        prov_key = str(provider or "").strip().casefold()
+        mod_key = str(model_id or "").strip().casefold()
+        if not prov_key:
+            return False
+        with self._lock:
+            p_prof = self._provider_tier_profiles.get(prov_key)
+            if p_prof is not None:
+                tier = p_prof.get("account_tier", "auto")
+                if tier == "paid":
+                    return False
+                if tier == "free_limited":
+                    return True
+            if mod_key:
+                m_prof = self._tier_profiles.get((prov_key, mod_key))
+                if m_prof is not None and m_prof.get("tightly_limited"):
+                    return True
+            return bool(p_prof and p_prof.get("tightly_limited"))
+
+    def get_input_token_cap(self, provider: str, model_id: str = "") -> int | None:
+        prov_key = str(provider or "").strip().casefold()
+        mod_key = str(model_id or "").strip().casefold()
+        if not prov_key:
+            return None
+        with self._lock:
+            p_prof = self._provider_tier_profiles.get(prov_key)
+            if p_prof is not None and p_prof.get("account_tier") == "paid":
+                return None
+            if mod_key:
+                m_prof = self._tier_profiles.get((prov_key, mod_key))
+                if m_prof is not None and m_prof.get("max_input_tokens") is not None:
+                    return int(m_prof["max_input_tokens"])
+            if p_prof is not None and p_prof.get("max_input_tokens") is not None:
+                return int(p_prof["max_input_tokens"])
+            return None
 
     def record_success(self, route: RouteRef) -> None:
         """Record an ordinary success without clearing an existing block."""
@@ -170,11 +370,20 @@ class HealthRegistry:
         *,
         retry_after_sec: float | None = None,
         error: str = "",
+        attempt_started_at: float | None = None,
     ) -> None:
         """Record a failure. Pass only display-safe text in ``error``."""
         kind = FailureKind(failure_kind)
         with self._lock:
+            if attempt_started_at is not None:
+                reset_ts = self._reset_at.get(route.provider.casefold(), 0.0)
+                if attempt_started_at < reset_ts:
+                    return
             record = self._routes.setdefault(route, _RouteRecord())
+            if kind is FailureKind.PAYLOAD_TOO_LARGE:
+                if not record.auth_blocked:
+                    record.last_error = error
+                return
             record.outcomes.append(kind)
             if kind is FailureKind.CANCEL:
                 return
@@ -274,9 +483,17 @@ class HealthRegistry:
                     continue
                 if not _PROBE_GATE.acquire(blocking=False):
                     return None
-                self._probe = _Probe(route, *circuits)
+                self._probe_seq += 1
+                self._probe = _Probe(route, *circuits, token=self._probe_seq)
                 return route
         return None
+
+    def active_probe_token(self, route: RouteRef) -> int | None:
+        """Return the active probe token if ``route`` currently owns the probe slot."""
+        with self._lock:
+            if self._probe is not None and self._probe.route == route:
+                return self._probe.token
+            return None
 
     def release_half_open_probe(
         self,
@@ -285,11 +502,19 @@ class HealthRegistry:
         failure_kind: FailureKind | None = None,
         *,
         retry_after_sec: float | None = None,
+        attempt_started_at: float | None = None,
+        probe_token: int | None = None,
     ) -> None:
-        """Finish this registry's claimed probe; ignore non-matching releases."""
+        """Finish this registry's claimed probe; ignore non-matching or stale releases."""
         with self._lock:
+            if attempt_started_at is not None:
+                reset_ts = self._reset_at.get(route.provider.casefold(), 0.0)
+                if attempt_started_at < reset_ts:
+                    return
             probe = self._probe
             if probe is None or probe.route != route:
+                return
+            if probe_token is not None and probe.token != probe_token:
                 return
 
             try:
@@ -321,7 +546,7 @@ class HealthRegistry:
                     else FailureKind(failure_kind)
                 )
                 self.record_failure(route, kind, retry_after_sec=retry_after_sec)
-                if kind in (FailureKind.AUTH, FailureKind.CANCEL):
+                if kind in (FailureKind.AUTH, FailureKind.CANCEL, FailureKind.PAYLOAD_TOO_LARGE):
                     return
 
                 now = time.monotonic()
@@ -498,6 +723,8 @@ def classify_http_or_exception(
 
     if status in (401, 402, 403):
         return FailureKind.AUTH, retry_after
+    if status == 413:
+        return FailureKind.PAYLOAD_TOO_LARGE, retry_after
     if status == 429 or status is None:
         scope = _header(headers, "x-ratelimit-scope")
         if scope is None:
@@ -516,6 +743,13 @@ def classify_http_or_exception(
             return FailureKind.RATE_LIMIT_MODEL, retry_after
 
         text = _failure_text(exc_or_status)
+        if re.search(
+            r"\b(?:request too large|payload too large|itpm|input tokens per minute"
+            r"|context length exceeded|maximum context length|prompt is too long"
+            r"|error code 413)\b",
+            text,
+        ):
+            return FailureKind.PAYLOAD_TOO_LARGE, retry_after
         if _GATEWAY_LIMIT.search(text):
             return FailureKind.RATE_LIMIT_GATEWAY, retry_after
         if _ACCOUNT_LIMIT.search(text):
@@ -527,6 +761,13 @@ def classify_http_or_exception(
     elif 500 <= status <= 599:
         return FailureKind.SERVER_5XX, retry_after
     else:
+        text = _failure_text(exc_or_status)
+        if re.search(
+            r"\b(?:request too large|payload too large|itpm|input tokens per minute"
+            r"|context length exceeded|maximum context length|prompt is too long)\b",
+            text,
+        ):
+            return FailureKind.PAYLOAD_TOO_LARGE, retry_after
         return FailureKind.VALIDATION, retry_after
 
     if re.search(

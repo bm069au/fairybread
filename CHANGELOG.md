@@ -1,3 +1,27 @@
+# Fairybread — v0.96c Unified Release (Win_x64) Changelog
+**Release Date:** 2026-12-03
+**Version:** `0.96c` (`0.96.3.0`)
+
+## Summary of Changes in `v0.96c`
+1. **3-Step LLM Disconnect Recovery Ladder, Auto-Heal Circuit Probes & Manual Chip Reset (`dispatcher.py`, `streaming/health.py`, `palace_gui.py`):**
+   - Upgrades recovery to a 3-attempt ladder (`_MAX_ATTEMPTS = 3`): transient disconnects (`TRANSPORT`, `STALL_SILENT`, `SERVER_5XX`) first attempt a reconnect on the **same disconnected model** with checkpoint continuation, then step down 1 rung inside the same model family (`get_step_down_route`), falling back to peer failover only if the family step-down fails.
+   - Enables across-turn self-healing via single-flight half-open probes on expired `OPEN_CIRCUIT` routes at any capability floor (with token-matched release and neutral `CANCEL` handling) while keeping strict anti-downgrade guarantees.
+   - Clicking an inactive or circuit-tripped chip (`Stopped`, `Too Big`, `Tier Cap`) now enables the provider and calls `HealthRegistry.reset_provider()` with a stale-failure `attempt_started_at` epoch guard.
+2. **Automatic Free / Heavily-Limited Account Profiler & Groq `413` Sit-Out (`streaming/health.py`, `dispatcher.py`, `orchestrator.py`, `palace_config.py`):**
+   - Automatically learns tight `max_input_tokens` and ITPM/RPM caps from HTTP response headers (`x-ratelimit-limit-tokens`, `x-ratelimit-limit-requests`, etc.) and `413`/`429` error bodies (`Limit 7000`, `ITPM`, `Upgrade to Dev Tier`), auto-clearing when higher tier headers arrive and supporting optional `account_tier` config overrides.
+   - Adds `FailureKind.PAYLOAD_TOO_LARGE` (`weight=0.0`, no `OPEN_CIRCUIT`) and pre-flight token estimation (prompt + history + system prompt) so oversized turns sit out cleanly without burning retries or tripping cross-turn circuits, deprioritizes `tightly_limited` accounts for Graphics Prompt Optimizer / Lead Coder, and replaces retired Groq `llama-3.3-70b-versatile` with `openai/gpt-oss-20b`.
+3. **Generous ~30s Cancel-Aware Primary Graphics Retries (`palace_theme.py`, `orchestrator.py`):**
+   - Replaces the primary image engine's single `1.5s` wait with progressive `(5.0, 25.0)`s (~30s total) cancel-aware retries (`0.25s` sleep slices, honoring `Retry-After` up to 30s, emitting live `on_status` updates, and skipping permanent 400/401/403/404/safety errors).
+4. **Stuck-Status & Late-Telemetry Generation Guard, Visible `⏳ QUEUE` / `🧭 STEER` Badges & Honest `⚡ Parallel ▾` Mode (`palace_gui.py`, `streaming/ui_bridge.py`):**
+   - Adds `_primary_turn_gen` and `TelemetryUIBridge.clear_primary(bump_epoch=True)` so flushed/late primary turn events cannot overwrite idle status or agent chips after completion or `Stop`, disconnects `w.progress` safely on stop, treats `awaiting_input` draft selectors as idle, and avoids auto-draining `queued_prompts` on Stop.
+   - Renders visible **`⏳ QUEUE`** (with in-place promotion by `queue_id` bound to `session_id`) and **`🧭 STEER`** badges directly on queued/steered chat bubbles, and displays **`⚡ Parallel ▾`** when Parallel submit mode is active.
+5. **Gemini Thought-Leak Isolation & Code-Mode Drawing Preservation (`streaming/runner.py`, `orchestrator.py`):**
+   - Keeps `THINKING_DELTA` strictly inside `thinking_text` (only buffering `OUTPUT_DELTA` into `ThreeTierBuffer` / `committed_text`) and ensures explicit `drawing_mode != "none"` requests preserve `[GENERATE_IMAGE]` tags even when `{}` Code mode (`include_palace_code=True`) is enabled.
+6. **`streaming/*.py` Self-Patch, Promotion & Release Sync Support (`palace_ouroboros.py`, `idle_service.py`, `palace_promote.py`, `palace_release_sync.py`):**
+   - Registers all `streaming/*.py` modules in `EDITABLE_PALACE_FILES` and sandbox/autopatch/promotion tools via `normalize_editable_relpath`, generalizes `palace_release_sync.py` for `0.96+` versions, syncs `streaming/` across Master/Live/Mirror/Staging/LastKnownGood, and automatically stamps fresh `installer_sha256` digests into catalog JSON feeds.
+
+---
+
 # Fairybread — v0.96b Unified Release (Win_x64) Changelog
 **Release Date:** 2026-12-03
 **Version:** `0.96b` (`0.96.2.0`)

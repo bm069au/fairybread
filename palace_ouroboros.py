@@ -106,7 +106,41 @@ EDITABLE_PALACE_FILES: frozenset[str] = frozenset({
     "local_cli_provider.py",
     "backup_service.py",
     "catalog_sync.py",
+    "streaming/attempt.py",
+    "streaming/capability_matrix.py",
+    "streaming/continuation.py",
+    "streaming/deadlines.py",
+    "streaming/escalation.py",
+    "streaming/events.py",
+    "streaming/health.py",
+    "streaming/runner.py",
+    "streaming/state.py",
+    "streaming/transport.py",
+    "streaming/ui_bridge.py",
 })
+
+
+def normalize_editable_relpath(raw: str) -> str:
+    """Normalize a user/AI-supplied filename or path to a safe relative path (e.g. 'streaming/health.py')."""
+    txt = str(raw or "").strip().replace("\\", "/")
+    if not txt:
+        return ""
+    for prefix in (
+        "e:/visual_studio/palace/",
+        "c:/palace_live/",
+        "c:/palace_idle_sandbox/staging/",
+        "c:/palace_idle_sandbox/source_mirror/",
+        "./",
+    ):
+        if txt.lower().startswith(prefix):
+            txt = txt[len(prefix):]
+            break
+    parts = [p for p in txt.split("/") if p and p != "."]
+    if not parts or any(p == ".." for p in parts):
+        return ""
+    if len(parts) >= 2 and parts[-2].lower() == "streaming":
+        return f"streaming/{parts[-1]}"
+    return parts[-1]
 
 MAX_REBOOTS_IN_WINDOW = 3
 REBOOT_WINDOW_SECONDS = 120.0
@@ -227,13 +261,30 @@ def capture_offscreen_palace_snapshot(tag: str = "palace_offscreen_check") -> tu
     return snap_path, audit
 
 
+def _iter_editable_py_files(base_dir: Path) -> list[tuple[Path, str]]:
+    """Return `(abs_path, rel_posix)` for top-level `*.py` and `streaming/*.py` inside `base_dir`."""
+    out: list[tuple[Path, str]] = []
+    if not base_dir.exists():
+        return out
+    for item in sorted(base_dir.glob("*.py")):
+        if item.is_file():
+            out.append((item, item.name))
+    s_dir = base_dir / "streaming"
+    if s_dir.is_dir():
+        for item in sorted(s_dir.glob("*.py")):
+            if item.is_file():
+                out.append((item, f"streaming/{item.name}"))
+    return out
+
+
 def ensure_staging_initialized() -> Path:
     r"""Populate `C:\Palace_Idle_Sandbox\staging` from `C:\Palace_Live` if needed."""
     STAGING_DIR.mkdir(parents=True, exist_ok=True)
     src_dir = LIVE_DIR if LIVE_DIR.exists() else SOURCE_REPO_DIR
-    for item in src_dir.glob("*.py"):
-        dst = STAGING_DIR / item.name
+    for item, rel in _iter_editable_py_files(src_dir):
+        dst = STAGING_DIR / rel
         if not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, dst)
     cfg = src_dir / "palace_config.json"
     if cfg.exists() and not (STAGING_DIR / "palace_config.json").exists():
@@ -242,11 +293,13 @@ def ensure_staging_initialized() -> Path:
 
 
 def sync_live_to_staging() -> Path:
-    r"""Copy all current live `.py` files into `C:\Palace_Idle_Sandbox\staging`."""
+    r"""Copy all current live `.py` files (including `streaming/*.py`) into `C:\Palace_Idle_Sandbox\staging`."""
     STAGING_DIR.mkdir(parents=True, exist_ok=True)
     src_dir = LIVE_DIR if LIVE_DIR.exists() else SOURCE_REPO_DIR
-    for item in src_dir.glob("*.py"):
-        shutil.copy2(item, STAGING_DIR / item.name)
+    for item, rel in _iter_editable_py_files(src_dir):
+        dst = STAGING_DIR / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(item, dst)
     return STAGING_DIR
 
 
@@ -280,11 +333,11 @@ def stage_palace_replace(
     verify_ast_methods: bool = True,
 ) -> tuple[bool, str]:
     """Safely apply a snippet replacement to an allowlisted Palace file inside `staging/`."""
-    clean_name = Path(filename or "").name
+    clean_name = normalize_editable_relpath(filename)
     if clean_name not in EDITABLE_PALACE_FILES:
         return (
             False,
-            f"Denied: '{clean_name}' is not in EDITABLE_PALACE_FILES allowlist ({sorted(EDITABLE_PALACE_FILES)}).",
+            f"Denied: '{clean_name or filename}' is not in EDITABLE_PALACE_FILES allowlist ({sorted(EDITABLE_PALACE_FILES)}).",
         )
     import re as _re
     for bad_tok in _FORBIDDEN_STAGE_TOKENS:
@@ -414,12 +467,12 @@ def validate_staged_palace(run_unit_tests: bool = True) -> dict[str, Any]:
     compiled_files: list[str] = []
     compile_errors: list[str] = []
 
-    for py_file in sorted(STAGING_DIR.glob("*.py")):
+    for py_file, rel_name in _iter_editable_py_files(STAGING_DIR):
         try:
             py_compile.compile(str(py_file), doraise=True)
-            compiled_files.append(py_file.name)
+            compiled_files.append(rel_name)
         except py_compile.PyCompileError as exc:
-            compile_errors.append(f"{py_file.name}: {exc}")
+            compile_errors.append(f"{rel_name}: {exc}")
 
     if compile_errors:
         return {
@@ -478,8 +531,10 @@ def backup_live_to_last_known_good() -> Path:
     r"""Save a clean snapshot of `C:\Palace_Live` to `C:\Palace_Idle_Sandbox\last_known_good`."""
     LAST_KNOWN_GOOD_DIR.mkdir(parents=True, exist_ok=True)
     src_dir = LIVE_DIR if LIVE_DIR.exists() else SOURCE_REPO_DIR
-    for py_file in src_dir.glob("*.py"):
-        shutil.copy2(py_file, LAST_KNOWN_GOOD_DIR / py_file.name)
+    for py_file, rel_name in _iter_editable_py_files(src_dir):
+        dst = LAST_KNOWN_GOOD_DIR / rel_name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(py_file, dst)
     return LAST_KNOWN_GOOD_DIR
 
 
@@ -488,12 +543,16 @@ def rollback_to_last_known_good() -> bool:
     if not LAST_KNOWN_GOOD_DIR.exists():
         return False
     restored = 0
-    for py_file in LAST_KNOWN_GOOD_DIR.glob("*.py"):
-        if py_file.name in EDITABLE_PALACE_FILES:
+    for py_file, rel_name in _iter_editable_py_files(LAST_KNOWN_GOOD_DIR):
+        if rel_name in EDITABLE_PALACE_FILES:
             if LIVE_DIR.exists():
-                shutil.copy2(py_file, LIVE_DIR / py_file.name)
+                dst_live = LIVE_DIR / rel_name
+                dst_live.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(py_file, dst_live)
             if SOURCE_REPO_DIR.exists() and SOURCE_REPO_DIR.resolve() == LIVE_DIR.resolve():
-                shutil.copy2(py_file, SOURCE_REPO_DIR / py_file.name)
+                dst_repo = SOURCE_REPO_DIR / rel_name
+                dst_repo.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(py_file, dst_repo)
             restored += 1
     return restored > 0
 
@@ -617,6 +676,7 @@ def create_code_edition_snapshot(
         fp = src / fname
         if fp.exists():
             dst = ver_dir / fname
+            dst.parent.mkdir(parents=True, exist_ok=True)
             h = hashlib.sha256()
             with fp.open("rb") as src_fh, dst.open("wb") as dst_fh:
                 while True:
@@ -714,11 +774,11 @@ def restore_code_edition(version_id: str = "previous") -> tuple[bool, str, dict[
     for fname in sorted(EDITABLE_PALACE_FILES):
         src_fp = ver_dir / fname
         if src_fp.exists():
-            shutil.copy2(src_fp, STAGING_DIR / fname)
-            if LIVE_DIR.exists():
-                shutil.copy2(src_fp, LIVE_DIR / fname)
-            if SOURCE_REPO_DIR.exists():
-                shutil.copy2(src_fp, SOURCE_REPO_DIR / fname)
+            for root_dst in (STAGING_DIR, LIVE_DIR, SOURCE_REPO_DIR):
+                if root_dst is STAGING_DIR or root_dst.exists():
+                    out_fp = root_dst / fname
+                    out_fp.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_fp, out_fp)
             restored_files.append(fname)
 
     summary = f"Restored {ver_id} ({target_manifest.get('summary', '')}) — {len(restored_files)} files verified"

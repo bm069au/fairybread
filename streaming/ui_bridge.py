@@ -216,6 +216,7 @@ class TelemetryUIBridge(QObject):
         self._pending: dict[str, dict[str, Any]] = {}
         self._epochs: dict[str, int] = {}
         self._countdowns: dict[str, tuple[dict[str, Any], str]] = {}
+        self._primary_gen: int = 0
         self._on_batch = on_batch
         self._stopped = False
         self._timer: Any = None
@@ -230,6 +231,20 @@ class TelemetryUIBridge(QObject):
         with self._lock:
             self._on_batch = callback
 
+    @staticmethod
+    def _is_parallel_job_seat(seat_id: str) -> bool:
+        return seat_id.startswith("job") and "::" in seat_id
+
+    def clear_primary(self, *, bump_epoch: bool = True) -> int:
+        """Clear pending/countdown telemetry for primary seats while keeping parallel jobs intact."""
+        with self._lock:
+            if bump_epoch:
+                self._primary_gen += 1
+            for store in (self._pending, self._epochs, self._countdowns):
+                for key in [k for k in store if not self._is_parallel_job_seat(k)]:
+                    del store[key]
+            return self._primary_gen
+
     def push_event(self, ev: dict[str, Any]) -> None:
         """Copy and queue one event. This method never calls Qt."""
         event = dict(ev)
@@ -238,9 +253,16 @@ class TelemetryUIBridge(QObject):
             return
         event["seat_id"] = seat_id
         epoch = _count(event.get("attempt_epoch"))
+        turn_gen_raw = event.get("turn_gen")
         with self._lock:
             if self._stopped or epoch < self._epochs.get(seat_id, 0):
                 return
+            if not self._is_parallel_job_seat(seat_id) and turn_gen_raw is not None:
+                try:
+                    if int(turn_gen_raw) < self._primary_gen:
+                        return
+                except (TypeError, ValueError):
+                    pass
             self._epochs[seat_id] = epoch
             self._pending[seat_id] = event
 

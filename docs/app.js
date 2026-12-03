@@ -21,6 +21,19 @@ const LEGACY_KEYS_TO_CLEAR = [
 
 const DEFAULT_NEWS = [
   {
+    id: 'news-v096c-release',
+    title: 'Fairybread v0.96c: 3-Step Same-Model Recovery, Auto Free-Tier Profiler, ~30s Image Retries & Visible Queue/Steer Badges',
+    tag: 'Release v0.96c',
+    date: '2026-12-03',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Fairybread v0.96c (Win_x64 Unified Release) hardens disconnect recovery, free/limited account handling, graphics resilience, and live queue/steer UX:
+
+• 3-Step LLM Recovery Ladder & Chip Self-Heal: Transient disconnects reconnect the same disconnected model first with checkpoint continuation before stepping down 1 rung within the same family or failing over. Expired circuit breakers auto-probe cleanly across turns, and clicking Stopped / Too Big / Tier Cap chips clears the provider's circuit immediately.
+• Automatic Free / Limited Account Profiler: Learns tight input-token caps & ITPM/RPM limits from HTTP headers and 413/429 responses (auto-clearing on tier upgrades), skips oversized prompts cleanly without wedging circuits, deprioritizes tightly capped accounts for image prompting/coding, and replaces Groq's retired llama-3.3-70b-versatile with openai/gpt-oss-20b.
+• ~30s Cancel-Aware Graphics Retries & Code-Mode Drawing Fix: Gives the primary image engine progressive (5s + 25s) cancel-aware retries honoring Retry-After, and preserves [GENERATE_IMAGE] tags whenever drawing is active alongside {} Code mode.
+• Visible Queue & Steer Badges + Clean Turn Endings: Stamps ⏳ QUEUE and 🧭 STEER badges directly onto live chat bubbles, labels Parallel busy mode honestly as ⚡ Parallel ▾, isolates model thinking tokens from final output, and blocks late telemetry from sticking chips in Processing.`,
+  },
+  {
     id: 'news-v096b-release',
     title: 'Fairybread v0.96b: Live Gemini 3.5/4 Model Migration, Auto 404 Failover & Hardened Drawing Pipeline',
     tag: 'Release v0.96b',
@@ -849,7 +862,7 @@ async function autoUpdateLatestRelease() {
     const cleanTag = rawTag.replace(/-beta$/i, '');
 
     // Never downgrade if fetched release tag is older than the currently published baseline
-    const currentSiteVersion = 'v0.96b';
+    const currentSiteVersion = 'v0.96c';
     if (compareVersionTags(cleanTag, currentSiteVersion) < 0) {
       return;
     }

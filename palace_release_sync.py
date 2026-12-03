@@ -27,11 +27,13 @@ What this script does automatically in sequence:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import py_compile
 import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(r"E:\Visual_studio\Palace")
@@ -101,64 +103,76 @@ def update_all_version_references(ver: str) -> str:
     p_readme = ROOT / "README.md"
     if p_readme.is_file():
         rm = p_readme.read_text(encoding="utf-8")
-        rm = re.sub(r"Latest — v0\.95[a-z]?", f"Latest — v{ver}", rm)
-        rm = re.sub(r"Fairybread_v0\.95[a-z]?_Win_x64_Setup\.exe", f"Fairybread_v{ver}_Win_x64_Setup.exe", rm)
-        rm = re.sub(r"## Key Technical Highlights \(`v0\.95[a-z]?`\)", f"## Key Technical Highlights (`v{ver}`)", rm)
+        rm = re.sub(r"Latest — v0\.\d+[a-z]?", f"Latest — v{ver}", rm)
+        rm = re.sub(r"Fairybread_v0\.\d+[a-z]?_Win_x64_Setup\.exe", f"Fairybread_v{ver}_Win_x64_Setup.exe", rm)
+        rm = re.sub(r"## Key Technical Highlights \(`v0\.\d+[a-z]?`\)", f"## Key Technical Highlights (`v{ver}`)", rm)
+        rm = re.sub(r"## What's New & Technical Highlights \(`v0\.\d+[a-z]?`", f"## What's New & Technical Highlights (`v{ver}`", rm)
         p_readme.write_text(rm, encoding="utf-8")
 
     p_ug = ROOT / "USER_GUIDE.md"
     if p_ug.is_file():
         ug = p_ug.read_text(encoding="utf-8")
         ug = re.sub(
-            r"# Fairybread \(Beta v0\.95[a-z]?\) — User Guide & Setup Handbook",
+            r"# Fairybread \(Beta v0\.\d+[a-z]?\) — User Guide & Setup Handbook",
             f"# Fairybread (Beta v{ver}) — User Guide & Setup Handbook",
             ug,
         )
         p_ug.write_text(ug, encoding="utf-8")
 
-    # 4. Website: docs/index.html & docs/app.js
+    # 4. Website: docs/index.html, docs/app.js, catalog_feed_template.json & docs/feed/catalog.json
     p_idx = ROOT / "docs" / "index.html"
     if p_idx.is_file():
         idx = p_idx.read_text(encoding="utf-8")
-        idx = re.sub(r"styles\.css\?v=0\.95[a-z]?", f"styles.css?v={ver}", idx)
-        idx = re.sub(r"app\.js\?v=0\.95[a-z]?", f"app.js?v={ver}", idx)
+        idx = re.sub(r"styles\.css\?v=0\.\d+[a-z]?", f"styles.css?v={ver}", idx)
+        idx = re.sub(r"app\.js\?v=0\.\d+[a-z]?", f"app.js?v={ver}", idx)
         idx = re.sub(
-            r'(<span class="brand-tag dynamic-version-tag">)v0\.95[a-z]?(</span>)',
+            r'(<span class="brand-tag dynamic-version-tag">)v0\.\d+[a-z]?(</span>)',
             rf"\g<1>v{ver}\2",
             idx,
         )
         idx = re.sub(
-            r"Fairybread_v0\.95[a-z]?_Win_x64_Setup\.exe",
+            r"Fairybread_v0\.\d+[a-z]?_Win_x64_Setup\.exe",
             f"Fairybread_v{ver}_Win_x64_Setup.exe",
             idx,
         )
-        idx = re.sub(r"⬇ Download v0\.95[a-z]? \(Win_x64\)", f"⬇ Download v{ver} (Win_x64)", idx)
-        idx = re.sub(r"⬇ Download Fairybread v0\.95[a-z]?", f"⬇ Download Fairybread v{ver}", idx)
+        idx = re.sub(r"⬇ Download v0\.\d+[a-z]? \(Win_x64\)", f"⬇ Download v{ver} (Win_x64)", idx)
+        idx = re.sub(r"⬇ Download Fairybread v0\.\d+[a-z]?", f"⬇ Download Fairybread v{ver}", idx)
         p_idx.write_text(idx, encoding="utf-8")
 
     p_js = ROOT / "docs" / "app.js"
     if p_js.is_file():
         js = p_js.read_text(encoding="utf-8")
-        js = re.sub(r"const currentSiteVersion = 'v0\.95[a-z]?';", f"const currentSiteVersion = 'v{ver}';", js)
+        js = re.sub(r"const currentSiteVersion = 'v0\.\d+[a-z]?';", f"const currentSiteVersion = 'v{ver}';", js)
         p_js.write_text(js, encoding="utf-8")
+
+    for cat_p in (ROOT / "catalog_feed_template.json", ROOT / "docs" / "feed" / "catalog.json"):
+        if cat_p.is_file():
+            cat_txt = cat_p.read_text(encoding="utf-8")
+            cat_txt = re.sub(r'"latest_app_version"\s*:\s*"0\.\d+[a-z]?"', f'"latest_app_version": "{ver}"', cat_txt)
+            cat_txt = re.sub(
+                r'releases/download/v0\.\d+[a-z]?/Fairybread_v0\.\d+[a-z]?_Win_x64_Setup\.exe',
+                f'releases/download/v{ver}/Fairybread_v{ver}_Win_x64_Setup.exe',
+                cat_txt,
+            )
+            cat_p.write_text(cat_txt, encoding="utf-8")
 
     # 5. Test assertions
     p_tg = ROOT / "test_palace_gui.py"
     if p_tg.is_file():
         tg = p_tg.read_text(encoding="utf-8")
-        tg = re.sub(r"self\.assertEqual\(FAIRYBREAD_VERSION,\s*'0\.95[a-z]?'\)", f"self.assertEqual(FAIRYBREAD_VERSION, '{ver}')", tg)
+        tg = re.sub(r"self\.assertEqual\(FAIRYBREAD_VERSION,\s*'0\.\d+[a-z]?'\)", f"self.assertEqual(FAIRYBREAD_VERSION, '{ver}')", tg)
         p_tg.write_text(tg, encoding="utf-8")
 
     p_tp = ROOT / "test_pipeline_and_autopatch.py"
     if p_tp.is_file():
         tp = p_tp.read_text(encoding="utf-8")
         tp = re.sub(
-            r'self\.assertEqual\(FAIRYBREAD_WINDOWS_VERSION,\s*"0\.95\.\d+\.0"\)',
+            r'self\.assertEqual\(FAIRYBREAD_WINDOWS_VERSION,\s*"0\.\d+\.\d+\.\d+"\)',
             f'self.assertEqual(FAIRYBREAD_WINDOWS_VERSION, "{win_ver}")',
             tp,
         )
-        tp = re.sub(r'self\.assertIn\(\'AppDispVer "0\.95[a-z]?"\', iss\)', f'self.assertIn(\'AppDispVer "{ver}"\', iss)', tp)
-        tp = re.sub(r'self\.assertIn\(\'AppWinVer "0\.95\.\d+\.0"\', iss\)', f'self.assertIn(\'AppWinVer "{win_ver}"\', iss)', tp)
+        tp = re.sub(r'self\.assertIn\(\'AppDispVer "0\.\d+[a-z]?"\', iss\)', f'self.assertIn(\'AppDispVer "{ver}"\', iss)', tp)
+        tp = re.sub(r'self\.assertIn\(\'AppWinVer "0\.\d+\.\d+\.\d+"\'', f'self.assertIn(\'AppWinVer "{win_ver}"\'', tp)
         p_tp.write_text(tp, encoding="utf-8")
 
     return win_ver
@@ -176,16 +190,21 @@ def sync_local_directories() -> None:
                 if dst_root.exists():
                     shutil.copy2(src_f, dst_root / src_f.name)
 
-    for subdir in ("assets/avatars", "theme_assets", "docs"):
+    for subdir in ("streaming", "assets/avatars", "theme_assets", "docs"):
         s_sub = ROOT / subdir
         if s_sub.is_dir():
-            for dst_root in (LIVE_DIR, MIRROR_DIR, STAGING_DIR):
+            dst_roots = (LIVE_DIR, MIRROR_DIR, STAGING_DIR, LKG_DIR) if subdir == "streaming" else (LIVE_DIR, MIRROR_DIR, STAGING_DIR)
+            for dst_root in dst_roots:
                 if dst_root.exists():
-                    d_sub = dst_root / subdir
-                    d_sub.mkdir(parents=True, exist_ok=True)
-                    for f in s_sub.glob("*"):
-                        if f.is_file():
-                            shutil.copy2(f, d_sub / f.name)
+                    for f in s_sub.rglob("*"):
+                        if not f.is_file() or "__pycache__" in f.parts or f.suffix == ".pyc":
+                            continue
+                        if f.suffix == ".py":
+                            compile(f.read_text(encoding="utf-8", errors="replace"), str(f), "exec")
+                        rel = f.relative_to(s_sub)
+                        out_fp = dst_root / subdir / rel
+                        out_fp.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(f, out_fp)
 
     # Clear stale crash_report.json / post_reboot_task.json / reboot_handoff.json so a verified master sync
     # never triggers a false post-mortem banner on the next PalaceWindow launch.
@@ -212,8 +231,19 @@ def build_installers_and_sync_verify_html() -> list[Path]:
         print("  ✓ Copied dist/verify.html -> docs/verify.html.")
     ver = get_current_version()
     dist_dir = ROOT / "dist"
+    setup_exe = dist_dir / f"Fairybread_v{ver}_Win_x64_Setup.exe"
+    if setup_exe.is_file():
+        sha256_hex = hashlib.sha256(setup_exe.read_bytes()).hexdigest()
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for cat_p in (ROOT / "catalog_feed_template.json", ROOT / "docs" / "feed" / "catalog.json"):
+            if cat_p.is_file():
+                cat_txt = cat_p.read_text(encoding="utf-8")
+                cat_txt = re.sub(r'"installer_sha256"\s*:\s*"[^"]*"', f'"installer_sha256": "{sha256_hex}"', cat_txt)
+                cat_txt = re.sub(r'"updated_at"\s*:\s*"[^"]*"', f'"updated_at": "{now_iso}"', cat_txt)
+                cat_p.write_text(cat_txt, encoding="utf-8")
+        print(f"  ✓ Updated installer_sha256 ({sha256_hex[:12]}…) in catalog feed JSONs.")
     expected = [
-        dist_dir / f"Fairybread_v{ver}_Win_x64_Setup.exe",
+        setup_exe,
         dist_dir / f"Fairybread_Developer_v{ver}_Win_x64_Setup.exe",
         dist_dir / f"Fairybread_v{ver}_Win_x64_StoreUpload.msix",
         dist_dir / "SHA256SUMS.txt",
@@ -227,7 +257,22 @@ def commit_and_push_git(ver: str, notes: str) -> None:
     print("[4/6] Staging, committing, and pushing source + website (docs/) to GitHub...")
     subprocess.run(["git", "add", "-u"], cwd=str(ROOT), check=True)
     subprocess.run(
-        ["git", "add", "docs/", "assets/avatars/", "theme_assets/", "fairybread_setup.iss", "palace_release_sync.py"],
+        [
+            "git",
+            "add",
+            "streaming/",
+            "docs/",
+            "assets/avatars/",
+            "theme_assets/",
+            "fairybread_setup.iss",
+            "palace_release_sync.py",
+            "palace_promote.py",
+            "palace_ouroboros.py",
+            "CHANGELOG.md",
+            "README.md",
+            "USER_GUIDE.md",
+            "catalog_feed_template.json",
+        ],
         cwd=str(ROOT),
         check=True,
     )

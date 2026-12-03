@@ -1218,6 +1218,13 @@ Instructions:
         try:
             from streaming import get_default_health_registry
             health_reg = get_default_health_registry()
+            if health_reg is not None and hasattr(health_reg, "set_account_tier_override"):
+                from palace_config import load_provider_configs
+                p_cfgs = load_provider_configs()
+                if isinstance(p_cfgs, dict):
+                    for _p_nm, _p_val in p_cfgs.items():
+                        if isinstance(_p_val, dict) and _p_val.get("account_tier"):
+                            health_reg.set_account_tier_override(_p_nm, str(_p_val["account_tier"]))
         except Exception:
             health_reg = None
 
@@ -1984,7 +1991,16 @@ Instructions:
                 direct_tag = f'[GENERATE_IMAGE prompt="{clean_dp}" title="{clean_title}" size="{req_sz}" quality="high"]'
                 try:
                     from palace_theme import prewarm_generated_images
-                    prewarm_generated_images(direct_tag, reference_image_paths=attached_images or None)
+                    prewarm_generated_images(
+                        direct_tag,
+                        reference_image_paths=attached_images or None,
+                        cancel_event=cancel_event,
+                        on_status=(
+                            (lambda msg: on_phase_status({"event": "phase", "text": msg}))
+                            if on_phase_status is not None
+                            else None
+                        ),
+                    )
                 except Exception:
                     pass
                 direct_result = PalaceRunResult(
@@ -2048,6 +2064,11 @@ Instructions:
                 for p_name in pool:
                     if p_name not in architect_order:
                         architect_order.append(p_name)
+                if _health_reg is not None and hasattr(_health_reg, "is_tightly_limited"):
+                    non_lim_arch = [p for p in architect_order if not _health_reg.is_tightly_limited(p)]
+                    lim_arch = [p for p in architect_order if _health_reg.is_tightly_limited(p)]
+                    if non_lim_arch:
+                        architect_order = non_lim_arch + lim_arch
                 if architect_order:
                     if (
                         pipe_mode == "single_vision"
@@ -3513,10 +3534,9 @@ Instructions:
                     pass
             is_visual_turn = (
                 not is_autopatch
-                and not is_technical_turn
                 and (
                     drawing_mode != "none"
-                    or bool(_VISUAL_TOPIC_RE.search(q_no_att))
+                    or (not is_technical_turn and bool(_VISUAL_TOPIC_RE.search(q_no_att)))
                 )
             )
             if (
@@ -3754,8 +3774,12 @@ Instructions:
                             peer_patch_candidates.append((_h_cnt, _p_name, _p_txt))
                 peer_patch_candidates.sort(key=lambda x: x[0], reverse=True)
                 for _, _bp_name, _bp_txt in peer_patch_candidates:
+                    try:
+                        from palace_ouroboros import normalize_editable_relpath as _norm_rel
+                    except Exception:
+                        _norm_rel = lambda raw: Path(raw).name
                     _bp_files = [
-                        Path(m.strip()).name
+                        _norm_rel(m.strip())
                         for m in re.findall(r'\[IDLE_PATCH\s+file="([^"]+)"', _bp_txt, flags=re.IGNORECASE)
                         if m.strip()
                     ]
@@ -3810,7 +3834,12 @@ Instructions:
                 )
                 if (not applied_files or rejection_notes or has_unapplied_r2_tools) and (explicit_autopatch_requested or rejection_notes) and succeeded_initial:
                     pref_order = ["deepseek", "gemini", "openai", "mistral", "qwen", "groq", "cerebras", "cohere"]
-                    lead_coder = next((c for c in pref_order if c in succeeded_initial), succeeded_initial[0])
+                    if _health_reg is not None and hasattr(_health_reg, "is_tightly_limited"):
+                        non_lim_s = [c for c in succeeded_initial if not _health_reg.is_tightly_limited(c)]
+                        lead_pool = non_lim_s or succeeded_initial
+                    else:
+                        lead_pool = succeeded_initial
+                    lead_coder = next((c for c in pref_order if c in lead_pool), lead_pool[0])
                     gathered_ctx = ""
                     if shared_evidence_locker:
                         gathered_ctx += "=== SHARED SOURCE EVIDENCE LOCKER ===\n" + "\n\n".join(shared_evidence_locker)[:20000] + "\n\n"
@@ -4111,7 +4140,16 @@ Instructions:
                 ref_imgs = list(attached_images) if attached_images else list(extract_reference_image_paths(question) or [])
                 if not ref_imgs and has_prior_image_context:
                     ref_imgs = list(extract_reference_image_paths(session_context) or [])
-                prewarm_generated_images(result.final_answer, reference_image_paths=ref_imgs or None)
+                prewarm_generated_images(
+                    result.final_answer,
+                    reference_image_paths=ref_imgs or None,
+                    cancel_event=cancel_event,
+                    on_status=(
+                        (lambda msg: on_phase_status({"event": "phase", "text": msg}))
+                        if on_phase_status is not None
+                        else None
+                    ),
+                )
             except Exception:
                 pass
         if write_context is not None and result.final_answer:

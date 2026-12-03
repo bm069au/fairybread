@@ -27,7 +27,7 @@ _POLL_SEC = 0.05
 _HANDSHAKE_SEC = 15.0
 _PROBE_CEILING_SEC = 30.0
 _PANEL_CEILING_SEC = 20.0
-_MAX_ATTEMPTS = 2
+_MAX_ATTEMPTS = 3
 _DROP_STATES = {"CONFIRMED_DROP", "AXED", "FAILED_TERMINAL"}
 _STOP_STATES = {"ABORTED", "CANCELLED", "CANCELED"}
 
@@ -176,6 +176,7 @@ class _Round:
     cancel_event: Any = None
     lock: Any = field(default_factory=threading.Lock)
     probe_used: bool = False
+    probed_providers: set[str] = field(default_factory=set)
     concurrent_panels: int = 0
 
 @dataclass(frozen=True)
@@ -286,9 +287,9 @@ def _failure(attempt: _Attempt) -> tuple[Any, float | None, bool, bool, bool]:
     local = (
         kind_name in ("RATE_LIMIT_MODEL", "STALL_SILENT", "VALIDATION")
         or (kind_name == "SERVER_5XX" and status == 503)
-        or (not auth and status != 429 and any(
+        or (not auth and status not in (413, 429) and any(
             token in label for token in ("MODEL", "CONTEXT", "SEMANTIC", "STALL", "OVERLOAD")
-        ) and "ACCOUNT" not in label and "GATEWAY" not in label)
+        ) and "ACCOUNT" not in label and "GATEWAY" not in label and "PAYLOAD" not in label)
     )
     shared = (
         kind_name in ("RATE_LIMIT_ACCOUNT", "RATE_LIMIT_GATEWAY", "TRANSPORT")
@@ -434,21 +435,57 @@ class ProviderDispatcher:
         if not own and ctx.health is None and ctx.floor <= 1 and not ctx.domains:
             # Keep unrated adapters usable in the default, unconstrained profile.
             own = [preferred]
-        ordered = own + [r for r in catalog if r.ref.provider != preferred.ref.provider]
-        for route in ordered:
-            if self._healthy(route, ctx):
-                return route, False
+        foreign = [r for r in catalog if r.ref.provider != preferred.ref.provider]
+        ordered = own + foreign
 
-        if ctx.health is not None and ctx.floor >= 5 and ordered:
+        def _claim_probe(candidates: list[_Route]) -> _Route | None:
+            if not candidates or ctx.health is None or _cancelled(ctx.cancel_event):
+                return None
             with ctx.lock:
-                if not ctx.probe_used and not _cancelled(ctx.cancel_event):
-                    probe = ctx.health.allow_half_open_probe([r.ref for r in ordered])
-                    if probe is not None:
-                        ctx.probe_used = True
-                        for route in ordered:
-                            if route.ref == probe:
-                                return route, True
-                        ctx.health.release_half_open_probe(probe, False)
+                if ctx.probe_used:
+                    return None
+                eligible_cands = [
+                    r for r in candidates
+                    if r.ref.provider not in ctx.probed_providers
+                ]
+                if not eligible_cands:
+                    return None
+                probe = ctx.health.allow_half_open_probe([r.ref for r in eligible_cands])
+                if probe is None:
+                    return None
+                ctx.probe_used = True
+                ctx.probed_providers.add(probe.provider)
+                for route in eligible_cands:
+                    if route.ref == probe:
+                        return route
+                ctx.health.release_half_open_probe(probe, False)
+                return None
+
+        first_healthy_own_idx = next(
+            (i for i, r in enumerate(own) if self._healthy(r, ctx)),
+            None,
+        )
+        if first_healthy_own_idx is not None:
+            if first_healthy_own_idx > 0:
+                probed = _claim_probe(own[:first_healthy_own_idx])
+                if probed is not None:
+                    return probed, True
+            return own[first_healthy_own_idx], False
+
+        first_healthy_foreign = next(
+            (r for r in foreign if self._healthy(r, ctx)),
+            None,
+        )
+        if first_healthy_foreign is not None:
+            probed = _claim_probe(own)
+            if probed is not None:
+                return probed, True
+            return first_healthy_foreign, False
+
+        probe_pool = ordered if ctx.floor >= 5 else own
+        probed = _claim_probe(probe_pool)
+        if probed is not None:
+            return probed, True
         return None, False
 
     @staticmethod
@@ -665,45 +702,137 @@ class ProviderDispatcher:
                 provider_name=name,
                 error=f"CAPABILITY_EXHAUSTED: no eligible route at floor {ctx.floor} for {name}.",
             )
+        probe_claimed_at = time.monotonic()
+        probe_token = (
+            ctx.health.active_probe_token(route.ref)
+            if probe and ctx.health is not None and hasattr(ctx.health, "active_probe_token")
+            else None
+        )
+        if probe and ctx.health is not None and hasattr(ctx.health, "active_probe_token") and probe_token is None:
+            probe = False
+
+        if ctx.health is not None and hasattr(ctx.health, "get_input_token_cap"):
+            cap = ctx.health.get_input_token_cap(route.ref.provider, route.ref.model_id)
+            if cap:
+                hist_chars = sum(
+                    len(str(m.get("content", "")))
+                    for m in (options.get("history_messages") or ())
+                    if isinstance(m, dict)
+                )
+                sys_chars = len(str(options.get("system_prompt") or ""))
+                est_tokens = (len(prompt or "") + hist_chars + sys_chars) // 4
+                if est_tokens > cap:
+                    if probe:
+                        cancel_kind = _symbol("FailureKind", _HEALTH_MODULES).CANCEL
+                        try:
+                            ctx.health.release_half_open_probe(
+                                route.ref,
+                                False,
+                                cancel_kind,
+                                attempt_started_at=probe_claimed_at,
+                                probe_token=probe_token,
+                            )
+                        except TypeError:
+                            ctx.health.release_half_open_probe(route.ref, False, cancel_kind)
+                        probe = False
+                    return ProviderResult(
+                        provider_name=name,
+                        error=(
+                            f"PAYLOAD_TOO_LARGE: Prompt (~{est_tokens:,} tok) exceeds "
+                            f"{route.ref.provider} input cap ({cap:,} tok) — skipped for this turn."
+                        ),
+                    )
 
         original_prompt = attempt_prompt = prompt
         draft = ""
         plan = None
         attempts = []
         initial_error = ""
+        reconnected_same = False
         for epoch in range(1, _MAX_ATTEMPTS + 1):
             attempt_ceiling = min(ceiling or _PROBE_CEILING_SEC, _PROBE_CEILING_SEC) if probe else ceiling
+            attempt_started_at = time.monotonic()
             kind = retry_after = None
+            auth = local = ambiguous = False
+            kind_name = ""
+            status = 0
             success = False
             try:
                 if _cancelled(ctx.cancel_event):
                     seat.stop("operator_cancelled")
                 if seat.stopped.is_set():
+                    if probe:
+                        kind = _symbol("FailureKind", _HEALTH_MODULES).CANCEL
                     return _stop_result(seat)
                 attempt = self._attempt(
                     seat, ctx, route, epoch, attempt_prompt, options,
                     attempt_ceiling, on_activity, on_heartbeat,
                 )
                 attempts.append(attempt)
+                if ctx.health is not None and attempt.outcome is not None:
+                    hdrs = getattr(attempt.outcome, "response_headers", None)
+                    if hdrs and hasattr(ctx.health, "observe_headers"):
+                        ctx.health.observe_headers(route.ref, hdrs)
                 if _cancelled(ctx.cancel_event):
                     seat.stop("operator_cancelled")
                 if seat.stopped.is_set():
+                    if probe:
+                        kind = _symbol("FailureKind", _HEALTH_MODULES).CANCEL
                     return _stop_result(seat)
                 error = attempt.error()
+                if not error and attempt.outcome is not None:
+                    vis_txt = (attempt.outcome.committed_text or attempt.outcome.text or "").strip()
+                    if not vis_txt:
+                        error = "Empty output (model produced thoughts or no visible text)"
                 success = not error
                 if error:
                     kind, retry_after, auth, local, ambiguous = _failure(attempt)
-                    if not probe and ctx.health is not None:
-                        ctx.health.record_failure(
-                            route.ref, kind, retry_after_sec=retry_after, error=error
+                    kind_name = _state(kind)
+                    status = int(getattr(attempt.snapshot, "status_code", 0) or 0)
+                    if not status and attempt.exception is not None:
+                        resp = getattr(attempt.exception, "response", None)
+                        status = int(
+                            getattr(attempt.exception, "status_code", None)
+                            or getattr(resp, "status_code", None)
+                            or 0
                         )
+                    if ctx.health is not None:
+                        if (
+                            kind_name == "PAYLOAD_TOO_LARGE"
+                            or kind_name.startswith("RATE_LIMIT")
+                            or status in (413, 429)
+                        ) and hasattr(ctx.health, "observe_limit_error"):
+                            ctx.health.observe_limit_error(route.ref, error, status_code=status)
+                        if not probe:
+                            try:
+                                ctx.health.record_failure(
+                                    route.ref,
+                                    kind,
+                                    retry_after_sec=retry_after,
+                                    error=error,
+                                    attempt_started_at=attempt_started_at,
+                                )
+                            except TypeError:
+                                ctx.health.record_failure(
+                                    route.ref, kind, retry_after_sec=retry_after, error=error
+                                )
                 elif not probe and ctx.health is not None:
                     ctx.health.record_success(route.ref)
             finally:
                 if probe:
-                    ctx.health.release_half_open_probe(
-                        route.ref, success, kind, retry_after_sec=retry_after
-                    )
+                    try:
+                        ctx.health.release_half_open_probe(
+                            route.ref,
+                            success,
+                            kind,
+                            retry_after_sec=retry_after,
+                            attempt_started_at=attempt_started_at,
+                            probe_token=probe_token,
+                        )
+                    except TypeError:
+                        ctx.health.release_half_open_probe(
+                            route.ref, success, kind, retry_after_sec=retry_after
+                        )
                     probe = False
 
             if success:
@@ -727,9 +856,19 @@ class ProviderDispatcher:
 
             if auth or _state(getattr(attempt.outcome, "state", None)) in _STOP_STATES:
                 return ProviderResult(provider_name=name, error=error)
+            if kind_name == "PAYLOAD_TOO_LARGE":
+                return ProviderResult(provider_name=name, error=error)
+            if (
+                kind_name.startswith("RATE_LIMIT")
+                and ctx.health is not None
+                and hasattr(ctx.health, "is_tightly_limited")
+                and ctx.health.is_tightly_limited(route.ref.provider, route.ref.model_id)
+            ):
+                return ProviderResult(provider_name=name, error=error)
             if epoch == _MAX_ATTEMPTS:
+                prefix = initial_error or error
                 return ProviderResult(
-                    provider_name=name, error=f"{initial_error}; replacement failed: {error}"
+                    provider_name=name, error=f"{prefix}; replacement failed: {error}"
                 )
 
             from streaming.continuation import (
@@ -738,11 +877,34 @@ class ProviderDispatcher:
                 select_continuation_route,
             )
 
-            initial_error = error
-            draft = getattr(attempt.outcome, "text", "") or ""
+            initial_error = initial_error or error
+            new_draft = getattr(attempt.outcome, "text", "") or ""
+            if new_draft.strip():
+                draft = new_draft
+
+            # Step 1 of live recovery: 1 bounded reconnect to the SAME model on transient disconnect/stall
+            can_reconnect_same = (
+                not reconnected_same
+                and kind_name in ("TRANSPORT", "STALL_SILENT", "SERVER_5XX")
+                and status not in (400, 404, 413, 429)
+                and self._healthy(route, ctx)
+            )
+            if can_reconnect_same:
+                reconnected_same = True
+                if draft.strip():
+                    checkpoint = build_checkpoint_plan(draft)
+                    if checkpoint.clean_prefix:
+                        plan = checkpoint
+                        attempt_prompt = build_continuation_prompt(original_prompt, plan)
+                continue
+
+            # Step 2/3: step down one model version in same family (if local/transient), else healthy peer
+            step_down_local = local or (
+                kind_name in ("TRANSPORT", "STALL_SILENT", "SERVER_5XX") and status != 429
+            )
             available = [r for r in catalog if r.key != route.key and self._healthy(r, ctx)]
             candidate = select_continuation_route(
-                route.ref.provider, route.ref.model_id, local,
+                route.ref.provider, route.ref.model_id, step_down_local,
                 list(dict.fromkeys(r.ref.provider for r in available)),
                 target_tick=ctx.target, hard_floor_tick=ctx.floor,
                 required_domains=ctx.domains, health_registry=ctx.health,

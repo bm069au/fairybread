@@ -32,16 +32,28 @@ EXCLUDED_SANDBOX_FILES = {"ask_gpt_WORKING_BACKUP.py"}
 FORBIDDEN_SECRET_FILES = {"key.txt", "capture.txt", "palace_config.json", "credentials.json", "ask_gpt_WORKING_BACKUP.py"}
 
 
+def _iter_py_relpaths(root_dir: Path) -> list[tuple[Path, str]]:
+    out: list[tuple[Path, str]] = []
+    if not root_dir.exists():
+        return out
+    for p in sorted(root_dir.glob("*.py")):
+        if p.name not in EXCLUDED_SANDBOX_FILES:
+            out.append((p, p.name))
+    s_dir = root_dir / "streaming"
+    if s_dir.is_dir():
+        for p in sorted(s_dir.glob("*.py")):
+            if p.name not in EXCLUDED_SANDBOX_FILES:
+                out.append((p, f"streaming/{p.name}"))
+    return out
+
+
 def show_diff() -> int:
     """Compare staged files against master E: files and display differences."""
     if not SANDBOX_STAGING_DIR.exists():
         print(f"[Error] Sandbox staging directory not found: {SANDBOX_STAGING_DIR}")
         return 1
 
-    staged_files = [
-        p for p in sorted(SANDBOX_STAGING_DIR.glob("*.py"))
-        if p.name not in EXCLUDED_SANDBOX_FILES
-    ]
+    staged_files = _iter_py_relpaths(SANDBOX_STAGING_DIR)
     if not staged_files:
         print("[Info] No Python files currently in sandbox staging.")
         return 0
@@ -49,10 +61,10 @@ def show_diff() -> int:
     differences_found = 0
     print(f"=== Comparing Agent Sandbox ({SANDBOX_STAGING_DIR}) vs Master Repo ({SOURCE_REPO_DIR}) ===\n")
 
-    for sf in staged_files:
-        rf = SOURCE_REPO_DIR / sf.name
+    for sf, rel in staged_files:
+        rf = SOURCE_REPO_DIR / rel
         if not rf.exists():
-            print(f"[+] NEW FILE IN SANDBOX: {sf.name}")
+            print(f"[+] NEW FILE IN SANDBOX: {rel}")
             differences_found += 1
             continue
 
@@ -60,14 +72,14 @@ def show_diff() -> int:
             continue
 
         differences_found += 1
-        print(f"[*] MODIFIED: {sf.name}")
+        print(f"[*] MODIFIED: {rel}")
         staged_lines = sf.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
         repo_lines = rf.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
         diff = difflib.unified_diff(
             repo_lines,
             staged_lines,
-            fromfile=f"E:/Visual_studio/Palace/{sf.name}",
-            tofile=f"C:/Palace_Idle_Sandbox/staging/{sf.name}",
+            fromfile=f"E:/Visual_studio/Palace/{rel}",
+            tofile=f"C:/Palace_Idle_Sandbox/staging/{rel}",
             n=3,
         )
         sys.stdout.writelines(diff)
@@ -86,21 +98,18 @@ def promote_to_main() -> int:
         print(f"[Error] Sandbox staging directory not found: {SANDBOX_STAGING_DIR}")
         return 1
 
-    staged_files = [
-        p for p in sorted(SANDBOX_STAGING_DIR.glob("*.py"))
-        if p.name not in EXCLUDED_SANDBOX_FILES
-    ]
+    staged_files = _iter_py_relpaths(SANDBOX_STAGING_DIR)
     if not staged_files:
         print("[Error] No Python files found in staging to promote.")
         return 1
 
     print("[1/3] Running pre-promotion compilation checks...")
     compile_errors = []
-    for sf in staged_files:
+    for sf, rel in staged_files:
         try:
             py_compile.compile(str(sf), doraise=True)
         except py_compile.PyCompileError as exc:
-            compile_errors.append(f"{sf.name}: {exc}")
+            compile_errors.append(f"{rel}: {exc}")
 
     if compile_errors:
         print("[FAILED] Compilation errors detected in staged files. Refusing to promote:")
@@ -114,18 +123,21 @@ def promote_to_main() -> int:
     promo_backup = BACKUP_DIR / f"Pre_Promotion_Backup_{ts}"
     promo_backup.mkdir(parents=True, exist_ok=True)
     print(f"[2/3] Backing up current E: master repository to {promo_backup}...")
-    for rf in SOURCE_REPO_DIR.glob("*.py"):
-        shutil.copy2(rf, promo_backup / rf.name)
+    for rf, rel in _iter_py_relpaths(SOURCE_REPO_DIR):
+        dst_b = promo_backup / rel
+        dst_b.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(rf, dst_b)
     print("  ✓ Backup complete.")
 
     # 3. Promote changed files to E:
     print(f"[3/3] Promoting verified files to master repo ({SOURCE_REPO_DIR})...")
     promoted_count = 0
-    for sf in staged_files:
-        rf = SOURCE_REPO_DIR / sf.name
+    for sf, rel in staged_files:
+        rf = SOURCE_REPO_DIR / rel
         if not rf.exists() or not filecmp.cmp(sf, rf, shallow=False):
+            rf.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(sf, rf)
-            print(f"  ✓ Promoted: {sf.name}")
+            print(f"  ✓ Promoted: {rel}")
             promoted_count += 1
 
     print(f"\n[SUCCESS] Promotion complete. {promoted_count} file(s) promoted to master E: repository.")
@@ -147,8 +159,7 @@ def push_to_git(commit_message: str) -> int:
         # Selectively stage updated tracked files, verified .py modules, and .gitignore (never blind -A)
         subprocess.run(["git", "add", "-u"], cwd=str(SOURCE_REPO_DIR), check=True)
         to_stage = [
-            p.name for p in sorted(SOURCE_REPO_DIR.glob("*.py"))
-            if p.name not in FORBIDDEN_SECRET_FILES
+            rel for _p, rel in _iter_py_relpaths(SOURCE_REPO_DIR)
         ]
         if (SOURCE_REPO_DIR / ".gitignore").exists():
             to_stage.append(".gitignore")

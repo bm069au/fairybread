@@ -2,12 +2,12 @@
 
 **Created by Brett Martin Moore (`bm069au@gmail.com`)**
 
-👉 **Download the Windows x64 Installer (Latest — v0.96a Unified Release):** [**Fairybread_v0.96a_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
+👉 **Download the Windows x64 Installer (Latest — v0.96c Unified Release):** [**Fairybread_v0.96c_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
 👉 **Website & Release Notes:** [**fairybread.me**](https://fairybread.me) · [**Releases**](https://github.com/bm069au/fairybread/releases)  
 👉 **Live IRC Support Channel:** [**`#Fairybread` on Rizon IRC**](https://qchat.rizon.net/?channels=Fairybread) (`irc.rizon.net:+6697` · channel `#Fairybread`)  
 👉 **Full Operating & Drawing Instructions:** See [USER_GUIDE.md](USER_GUIDE.md) (or press **`F1`** / **`Help → Fairybread Help & Guide…`** inside the app).
 
-![Fairybread v0.96a — Slim 22px Composer Toolbar, Option 2 Segmented 8-AI Progress Bar & uTorrent-Style System Tray](theme_assets/composer_and_tray_guide.png)
+![Fairybread v0.96c — Slim 22px Composer Toolbar, Option 2 Segmented 8-AI Progress Bar & uTorrent-Style System Tray](theme_assets/composer_and_tray_guide.png)
 
 ---
 
@@ -50,7 +50,11 @@ I made Fairybread **Source-Available Donationware** under the [Fairybread Dual L
 
 ---
 
-## What's New & Technical Highlights (`v0.96a` Unified Release)
+## What's New & Technical Highlights (`v0.96c` Unified Release)
+
+- **`v0.96c` Same-Model Reconnect, Free-Tier Profiler, ~30s Image Retries & Visible Queue/Steer Badges:**
+  - Upgrades disconnect recovery to a 3-attempt ladder (`reconnect same model -> 1-rung family step-down -> peer failover`), auto-probes expired circuits across turns, and lets users reset tripped `Stopped` / `Too Big` / `Tier Cap` chips in one click.
+  - Auto-learns tight input-token/ITPM limits from headers and `413`/`429` errors so limited free accounts (such as Groq `on_demand`) sit out oversized turns cleanly without tripping circuits, gives primary image generation progressive `(5s, 25s)` cancel-aware retries, stamps visible **`⏳ QUEUE`** / **`🧭 STEER`** chat badges, isolates model thought tokens, preserves `[GENERATE_IMAGE]` in Code mode, and adds `streaming/*.py` self-patch/release support.
 
 - **`v0.96a` UI Polish & Telemetry Bar Fix:**
   - Keeps bottom `Agents:` chips compact and color-coded while streaming (full `● Streaming · tok/s`, `◐ Reasoning`, and countdown telemetry in chip hover tooltips & `AIs ▾` popovers, without overlapping text or 10 Hz layout thrashing).

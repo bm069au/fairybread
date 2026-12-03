@@ -14,6 +14,7 @@ import threading
 import time
 import traceback
 from typing import Any
+from uuid import uuid4
 import webbrowser
 
 from PySide6.QtCore import QBuffer, QEvent, QIODevice, QObject, QPoint, QRect, QRectF, QSize, QStringListModel, QThread, QTimer, Qt, QUrl, Signal, Slot
@@ -35,11 +36,13 @@ try:
         DispatchControlCoordinator,
         TelemetryUIBridge,
         format_route_health_rows,
+        get_default_health_registry,
     )
 except Exception:
     DispatchControlCoordinator = None  # type: ignore[assignment]
     TelemetryUIBridge = None  # type: ignore[assignment]
     format_route_health_rows = None  # type: ignore[assignment]
+    get_default_health_registry = None  # type: ignore[assignment]
 
 from access_policy import (
     PERMISSION_MODE_META,
@@ -10909,8 +10912,9 @@ class PalaceWindow(QMainWindow):
         self.demo = demo
         ui_cfg = load_ui_settings(self.config_path)
         self._busy_submit_mode = str(ui_cfg.get('busy_submit_mode') or 'steer').strip().lower()
-        if self._busy_submit_mode not in {'steer', 'queue'}:
+        if self._busy_submit_mode not in {'steer', 'queue', 'parallel'}:
             self._busy_submit_mode = 'steer'
+        self._primary_turn_gen = 0
         self.badge_display_mode = str(ui_cfg.get('badge_display_mode', 'icons_only'))
         self.active_theme = str(ui_cfg.get('theme', 'dark') or 'dark')
         self.setWindowTitle('Fairybread — Preview' if demo else 'Fairybread')
@@ -14537,17 +14541,31 @@ class PalaceWindow(QMainWindow):
             self.status_label.setTextFormat(Qt.TextFormat.RichText)
             self.status_label.setText(f'Custom AI Selection: {badges}{cap_txt}')
 
+    def _reset_provider_health(self, name: str) -> None:
+        if get_default_health_registry is None:
+            return
+        try:
+            reg = get_default_health_registry()
+            if reg is not None and hasattr(reg, 'reset_provider'):
+                reg.reset_provider(name)
+        except Exception:
+            pass
+
     def _on_top_provider_badge_clicked(self, name: str):
         if self.worker is not None:
             self._show_provider_badge_info(name)
             return
         cur_active = (self.provider_states.get(name) is True)
         cur_vis_status = str((self.provider_details.get(name) or {}).get('status') or '')
-        if cur_active and cur_vis_status in {'Timeout', 'Cutoff', 'Limited', 'No Plan', 'Auth Err', 'Bad Model', 'Unavailable', 'Failed'}:
-            # Clicking a warning chip clears the transient warning back to active Enabled rather than disabling the AI!
+        if cur_active and cur_vis_status in {
+            'Timeout', 'Cutoff', 'Limited', 'No Plan', 'Auth Err',
+            'Bad Model', 'Unavailable', 'Failed', 'Stopped', 'Too Big', 'Tier Cap',
+        }:
+            # Clicking a warning/stopped chip clears the transient state and resets its circuit for retry!
+            self._reset_provider_health(name)
             self.set_provider_status(name, 'Enabled', provider_color(name))
             self.status_label.setTextFormat(Qt.TextFormat.RichText)
-            self.status_label.setText(f'{format_ai_badge_html(name)} · Ready & active')
+            self.status_label.setText(f'{format_ai_badge_html(name)} · Ready & active (circuit reset)')
             return
         self._toggle_provider_quick(name, not cur_active)
 
@@ -14587,6 +14605,7 @@ class PalaceWindow(QMainWindow):
                 provider_color(prov) if en else '#6e7681',
                 '' if en else 'Inactive in Solo AI selection (click badge below to add)'
             )
+        self._reset_provider_health(name)
         if hasattr(self, 'peer_rounds_toggle'):
             self.peer_rounds_toggle.setChecked(False)
         self._relayout_agent_bar()
@@ -14605,6 +14624,8 @@ class PalaceWindow(QMainWindow):
         self.active_model_overrides = {}
         self.active_context_depth = 'standard'
         self.provider_states[name] = enabled
+        if enabled:
+            self._reset_provider_health(name)
         if name not in CLI_PROVIDER_TO_PLATFORM:
             try:
                 if self.config_path.exists():
@@ -14742,6 +14763,10 @@ class PalaceWindow(QMainWindow):
         err_low = str(error_text or '').lower()
         if 'straggler cutoff' in err_low:
             return 'Cutoff', '#6e7681'
+        if 'payload_too_large' in err_low or '413' in err_low or 'request too large' in err_low or 'itpm' in err_low or 'input cap' in err_low:
+            return 'Too Big', '#6e7681'
+        if 'tier cap' in err_low or 'tightly_limited' in err_low:
+            return 'Tier Cap', '#6e7681'
         if 'timed out' in err_low or 'timeout' in err_low:
             return 'Timeout', '#6e7681'
         if any(w in err_low for w in ('402', 'billing', 'budget', 'subscription', 'insufficient_quota', 'credit', 'balance', 'payment', 'no plan')):
@@ -16631,7 +16656,7 @@ class PalaceWindow(QMainWindow):
 
             is_busy = (
                 self.worker is not None
-                or bool(getattr(self, 'active_jobs', None))
+                or self._has_running_parallel_jobs()
                 or (hasattr(self, 'steer_button') and not self.steer_button.isHidden())
             )
             eff_p, m_id, full_pill_txt = self._active_brain_and_model_summary()
@@ -16666,7 +16691,7 @@ class PalaceWindow(QMainWindow):
 
             if is_busy:
                 mode = getattr(self, '_busy_submit_mode', 'steer')
-                if mode not in {'steer', 'queue'}:
+                if mode not in {'steer', 'queue', 'parallel'}:
                     mode = 'steer'
                 steer_n = len((getattr(self, 'active_steering_state', None) or {}).get('notes', [])) if self.worker is not None else 0
                 for jb in (getattr(self, 'active_jobs', None) or {}).values():
@@ -16677,11 +16702,15 @@ class PalaceWindow(QMainWindow):
                     if tier >= 2:
                         if mode == 'queue':
                             self.steer_button.setText(f'⏳{queue_n}▾' if queue_n > 0 else '⏳▾')
+                        elif mode == 'parallel':
+                            self.steer_button.setText('⚡▾')
                         else:
                             self.steer_button.setText(f'🧭{steer_n}▾' if steer_n > 0 else '🧭▾')
                     elif tier == 1:
                         if mode == 'queue':
                             self.steer_button.setText(f'⏳ Queue ({queue_n}) ▾' if queue_n > 0 else '⏳ Queue ▾')
+                        elif mode == 'parallel':
+                            self.steer_button.setText(f'⚡ Parallel ({queue_n} Q) ▾' if queue_n > 0 else '⚡ Parallel ▾')
                         else:
                             self.steer_button.setText(f'🧭 Steer ({steer_n}) ▾' if steer_n > 0 else '🧭 Steer ▾')
 
@@ -19362,7 +19391,7 @@ class PalaceWindow(QMainWindow):
                         'QPushButton { background: #132238; color: #58a6ff; border: 1px solid #3b82f6; '
                         'padding: 4px 10px; border-radius: 6px; font-size: 11.5px; font-weight: 700; }'
                     )
-                self.append_message('user', f'[LIVE STEER #{cnt}]: {note}', render=False)
+                self.append_message('user', f'[LIVE STEER #{cnt}]: {note}', render=False, is_steer=True)
                 self.append_status_message(
                     f'Status: Sent live steer note #{cnt} to working AI team.',
                     severity='info',
@@ -19467,8 +19496,18 @@ class PalaceWindow(QMainWindow):
                     )
                     self.last_answer = msg['content']
 
+            for q_entry in getattr(self, 'queued_prompts', None) or ():
+                if isinstance(q_entry, dict) and q_entry.get('session_id') == self.session_id:
+                    self.append_message(
+                        'user',
+                        str(q_entry.get('text') or ''),
+                        render=False,
+                        is_queued=True,
+                        queue_id=str(q_entry.get('queue_id') or ''),
+                    )
+
             self.copy_button.setEnabled(bool(self.last_answer))
-            if not messages:
+            if not messages and not self.chat_items:
                 t_welcome = load_theme_dict(getattr(self, 'active_theme', 'dark'))
                 w_pri = str(t_welcome.get('text_primary') or '#e6edf7')
                 w_mut = str(t_welcome.get('text_muted') or '#8b949e')
@@ -19498,6 +19537,9 @@ class PalaceWindow(QMainWindow):
         tts_label: str = '',
         tts_fallback_note: str = '',
         handoff_banner: str = '',
+        is_queued: bool = False,
+        queue_id: str = '',
+        is_steer: bool = False,
     ) -> int:
         item_idx = len(self.chat_items)
         import time as _t
@@ -19514,6 +19556,9 @@ class PalaceWindow(QMainWindow):
             'tts_label': str(tts_label or ''),
             'tts_fallback_note': str(tts_fallback_note or ''),
             'handoff_banner': str(handoff_banner or ''),
+            'is_queued': bool(is_queued),
+            'queue_id': str(queue_id or ''),
+            'is_steer': bool(is_steer),
         })
         if role not in {'user', 'system_status'}:
             self.reply_archive.append(content)
@@ -19671,7 +19716,33 @@ class PalaceWindow(QMainWindow):
             import urllib.parse
             from attachment_service import parse_user_message_attachments
             clean_user_text, user_atts = parse_user_message_attachments(content)
-            safe_user = html.escape(clean_user_text).replace('\n', '<br>')
+            is_queued_item = bool(item.get('is_queued'))
+            is_steer_item = bool(item.get('is_steer')) or clean_user_text.startswith('[LIVE STEER')
+            disp_user_text = clean_user_text
+            user_tag_row = ''
+            if is_queued_item:
+                user_tag_row = (
+                    '<tr><td align="right" style="padding-bottom:4px;">'
+                    '<span style="background:#29230f; color:#eab308; border:1px solid #854d0e; '
+                    'border-radius:5px; padding:1px 7px; font-size:10.5px; font-weight:700;">⏳ QUEUE · Waiting for turn</span>'
+                    '</td></tr>'
+                )
+            elif is_steer_item:
+                m_steer = re.match(r'^\[LIVE STEER(?:\s*→\s*Job\s*#(\d+))?\s*#?(\d+)?\]:\s*(.*)$', disp_user_text, re.DOTALL)
+                if m_steer:
+                    job_lbl = f' → Job #{m_steer.group(1)}' if m_steer.group(1) else ''
+                    num_lbl = f' #{m_steer.group(2)}' if m_steer.group(2) else ''
+                    disp_user_text = (m_steer.group(3) or '').strip() or disp_user_text
+                else:
+                    job_lbl = ''
+                    num_lbl = ''
+                user_tag_row = (
+                    '<tr><td align="right" style="padding-bottom:4px;">'
+                    '<span style="background:#132238; color:#58a6ff; border:1px solid #3b82f6; '
+                    f'border-radius:5px; padding:1px 7px; font-size:10.5px; font-weight:700;">🧭 STEER{html.escape(job_lbl)}{html.escape(num_lbl)}</span>'
+                    '</td></tr>'
+                )
+            safe_user = html.escape(disp_user_text).replace('\n', '<br>')
             safe_user = re.sub(
                 r'\[([A-Za-z]{2,7})\]',
                 r'<span style="color:#d29922; background:#29230f; border:1px solid #854d0e; border-radius:4px; padding:0px 4px; font-size:12px;" title="Ignored spoken filler word (say \'Always include that word\' to keep it)">[\1]</span>',
@@ -19722,6 +19793,7 @@ class PalaceWindow(QMainWindow):
                 f'<tr><td width="26%"></td>'
                 f'<td align="right">'
                 f'<table cellspacing="0" cellpadding="0" style="background:transparent; border:none;">'
+                f'{user_tag_row}'
                 f'{att_rows_html}'
                 f'{text_row_html}'
                 f'{ts_row}'
@@ -19984,6 +20056,8 @@ class PalaceWindow(QMainWindow):
                 str(item.get('tts_fallback_note') or ''),
                 str(item.get('severity') or ''),
                 str(getattr(self, '_cached_status_style', 'text') or 'text'),
+                bool(item.get('is_queued')),
+                bool(item.get('is_steer')),
             )
             cached_html = self._item_html_cache.get(cache_key) if (can_cache_item and hasattr(self, '_item_html_cache')) else None
             if cached_html is not None:
@@ -20003,7 +20077,7 @@ class PalaceWindow(QMainWindow):
             scrollbar.setValue(prev_val)
 
     def _on_pulse_tick(self):
-        has_jobs = bool(getattr(self, 'active_jobs', None))
+        has_jobs = self._has_running_parallel_jobs()
         if not self.pending_status_text and not has_jobs:
             self.pulse_timer.stop()
             self._update_inline_status_banner()
@@ -20246,7 +20320,49 @@ class PalaceWindow(QMainWindow):
             return True
         return QMessageBox.question(self, 'Unsent message', 'Discard the unsent message and attachments?', QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Discard
 
+    def _has_running_parallel_jobs(self) -> bool:
+        jobs = getattr(self, 'active_jobs', None) or {}
+        return any(jb.get('state') != 'awaiting_input' for jb in jobs.values())
+
+    def _clear_primary_telemetry_and_bump_gen(self) -> int:
+        self._primary_turn_gen = int(getattr(self, '_primary_turn_gen', 0)) + 1
+        bridge = getattr(self, '_telemetry_bridge', None)
+        if bridge is not None and hasattr(bridge, 'clear_primary'):
+            try:
+                bridge.clear_primary(bump_epoch=True)
+            except Exception:
+                pass
+        if isinstance(getattr(self, '_seat_telemetry_views', None), dict):
+            self._seat_telemetry_views = {
+                k: v for k, v in self._seat_telemetry_views.items()
+                if str(k).startswith('job') and '::' in str(k)
+            }
+        return self._primary_turn_gen
+
+    def _drain_next_queued_prompt(self) -> None:
+        if self.worker is not None:
+            return
+        q_list = getattr(self, 'queued_prompts', None)
+        if not q_list:
+            return
+        match_idx = None
+        for idx, item in enumerate(q_list):
+            if isinstance(item, dict):
+                sid = item.get('session_id')
+                if not sid or sid == getattr(self, 'session_id', None):
+                    match_idx = idx
+                    break
+            else:
+                match_idx = idx
+                break
+        if match_idx is None:
+            return
+        next_entry = q_list.pop(match_idx)
+        self._refresh_busy_mode_controls()
+        QTimer.singleShot(40, lambda e=next_entry: self.send_message(_from_queue_entry=e))
+
     def _detach_active_worker(self):
+        self._clear_primary_telemetry_and_bump_gen()
         self._active_working_session_id = None
         self._sync_sidebar_working_indicator()
         if self.worker is not None:
@@ -20293,6 +20409,7 @@ class PalaceWindow(QMainWindow):
             should_be_active = bool(self.provider_states.get(name) is True or is_cfg_enabled or has_direct_key or (has_or and name in saved_cfgs))
             if should_be_active:
                 self.provider_states[name] = True
+                self._reset_provider_health(name)
                 try:
                     if self.config_path.exists() and not is_cfg_enabled:
                         set_provider_enabled(name, True, config_path=self.config_path)
@@ -21233,7 +21350,7 @@ class PalaceWindow(QMainWindow):
             count = len(st_state['notes'])
             self.composer.clear()
             self._target_steer_job_id = None
-            self.append_message('user', f'[LIVE STEER → Job #{job_id} #{count}]: {note}', render=True)
+            self.append_message('user', f'[LIVE STEER → Job #{job_id} #{count}]: {note}', render=True, is_steer=True)
             self.show_notice(f'✓ Live Steering #{count} injected into Job #{job_id}: "{note[:55]}"')
             self._refresh_busy_mode_controls()
 
@@ -21257,12 +21374,13 @@ class PalaceWindow(QMainWindow):
                 pass
         w = jb.get('worker')
         if w is not None:
-            try:
-                w.succeeded.disconnect()
-                w.failed.disconnect()
-                w.finished.disconnect()
-            except Exception:
-                pass
+            for sig_name in ('succeeded', 'failed', 'progress', 'finished'):
+                sig = getattr(w, sig_name, None)
+                if sig is not None and hasattr(sig, 'disconnect'):
+                    try:
+                        sig.disconnect()
+                    except (RuntimeError, TypeError, Exception):
+                        pass
             try:
                 if hasattr(w, 'requestInterruption'):
                     w.requestInterruption()
@@ -21277,8 +21395,7 @@ class PalaceWindow(QMainWindow):
             self.chat_items[p_idx]['content'] = f'*⏹ Parallel Job #{job_id} stopped by user.*'
             self._item_html_cache.clear()
             self._render_chat_items(scroll_to_bottom=False)
-        self._rebuild_parallel_ops_bar()
-        self._refresh_busy_mode_controls()
+        self.set_busy(self.worker is not None)
         self.show_notice(f'⏹ Stopped Parallel Job #{job_id}.')
 
     @Slot()
@@ -21505,11 +21622,11 @@ class PalaceWindow(QMainWindow):
                         self._render_chat_items(scroll_to_bottom=False)
                     else:
                         self.append_message('assistant', ans, contributors=contribs, speaker_messages=sp_msgs)
-                self._rebuild_parallel_ops_bar()
-                self._refresh_busy_mode_controls()
+                self.set_busy(self.worker is not None)
                 self.show_notice(
                     f'🎨 Drafts ready for Job #{jid} — reply "Draft 2 is perfect" (or open ⏸ 1 on the toolbar to click ✨ Draft 1 / 2 / 3).'
                 )
+                self._drain_next_queued_prompt()
                 return
             self.active_jobs.pop(jid, None)
             if jb.get('session_id') == self.session_id:
@@ -21529,9 +21646,9 @@ class PalaceWindow(QMainWindow):
                     self.refresh_sessions()
                 except Exception:
                     pass
-            self._rebuild_parallel_ops_bar()
-            self._refresh_busy_mode_controls()
+            self.set_busy(self.worker is not None)
             self.show_notice(f'✓ Parallel Job #{jid} finished ("{jb.get("question", "")[:40]}").')
+            self._drain_next_queued_prompt()
 
         def _on_job_fail(err_str: str, jid=job_id):
             jb = self.active_jobs.pop(jid, None)
@@ -21541,8 +21658,8 @@ class PalaceWindow(QMainWindow):
                     self.chat_items[p_idx]['content'] = f'⚠ Parallel Job #{jid} error: {err_str}'
                     self._item_html_cache.clear()
                     self._render_chat_items(scroll_to_bottom=False)
-            self._rebuild_parallel_ops_bar()
-            self._refresh_busy_mode_controls()
+            self.set_busy(self.worker is not None)
+            self._drain_next_queued_prompt()
 
         w_thread.progress.connect(_on_job_progress)
         w_thread.succeeded.connect(_on_job_done)
@@ -21555,11 +21672,11 @@ class PalaceWindow(QMainWindow):
         w_thread.start()
         self.show_notice(f'⚡ Launched Parallel Job #{job_id}: "{question[:50]}"')
 
-    def _refresh_busy_mode_controls(self):
+    def _refresh_busy_mode_controls(self, force_busy: bool | None = None):
         mode = getattr(self, '_busy_submit_mode', 'steer')
-        if mode not in {'steer', 'queue'}:
+        if mode not in {'steer', 'queue', 'parallel'}:
             mode = 'steer'
-        is_busy = self.worker is not None or bool(getattr(self, 'active_jobs', None))
+        is_busy = bool(force_busy) if force_busy is not None else (self.worker is not None or self._has_running_parallel_jobs())
         steer_n = len((getattr(self, 'active_steering_state', None) or {}).get('notes', [])) if self.worker is not None else 0
         for jb in (getattr(self, 'active_jobs', None) or {}).values():
             steer_n += len((jb.get('steering_state') or {}).get('notes', []))
@@ -21574,6 +21691,13 @@ class PalaceWindow(QMainWindow):
                 self.steer_button.setText(base)
                 self.steer_button.setStyleSheet(
                     'QPushButton { background: #29230f; color: #eab308; border: 1px solid #eab308; '
+                    'padding: 1px 8px; border-radius: 5px; font-size: 11px; font-weight: 700; }'
+                )
+            elif mode == 'parallel':
+                base = f'⚡ Parallel ({queue_n} Q) ▾' if queue_n > 0 else '⚡ Parallel ▾'
+                self.steer_button.setText(base)
+                self.steer_button.setStyleSheet(
+                    'QPushButton { background: #0f293a; color: #38bdf8; border: 1px solid #0284c7; '
                     'padding: 1px 8px; border-radius: 5px; font-size: 11px; font-weight: 700; }'
                 )
             else:
@@ -21608,21 +21732,23 @@ class PalaceWindow(QMainWindow):
 
         if hasattr(self, 'composer') and getattr(self, 'current_profile', '') != 'Idle':
             if is_busy:
-                self.composer.setPlaceholderText(
-                    'Type follow-up prompt to Queue (Enter) or click ⚡ Parallel to run now…'
-                    if mode == 'queue'
-                    else 'Type live instructions to Steer (Enter) or click ⚡ Parallel to fire a parallel query…'
-                )
+                if mode == 'queue':
+                    self.composer.setPlaceholderText('Type follow-up prompt to Queue (Enter) or click ⚡ Parallel to run now…')
+                elif mode == 'parallel':
+                    self.composer.setPlaceholderText('Type prompt to launch as a new Parallel Query (Enter) or switch mode ▾…')
+                else:
+                    self.composer.setPlaceholderText('Type live instructions to Steer (Enter) or click ⚡ Parallel to fire a parallel query…')
             else:
                 self.composer.setPlaceholderText('Ask anything, @ to mention, or drop files')
 
         if hasattr(self, 'send_button'):
             if is_busy:
-                self.send_button.setToolTip(
-                    'Queue prompt for next turn (Enter) · Or click ⚡ Parallel to fire immediately'
-                    if mode == 'queue'
-                    else 'Inject Live Steer into active turn (Enter) · Or click ⚡ Parallel to fire immediately'
-                )
+                if mode == 'queue':
+                    self.send_button.setToolTip('Queue prompt for next turn (Enter) · Or click ⚡ Parallel to fire immediately')
+                elif mode == 'parallel':
+                    self.send_button.setToolTip('Launch as new Parallel Query (Enter) · Or switch mode ▾')
+                else:
+                    self.send_button.setToolTip('Inject Live Steer into active turn (Enter) · Or click ⚡ Parallel to fire immediately')
             else:
                 self.send_button.setToolTip('Send message (Enter)')
 
@@ -21675,6 +21801,7 @@ class PalaceWindow(QMainWindow):
 
     @Slot()
     def stop_active_turn(self):
+        self._clear_primary_telemetry_and_bump_gen()
         if self.worker is None:
             return
         if getattr(self, 'active_cancel_event', None) is not None:
@@ -21686,12 +21813,13 @@ class PalaceWindow(QMainWindow):
             except Exception:
                 pass
         w = self.worker
-        try:
-            w.succeeded.disconnect()
-            w.failed.disconnect()
-            w.finished.disconnect()
-        except Exception:
-            pass
+        for sig_name in ('succeeded', 'failed', 'progress', 'finished'):
+            sig = getattr(w, sig_name, None)
+            if sig is not None and hasattr(sig, 'disconnect'):
+                try:
+                    sig.disconnect()
+                except (RuntimeError, TypeError, Exception):
+                    pass
         # Ensure the QThread actually stops before we drop our last reference.
         # Qt parent ownership is not guaranteed here; a running QThread whose
         # Python refcount hits zero causes "QThread: Destroyed while thread is
@@ -21712,10 +21840,15 @@ class PalaceWindow(QMainWindow):
         self.pulse_timer.stop()
         self._update_inline_status_banner()
         pop_idx = len(self.chat_items) - 1
-        while pop_idx >= 0 and self.chat_items[pop_idx].get('role') == 'system_status':
+        while pop_idx >= 0 and (
+            self.chat_items[pop_idx].get('role') == 'system_status'
+            or self.chat_items[pop_idx].get('is_queued')
+            or self.chat_items[pop_idx].get('is_steer')
+        ):
             pop_idx -= 1
         if pop_idx >= 0 and self.chat_items[pop_idx].get('role') == 'user':
             self.chat_items.pop(pop_idx)
+            self._item_html_cache.clear()
             self._render_chat_items(scroll_to_bottom=False)
         restored = getattr(self, 'last_question', '') or self.pending_prompt
         self.pending_prompt = ''
@@ -21745,7 +21878,8 @@ class PalaceWindow(QMainWindow):
             self.append_message(
                 'user',
                 f"[LIVE STEER #{count}]: {note}",
-                render=True
+                render=True,
+                is_steer=True,
             )
             self.show_notice(f'✓ Live Steering #{count} injected into active turn: "{note[:60]}"')
         else:
@@ -21759,8 +21893,14 @@ class PalaceWindow(QMainWindow):
             return
         if not hasattr(self, 'queued_prompts'):
             self.queued_prompts = []
-        self.queued_prompts.append(question)
+        qid = uuid4().hex
+        self.queued_prompts.append({
+            'queue_id': qid,
+            'text': question,
+            'session_id': self.session_id,
+        })
         self.composer.clear()
+        self.append_message('user', question, render=True, is_queued=True, queue_id=qid)
         self._refresh_busy_mode_controls()
         self.show_notice(f'⏳ Queued ({len(self.queued_prompts)}): "{question[:55]}" — will run automatically next.')
 
@@ -21944,9 +22084,9 @@ class PalaceWindow(QMainWindow):
                 self._render_chat_items(scroll_to_bottom=False)
             else:
                 self.append_message('assistant', ans)
-            self._rebuild_parallel_ops_bar()
-            self._refresh_busy_mode_controls()
+            self.set_busy(self.worker is not None)
             self.show_notice(f'✓ Job #{target_jid}: High-Res Master for Draft {d_num} finished!')
+            self._drain_next_queued_prompt()
 
         def _on_master_fail(err_str: str, target_jid=jid):
             done_jb = self.active_jobs.pop(target_jid, None)
@@ -21956,8 +22096,8 @@ class PalaceWindow(QMainWindow):
                     self.chat_items[p_idx]['content'] = f'⚠ Job #{target_jid} Master Render error: {err_str}'
                     self._item_html_cache.clear()
                     self._render_chat_items(scroll_to_bottom=False)
-            self._rebuild_parallel_ops_bar()
-            self._refresh_busy_mode_controls()
+            self.set_busy(self.worker is not None)
+            self._drain_next_queued_prompt()
 
         w_thread.succeeded.connect(_on_master_done)
         w_thread.failed.connect(_on_master_fail)
@@ -21965,55 +22105,50 @@ class PalaceWindow(QMainWindow):
         w_thread.start()
 
     @Slot()
-    def send_message(self):
-        if bool(getattr(self, '_parallel_armed', False)) and (self.composer.toPlainText().strip() or self.attachments):
-            self._parallel_armed = False
-            self.send_parallel_message()
-            return
-        target_jid = getattr(self, '_target_steer_job_id', None)
-        if target_jid and target_jid in getattr(self, 'active_jobs', {}):
-            t_jb = self.active_jobs[target_jid]
-            if t_jb.get('state') == 'awaiting_input' and t_jb.get('pending_input_type') == 'visual_draft_choice':
-                self._target_steer_job_id = None
-                self._resume_visual_draft_job(target_jid, self.composer.toPlainText().strip())
-                return
-            self.steer_parallel_job(target_jid)
-            return
-        typed_now = self.composer.toPlainText().strip()
-        if typed_now:
-            pending_jid, draft_num, _is_rev = self._find_pending_visual_draft_job(typed_now)
-            if pending_jid is not None and draft_num is not None:
-                self._resume_visual_draft_job(pending_jid, typed_now)
-                return
-            # Duplicate-send guard: if a job is already rendering a selected draft and the user repeats "Draft 2 please"
-            already_rendering = next(
-                (
-                    jb
-                    for jb in (getattr(self, 'active_jobs', {}) or {}).values()
-                    if jb.get('selected_draft_id') is not None and self._parse_visual_draft_choice(typed_now)[0] == jb.get('selected_draft_id')
-                ),
-                None,
-            )
-            if already_rendering is not None:
-                self.composer.clear()
-                self.show_notice(
-                    f'🎨 Job #{already_rendering["job_id"]} received your instruction and is already rendering Draft {already_rendering["selected_draft_id"]} (High-Res)…'
-                )
-                return
-        if self.worker is not None:
-            mode = getattr(self, '_busy_submit_mode', 'steer')
-            if mode == 'queue':
-                self.queue_next_turn()
-            elif mode == 'parallel':
-                self.send_parallel_message()
+    def send_message(self, _from_queue_entry=None):
+        queued_qid = ''
+        if _from_queue_entry is not None:
+            if isinstance(_from_queue_entry, dict):
+                question = str(_from_queue_entry.get('text') or '').strip()
+                queued_qid = str(_from_queue_entry.get('queue_id') or '')
             else:
-                if mode == 'steer_explicit':
-                    self._busy_submit_mode = 'steer'
-                self.steer_active_turn()
-            return
-        if getattr(self, 'active_jobs', None):
-            running_any = any(jb.get('state') != 'awaiting_input' for jb in self.active_jobs.values())
-            if running_any:
+                question = str(_from_queue_entry or '').strip()
+        else:
+            if bool(getattr(self, '_parallel_armed', False)) and (self.composer.toPlainText().strip() or self.attachments):
+                self._parallel_armed = False
+                self.send_parallel_message()
+                return
+            target_jid = getattr(self, '_target_steer_job_id', None)
+            if target_jid and target_jid in getattr(self, 'active_jobs', {}):
+                t_jb = self.active_jobs[target_jid]
+                if t_jb.get('state') == 'awaiting_input' and t_jb.get('pending_input_type') == 'visual_draft_choice':
+                    self._target_steer_job_id = None
+                    self._resume_visual_draft_job(target_jid, self.composer.toPlainText().strip())
+                    return
+                self.steer_parallel_job(target_jid)
+                return
+            typed_now = self.composer.toPlainText().strip()
+            if typed_now:
+                pending_jid, draft_num, _is_rev = self._find_pending_visual_draft_job(typed_now)
+                if pending_jid is not None and draft_num is not None:
+                    self._resume_visual_draft_job(pending_jid, typed_now)
+                    return
+                # Duplicate-send guard: if a job is already rendering a selected draft and the user repeats "Draft 2 please"
+                already_rendering = next(
+                    (
+                        jb
+                        for jb in (getattr(self, 'active_jobs', {}) or {}).values()
+                        if jb.get('selected_draft_id') is not None and self._parse_visual_draft_choice(typed_now)[0] == jb.get('selected_draft_id')
+                    ),
+                    None,
+                )
+                if already_rendering is not None:
+                    self.composer.clear()
+                    self.show_notice(
+                        f'🎨 Job #{already_rendering["job_id"]} received your instruction and is already rendering Draft {already_rendering["selected_draft_id"]} (High-Res)…'
+                    )
+                    return
+            if self.worker is not None:
                 mode = getattr(self, '_busy_submit_mode', 'steer')
                 if mode == 'queue':
                     self.queue_next_turn()
@@ -22022,12 +22157,25 @@ class PalaceWindow(QMainWindow):
                 else:
                     if mode == 'steer_explicit':
                         self._busy_submit_mode = 'steer'
-                    latest_jid = max(
-                        jid for jid, jb in self.active_jobs.items() if jb.get('state') != 'awaiting_input'
-                    )
-                    self.steer_parallel_job(latest_jid)
+                    self.steer_active_turn()
                 return
-        question = self.composer.toPlainText().strip()
+            if getattr(self, 'active_jobs', None):
+                running_any = any(jb.get('state') != 'awaiting_input' for jb in self.active_jobs.values())
+                if running_any:
+                    mode = getattr(self, '_busy_submit_mode', 'steer')
+                    if mode == 'queue':
+                        self.queue_next_turn()
+                    elif mode == 'parallel':
+                        self.send_parallel_message()
+                    else:
+                        if mode == 'steer_explicit':
+                            self._busy_submit_mode = 'steer'
+                        latest_jid = max(
+                            jid for jid, jb in self.active_jobs.items() if jb.get('state') != 'awaiting_input'
+                        )
+                        self.steer_parallel_job(latest_jid)
+                    return
+            question = self.composer.toPlainText().strip()
         if not question and self.attachments:
             has_img_att = any(getattr(a, 'kind', '') == 'image' for a in self.attachments)
             question = 'What is in this picture?' if has_img_att else 'Please review the attached file(s).'
@@ -22179,7 +22327,19 @@ class PalaceWindow(QMainWindow):
         self._sync_sidebar_working_indicator()
         self._update_inline_status_banner()
 
-        self.append_message('user', prompt)
+        promoted_queued_item = False
+        if queued_qid:
+            for ch_item in self.chat_items:
+                if ch_item.get('queue_id') == queued_qid:
+                    ch_item['is_queued'] = False
+                    ch_item['content'] = prompt
+                    promoted_queued_item = True
+                    break
+        if promoted_queued_item:
+            self._item_html_cache.clear()
+            self._render_chat_items()
+        else:
+            self.append_message('user', prompt)
         if save_history:
             try:
                 self.store.rename_from_question(self.session_id, self.last_question)
@@ -22187,19 +22347,15 @@ class PalaceWindow(QMainWindow):
                 self.refresh_sessions()
             except OSError:
                 pass
-        self.composer.clear()
-        self.attachments = []
-        self.refresh_attachments()
+        if _from_queue_entry is None:
+            self.composer.clear()
+            self.attachments = []
+            self.refresh_attachments()
         self._primary_ai_states = {}
-        self._seat_telemetry_views = {
-            k: v for k, v in (getattr(self, '_seat_telemetry_views', {}) or {}).items()
-            if str(k).startswith('job') and '::' in str(k)
-        }
+        turn_gen = self._clear_primary_telemetry_and_bump_gen()
         bridge = getattr(self, '_telemetry_bridge', None)
         if bridge is not None:
             try:
-                if not getattr(self, 'active_jobs', None):
-                    bridge.reset()
                 bridge.start(100)
             except Exception:
                 pass
@@ -22253,7 +22409,7 @@ class PalaceWindow(QMainWindow):
                 'search_depth': cur_search_depth,
                 'cancel_event': self.active_cancel_event,
                 'steering_state': self.active_steering_state,
-                'on_phase_status': lambda ev: worker_box['w'].progress.emit(ev) if worker_box.get('w') is not None else None,
+                'on_phase_status': lambda ev, g=turn_gen: worker_box['w'].progress.emit({**ev, '_turn_gen': g} if isinstance(ev, dict) else ev) if worker_box.get('w') is not None else None,
                 'project_name': self._current_project_name(),
                 'model_overrides': model_ov,
                 'context_depth': ctx_depth,
@@ -22283,7 +22439,7 @@ class PalaceWindow(QMainWindow):
             ask,
             self.answer_ready,
             f'{self.pending_status_text}…',
-            on_progress=self._on_turn_phase_progress,
+            on_progress=lambda ev, g=turn_gen: self._on_turn_phase_progress(ev, turn_gen=g),
             worker_box=worker_box,
         )
 
@@ -22335,6 +22491,8 @@ class PalaceWindow(QMainWindow):
                         'telemetry_badge': badge_txt,
                     }
             else:
+                if self.worker is None:
+                    continue
                 if not hasattr(self, '_primary_ai_states') or self._primary_ai_states is None:
                     self._primary_ai_states = {}
                 self._primary_ai_states[seat_key] = {
@@ -22358,14 +22516,23 @@ class PalaceWindow(QMainWindow):
                 pass
 
     @Slot(object)
-    def _on_turn_phase_progress(self, ev):
+    def _on_turn_phase_progress(self, ev, turn_gen=None):
         if not isinstance(ev, dict):
+            return
+        if self.worker is None:
+            return
+        cur_gen = int(getattr(self, '_primary_turn_gen', 0))
+        ev_gen = ev.get('_turn_gen', turn_gen)
+        if ev_gen is not None and int(ev_gen) != cur_gen:
             return
         kind = ev.get('event')
         if kind == 'telemetry':
             bridge = getattr(self, '_telemetry_bridge', None)
             if bridge is not None:
-                bridge.push_event(ev)
+                payload = dict(ev)
+                if ev_gen is not None:
+                    payload['turn_gen'] = int(ev_gen)
+                bridge.push_event(payload)
             return
         el_now = max(0, int(time.time() - float(getattr(self, '_turn_start_time', time.time()))))
         if kind == 'provider_done':
@@ -22404,16 +22571,12 @@ class PalaceWindow(QMainWindow):
 
     @Slot(object)
     def answer_ready(self, result):
+        self._clear_primary_telemetry_and_bump_gen()
         finished_sid = getattr(self, '_active_working_session_id', None)
         self._active_working_session_id = None
         self._sync_sidebar_working_indicator()
         self.pending_status_text = ''
         self.pulse_timer.stop()
-        if isinstance(getattr(self, '_seat_telemetry_views', None), dict):
-            self._seat_telemetry_views = {
-                k: v for k, v in self._seat_telemetry_views.items()
-                if str(k).startswith('job') and '::' in str(k)
-            }
         self._update_inline_status_banner()
         if finished_sid and finished_sid != self.session_id and hasattr(self.store, 'set_unread'):
             try:
@@ -22747,7 +22910,7 @@ class PalaceWindow(QMainWindow):
             self.mic_button,
         ):
             setup_w.setVisible(True)
-        any_busy = bool(busy) or bool(getattr(self, 'active_jobs', None))
+        any_busy = bool(busy) or self._has_running_parallel_jobs()
         if hasattr(self, 'composer_options_btn'):
             self.composer_options_btn.setEnabled(True)
             self.composer_options_btn.setVisible(True)
@@ -22764,7 +22927,7 @@ class PalaceWindow(QMainWindow):
         self.new_button.setEnabled(True)
         self.session_list.setEnabled(True)
         if hasattr(self, 'stop_button'):
-            self.stop_button.setVisible(bool(busy) and not bool(getattr(self, 'active_jobs', None)))
+            self.stop_button.setVisible(bool(busy) and not self._has_running_parallel_jobs())
         if hasattr(self, 'steer_button'):
             self.steer_button.setVisible(any_busy)
         if hasattr(self, 'queue_button'):
@@ -22776,13 +22939,14 @@ class PalaceWindow(QMainWindow):
                 self.composer.setEnabled(False)
                 self.send_button.setEnabled(False)
         self._rebuild_parallel_ops_bar()
-        self._refresh_busy_mode_controls()
+        self._refresh_busy_mode_controls(force_busy=any_busy)
         if hasattr(self, '_relayout_composer_toolbar'):
             self._relayout_composer_toolbar()
         self._sync_composer_live_bar_visibility()
 
     @Slot(str)
     def task_failed(self, error):
+        self._clear_primary_telemetry_and_bump_gen()
         self._active_working_session_id = None
         self._sync_sidebar_working_indicator()
         self.pending_status_text = ''
@@ -22799,6 +22963,7 @@ class PalaceWindow(QMainWindow):
 
     @Slot()
     def task_finished(self):
+        self._clear_primary_telemetry_and_bump_gen()
         self._active_working_session_id = None
         self._sync_sidebar_working_indicator()
         self.pending_status_text = ''
@@ -22815,11 +22980,7 @@ class PalaceWindow(QMainWindow):
             completed.deleteLater()
         self.composer.setFocus()
         self._check_storage_warnings()
-        if getattr(self, 'queued_prompts', None):
-            next_q = self.queued_prompts.pop(0)
-            self._refresh_busy_mode_controls()
-            self.composer.setPlainText(next_q)
-            QTimer.singleShot(40, self.send_message)
+        self._drain_next_queued_prompt()
 
     def copy_answer(self):
         QApplication.clipboard().setText(self.last_answer)

@@ -242,11 +242,24 @@ def execute_sandbox_tool(
             v_hdr = ""
         try:
             files = sorted(p.name for p in mirror_dir.iterdir() if p.is_file())
+            streaming_dir = mirror_dir / "streaming"
+            if streaming_dir.is_dir():
+                files.extend(sorted(f"streaming/{p.name}" for p in streaming_dir.glob("*.py") if p.is_file()))
             return v_hdr + "Palace source mirror files: " + (", ".join(files) if files else "None")
         except OSError:
             return "Source mirror unavailable."
+    def _resolve_mirror_relpath(raw_f: str) -> str:
+        try:
+            from palace_ouroboros import normalize_editable_relpath
+            rel = normalize_editable_relpath(raw_f or "palace_gui.py")
+            if rel:
+                return rel
+        except Exception:
+            pass
+        return Path(raw_f or "palace_gui.py").name
+
     if name == "read_source_file":
-        safe = Path(file_arg or "palace_gui.py").name
+        safe = _resolve_mirror_relpath(file_arg or "palace_gui.py")
         target = mirror_dir / safe
         if not target.exists():
             return f"File '{safe}' not found in source_mirror.{_PALACE_MIRROR_HINT}"
@@ -281,7 +294,7 @@ def execute_sandbox_tool(
         except OSError as exc:
             return f"Error reading '{safe}': {exc}"
     if name in {"read_symbol", "read_function", "read_method"}:
-        safe = Path(file_arg or "palace_gui.py").name
+        safe = _resolve_mirror_relpath(file_arg or "palace_gui.py")
         target = mirror_dir / safe
         if not target.exists():
             return f"File '{safe}' not found in source_mirror.{_PALACE_MIRROR_HINT}"
@@ -341,7 +354,7 @@ def execute_sandbox_tool(
         except Exception as exc:
             return f"Error reading symbol '{sym}' in '{safe}': {exc}"
     if name == "list_symbols":
-        safe = Path(file_arg or "palace_gui.py").name
+        safe = _resolve_mirror_relpath(file_arg or "palace_gui.py")
         target = mirror_dir / safe
         if not target.exists():
             return f"File '{safe}' not found in source_mirror.{_PALACE_MIRROR_HINT}"
@@ -373,19 +386,26 @@ def execute_sandbox_tool(
         hits: list[str] = []
         context_blocks: list[str] = []
         try:
-            for p in sorted(mirror_dir.iterdir()):
-                if not p.is_file() or p.suffix.lower() != ".py":
-                    continue
+            py_candidates: list[tuple[Path, str]] = [
+                (p, p.name) for p in sorted(mirror_dir.iterdir())
+                if p.is_file() and p.suffix.lower() == ".py"
+            ]
+            s_dir = mirror_dir / "streaming"
+            if s_dir.is_dir():
+                py_candidates.extend(
+                    (p, f"streaming/{p.name}") for p in sorted(s_dir.glob("*.py")) if p.is_file()
+                )
+            for p, rel_disp in py_candidates:
                 file_lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
                 for idx, line in enumerate(file_lines, 1):
                     if q in line.lower():
-                        hits.append(f"{p.name}:{idx}: {line.strip()[:110]}")
+                        hits.append(f"{rel_disp}:{idx}: {line.strip()[:110]}")
                         if len(context_blocks) < 6:
                             c_start = max(1, idx - 8)
                             c_end = min(len(file_lines), idx + 36)
                             verbatim_window = "\n".join(file_lines[c_start - 1 : c_end])
                             context_blocks.append(
-                                f"--- [{p.name} verbatim lines {c_start}-{c_end} around match at line {idx}] ---\n{verbatim_window}"
+                                f"--- [{rel_disp} verbatim lines {c_start}-{c_end} around match at line {idx}] ---\n{verbatim_window}"
                             )
                         if len(hits) >= 25:
                             break
@@ -397,7 +417,7 @@ def execute_sandbox_tool(
             return f"No matches for '{query_arg}'.{_PALACE_MIRROR_HINT}"
         return "\n".join(hits) + ("\n\n" + "\n\n".join(context_blocks) if context_blocks else "")
     if name == "run_python_check":
-        safe = Path(file_arg or "palace_gui.py").name
+        safe = _resolve_mirror_relpath(file_arg or "palace_gui.py")
         target = mirror_dir / safe
         if not target.exists():
             return f"File '{safe}' not found.{_PALACE_MIRROR_HINT}"
@@ -461,6 +481,7 @@ def execute_sandbox_tool(
                         if lf.is_file() and rf.is_file():
                             if lf.read_bytes() != rf.read_bytes() and lf.stat().st_mtime >= rf.stat().st_mtime - 2.0:
                                 compile(lf.read_text(encoding="utf-8", errors="replace"), str(lf), "exec")
+                                rf.parent.mkdir(parents=True, exist_ok=True)
                                 shutil.copy2(lf, rf)
                                 promoted.append(fname)
 
@@ -585,21 +606,30 @@ def execute_live_autopatches_in_text(
             status_notes.append(f"⚠ **Autopatch Rejected (`{p_file}`)**: {no_hunk_msg}")
             return f"[⚠ Autopatch Rejected: `{p_file}` — {no_hunk_msg}]"
         try:
-            from palace_ouroboros import LIVE_DIR, SANDBOX_ROOT, SOURCE_REPO_DIR, STAGING_DIR, stage_palace_replace, sync_live_to_staging
+            from palace_ouroboros import (
+                LIVE_DIR,
+                SANDBOX_ROOT,
+                SOURCE_REPO_DIR,
+                STAGING_DIR,
+                normalize_editable_relpath,
+                stage_palace_replace,
+                sync_live_to_staging,
+            )
+            rel_file = normalize_editable_relpath(p_file) or Path(p_file).name
             try:
                 from access_policy import evaluate_path_access
-                live_target = LIVE_DIR / Path(p_file).name
+                live_target = LIVE_DIR / rel_file
                 acc_dec = evaluate_path_access(live_target, "patch")
                 if acc_dec.excluded:
                     excl_msg = f"🛡 Write Exclusion (`{live_target}`): {acc_dec.reason}"
-                    status_notes.append(f"⏸ **Approval Required (`{p_file}`)**: {excl_msg}")
-                    return f"[⏸ Approval Required: `{p_file}` — {excl_msg}]"
+                    status_notes.append(f"⏸ **Approval Required (`{rel_file}`)**: {excl_msg}")
+                    return f"[⏸ Approval Required: `{rel_file}` — {excl_msg}]"
             except Exception:
                 pass
             if sync_before_apply and not staging_synced:
                 sync_live_to_staging()
                 staging_synced = True
-            staged_fp = STAGING_DIR / Path(p_file).name
+            staged_fp = STAGING_DIR / rel_file
             pre_patch_snapshot = staged_fp.read_text(encoding="utf-8", errors="replace") if staged_fp.exists() else None
             applied_hunk_count = 0
             last_msg = ""
@@ -738,7 +768,9 @@ def execute_live_autopatches_in_text(
                 mirror_dir = SANDBOX_ROOT / "source_mirror"
                 if staged_fp.exists() and mirror_dir.exists():
                     try:
-                        shutil.copy2(staged_fp, mirror_dir / staged_fp.name)
+                        mirror_dst = mirror_dir / rel_file
+                        mirror_dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(staged_fp, mirror_dst)
                     except OSError:
                         pass
                 import os as _os
@@ -755,12 +787,14 @@ def execute_live_autopatches_in_text(
                     if live_dir == SOURCE_REPO_DIR.resolve():
                         live_copy_skip = "live runtime is the source repository; live copy skipped"
                     else:
+                        live_dst = live_dir / rel_file
+                        live_dst.parent.mkdir(parents=True, exist_ok=True)
                         with _tempfile.NamedTemporaryFile(
-                            dir=live_dir, prefix=".autopatch-", suffix=".tmp", delete=False
+                            dir=live_dst.parent, prefix=".autopatch-", suffix=".tmp", delete=False
                         ) as tmp_file:
                             tmp_live = Path(tmp_file.name)
                         shutil.copy2(staged_fp, tmp_live)
-                        _os.replace(tmp_live, live_dir / staged_fp.name)
+                        _os.replace(tmp_live, live_dst)
                         tmp_live = None
                         live_synced = True
                 except (OSError, RuntimeError) as cp_exc:
@@ -777,18 +811,18 @@ def execute_live_autopatches_in_text(
                             )
 
                 if live_synced:
-                    if p_file not in applied_files:
-                        applied_files.append(p_file)
+                    if rel_file not in applied_files:
+                        applied_files.append(rel_file)
                     summaries.append(f"{p_sum} ({applied_hunk_count}/{len(hunks)} hunks)")
                     status_notes.append(
-                        f"✓ **Verified & Applied to Live (`{p_file}` — {applied_hunk_count}/{len(hunks)} hunks)**: {last_msg}"
+                        f"✓ **Verified & Applied to Live (`{rel_file}` — {applied_hunk_count}/{len(hunks)} hunks)**: {last_msg}"
                     )
-                    mail_subject = f"✅ Autopatch Staged & Synced to Live: {p_file} ({applied_hunk_count}/{len(hunks)} hunks)"
+                    mail_subject = f"✅ Autopatch Staged & Synced to Live: {rel_file} ({applied_hunk_count}/{len(hunks)} hunks)"
                     mail_location = (
-                        f"Staged in Agent Sandbox ({STAGING_DIR / Path(p_file).name}) and atomically synced to Live runtime. "
+                        f"Staged in Agent Sandbox ({STAGING_DIR / rel_file}) and atomically synced to Live runtime. "
                         f"Pending owner promotion to master E: repository and Git."
                     )
-                    tag_out = f"[⚡ Autopatch Applied: `{p_file}` — {p_sum} ({applied_hunk_count}/{len(hunks)} hunks)]"
+                    tag_out = f"[⚡ Autopatch Applied: `{rel_file}` — {p_sum} ({applied_hunk_count}/{len(hunks)} hunks)]"
                 elif live_copy_err:
                     status_notes.append(
                         f"⚠ **Staged in Sandbox Only (`{p_file}` — Live copy error: {live_copy_err})**: {last_msg}"

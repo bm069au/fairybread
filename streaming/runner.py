@@ -51,6 +51,7 @@ class AttemptOutcome:
     cost_unknown: bool = False
     elapsed_sec: float = 0.0
     events_seen: int = 0
+    response_headers: dict[str, str] = field(default_factory=dict)
 
 class StreamRunner:
     """Executes one streaming attempt in a daemon thread and supervises it."""
@@ -203,6 +204,7 @@ class StreamRunner:
         events_seen = 0
         terminal = False
         worker_done = False
+        response_headers: dict[str, str] = {}
 
         def _process_item(item: Any) -> None:
             nonlocal worker_done, events_seen, finish_reason, error, error_code, terminal
@@ -216,11 +218,12 @@ class StreamRunner:
                 item.attempt_id = self.attempt_id
             sm.on_event(item)
             kind = item.kind
-            if kind == StreamEventKind.THINKING_DELTA:
+            if kind == StreamEventKind.HEADERS_RECEIVED:
+                if item.headers:
+                    response_headers.update({str(k).lower(): str(v) for k, v in item.headers.items()})
+            elif kind == StreamEventKind.THINKING_DELTA:
                 if item.text:
                     thinking_parts.append(item.text)
-                    sb.append_raw(item.text)
-                    sb.update_tentative(sb.raw_text())
             elif kind == StreamEventKind.OUTPUT_DELTA:
                 if item.text:
                     text_parts.append(item.text)
@@ -346,6 +349,7 @@ class StreamRunner:
             cost_unknown=resolved_cost_unknown,
             elapsed_sec=elapsed,
             events_seen=events_seen,
+            response_headers=response_headers,
         )
 
     run = execute

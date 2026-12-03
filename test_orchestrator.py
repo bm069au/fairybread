@@ -275,6 +275,49 @@ class OrchestratorRegressionTests(unittest.TestCase):
         self.assertIn("CONFIRMATION REQUIRED", out_txt)
         mock_send.assert_not_called()
 
+    def test_explicit_drawing_keeps_image_tags_when_code_mode_enabled(self):
+        from unittest.mock import patch
+        from synthesizer import SynthesisResult
+
+        mem = FakeMemoryService(SimpleNamespace(succeeded=True, context="None", error=None))
+
+        class _DrawDisp:
+            def dispatch(self, prompt: str, provider_names=None, **_kw):
+                return {
+                    "openai": SimpleNamespace(
+                        succeeded=True,
+                        response=SimpleNamespace(
+                            text='[GENERATE_IMAGE prompt="Clockwork turtle carrying root library" title="Draft 1" size="1024x1024" quality="low"]',
+                            model="gpt-6-luna",
+                        ),
+                        error=None,
+                    )
+                }
+
+        class _DrawSynth:
+            def synthesize(self, _q, _inputs, **_kw):
+                return SynthesisResult(
+                    text=(
+                        'Here are the drafts:\n\n'
+                        '[GENERATE_IMAGE prompt="Clockwork turtle carrying root library" title="Draft 1" size="1024x1024" quality="low"]'
+                    ),
+                    provider_name="openai",
+                    contributors=("openai",),
+                    api_called=True,
+                )
+
+        orch = PalaceOrchestrator(mem, _DrawDisp(), synthesizer=_DrawSynth())
+        with patch("palace_theme.prewarm_generated_images", return_value=[]) as mock_prewarm:
+            res = orch.run(
+                "Draw me something complex. Surprise me. Spin off an agent to watch the process",
+                provider_names=["openai"],
+                include_memory=False,
+                include_context=False,
+                include_palace_code=True,
+            )
+        self.assertIn("[GENERATE_IMAGE", res.final_answer or "")
+        mock_prewarm.assert_called_once()
+
 
 if __name__ == "__main__":
     test_orchestrator()

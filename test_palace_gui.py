@@ -1344,7 +1344,7 @@ class WindowTests(unittest.TestCase):
         from palace_config import FAIRYBREAD_VERSION, bump_minor_letter_version
         from search_service import is_terse_patch_confirmation, parse_turn_commands
 
-        self.assertEqual(FAIRYBREAD_VERSION, '0.96b')
+        self.assertEqual(FAIRYBREAD_VERSION, '0.96c')
         gui_src = Path(__file__).with_name('palace_gui.py').read_text(encoding='utf-8')
         self.assertIn('Proprietary Source-Available Donationware (NOT Open Source)', gui_src)
         self.assertNotIn('open-source', gui_src.lower())
@@ -3521,6 +3521,86 @@ class VoiceUpgradeTests(unittest.TestCase):
             win_p.close()
             win_p.deleteLater()
             app.processEvents()
+
+    def test_queue_steer_badges_parallel_label_chip_reset_and_late_telemetry_guards(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QApplication
+        from palace_gui import PalaceWindow
+        from session_store import SessionStore
+        from streaming.health import FailureKind, HealthRegistry, RouteRef
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            t_dir = Path(tmp)
+            cfg_p = t_dir / 'palace_config.json'
+            store = SessionStore(t_dir / 'sess')
+            win = PalaceWindow(
+                store=store,
+                provider_states={'gemini': True, 'openai': True},
+                config_path=cfg_p,
+            )
+            try:
+                # 1. Queue renders a visible ⏳ QUEUE bubble immediately and promotes in place without duplication
+                win.worker = SimpleNamespace()
+                win.composer.setPlainText('Follow-up queued prompt')
+                win.queue_next_turn()
+                self.assertEqual(len(win.queued_prompts), 1)
+                self.assertIsInstance(win.queued_prompts[0], dict)
+                q_id = win.queued_prompts[0]['queue_id']
+                q_items = [it for it in win.chat_items if it.get('queue_id') == q_id]
+                self.assertEqual(len(q_items), 1)
+                self.assertTrue(q_items[0]['is_queued'])
+                html_q = win._render_single_chat_item(q_items[0])
+                self.assertIn('QUEUE', html_q)
+                self.assertIn('Follow-up queued prompt', html_q)
+
+                # Promote queued entry cleanly when starting turn
+                win.worker = None
+                entry = win.queued_prompts.pop(0)
+                with patch.object(win, 'start_task'):
+                    win.send_message(_from_queue_entry=entry)
+                same_items = [it for it in win.chat_items if it.get('queue_id') == q_id]
+                self.assertEqual(len(same_items), 1)
+                self.assertFalse(same_items[0]['is_queued'])
+
+                # 2. Steer renders a visible 🧭 STEER badge
+                win.worker = SimpleNamespace()
+                win.composer.setPlainText('Use darker background')
+                win.steer_active_turn()
+                steer_items = [it for it in win.chat_items if it.get('is_steer')]
+                self.assertEqual(len(steer_items), 1)
+                self.assertIn('STEER', win._render_single_chat_item(steer_items[0]))
+
+                # 3. Honest 'parallel' busy mode label (no coercion to 'steer')
+                win._busy_submit_mode = 'parallel'
+                win._refresh_busy_mode_controls(force_busy=True)
+                self.assertIn('Parallel', win.steer_button.text())
+
+                # 4. Late progress/telemetry dropped after turn end or gen mismatch
+                win.worker = None
+                win.pending_status_text = ''
+                win._on_turn_phase_progress({'event': 'phase', 'text': 'Stale phase'}, turn_gen=win._primary_turn_gen)
+                self.assertEqual(win.pending_status_text, '')
+
+                # 5. Clicking a 'Stopped' / 'Too Big' chip clears status AND calls HealthRegistry.reset_provider
+                h_reg = HealthRegistry()
+                g_ref = RouteRef(provider='gemini', model_id='gemini-3.8-flash')
+                h_reg.record_failure(g_ref, FailureKind.TRANSPORT, error='err1')
+                h_reg.record_failure(g_ref, FailureKind.TRANSPORT, error='err2')
+                self.assertFalse(h_reg.is_route_eligible(g_ref))
+                win.provider_states['gemini'] = True
+                win.set_provider_status('gemini', 'Stopped', '#94a3b8', 'Cancelled')
+                with patch('palace_gui.get_default_health_registry', return_value=h_reg):
+                    win._on_top_provider_badge_clicked('gemini')
+                self.assertTrue(win.provider_states['gemini'])
+                self.assertEqual(win.provider_details['gemini']['status'], 'Enabled')
+                self.assertTrue(h_reg.is_route_eligible(g_ref))
+            finally:
+                win._force_quit = True
+                win.close()
+                win.deleteLater()
+                app.processEvents()
 
 
 if __name__ == '__main__':

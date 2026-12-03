@@ -1025,6 +1025,193 @@ class StreamingResilienceTests(unittest.TestCase):
         self.assertTrue(cancel_ev.is_set())
         self.assertEqual([a[0] for a in actions], ["abort_seat", "abort_seat", "grant_grace", "abort_seat", "abort_all", "synth_abort"])
 
+    def test_14_v096c_reconnect_stepdown_probe_tier_cap_and_thought_isolation(self):
+        # 1. StreamRunner keeps THINKING_DELTA strictly out of committed_text
+        h1 = _handle("think-iso")
+        r1 = _runner(h1)
+
+        def _think_then_out(*_a, **_kw):
+            yield StreamEvent(
+                kind=StreamEventKind.HEADERS_RECEIVED,
+                status_code=200,
+                headers={"x-ratelimit-limit-tokens": "12000"},
+                attempt_id=h1.attempt_id,
+            )
+            yield _event("THINKING_DELTA", h1, text="Internal chain of thought")
+            yield _event("TEXT", h1, text="Visible final reply")
+            yield _event("DONE", h1, finish="stop")
+
+        out1 = r1.execute(_think_then_out, poll_interval=0.01)
+        self.assertEqual(out1.text, "Visible final reply")
+        self.assertEqual(out1.committed_text, "Visible final reply")
+        self.assertEqual(out1.thinking_text, "Internal chain of thought")
+        self.assertEqual(out1.response_headers.get("x-ratelimit-limit-tokens"), "12000")
+
+        # 2. 3-step recovery: transient TRANSPORT disconnect reconnects same model once (preserving checkpoint),
+        #    and if reconnect fails, steps down one rung in the same family.
+        calls_rec: list[tuple[str, str, str]] = []
+
+        class _StepProvider:
+            def __init__(self, prov_name: str, model: str, script_fn):
+                self.provider_name = prov_name
+                self.model = model
+                self._fn = script_fn
+
+            def generate_stream(self, prompt, *, model_override=None, abort_handle=None, **_kw):
+                used = model_override or self.model
+                calls_rec.append((self.provider_name, used, prompt))
+                return self._fn(used, prompt, abort_handle)
+
+        long_partial = (
+            "First paragraph explains the initial architecture cleanly and thoroughly with plenty of detail for the checkpoint planner.\n\n"
+            "Second paragraph covers the dispatch and streaming layer in full technical depth without repeating earlier phrasing.\n\n"
+            "Third paragraph introduces the resilient fallback mechanism across models and endpoints.\n\n"
+            "Fourth partial sentence starts here"
+        )
+
+        def _reconnect_then_stepdown(model, prompt, attempt):
+            idx = len(calls_rec)
+            yield _event("HEADERS", attempt, status=200)
+            if idx == 1:
+                yield _event("TEXT", attempt, text=long_partial)
+                raise RuntimeError("Connection reset by peer")
+            if idx == 2:
+                # Reconnect same model (SOL) failed transiently too
+                self.assertEqual(model, SOL)
+                raise RuntimeError("Connection dropped again")
+            # Attempt 3: stepped down to TERRA in same family with checkpoint prompt
+            self.assertEqual(model, TERRA)
+            self.assertIn("RETAINED DRAFT", prompt)
+            plan = build_checkpoint_plan(long_partial)
+            yield _event("TEXT", attempt, text=plan.verbatim_anchor + "\nFourth paragraph completes it.")
+            yield _event("DONE", attempt, finish="stop")
+
+        disp = ProviderDispatcher({"openai": _StepProvider("openai", SOL, _reconnect_then_stepdown)})
+        res_rec = disp.dispatch(
+            "Write answer", provider_names=["openai"],
+            target_tick=6, hard_floor_tick=5, required_domains=DOMAINS,
+        )
+        self.assertTrue(res_rec["openai"].succeeded, res_rec["openai"].error)
+        self.assertEqual([c[1] for c in calls_rec], [SOL, SOL, TERRA])
+
+        # 3. Expired OPEN_CIRCUIT on own[0] auto-probes at floor=1 even when backup/foreign is healthy;
+        #    reset_provider clears circuit and blocks stale pre-reset failures; CANCEL releases neutrally.
+        from streaming.health import RouteHealthState, classify_http_or_exception
+        probe_calls: list[str] = []
+
+        def _probe_ok(model, _p, attempt):
+            probe_calls.append(model)
+            yield _event("HEADERS", attempt, status=200)
+            yield _event("TEXT", attempt, text="Recovered flagship")
+            yield _event("DONE", attempt, finish="stop")
+
+        disp_probe = ProviderDispatcher({"openai": _StepProvider("openai", SOL, _probe_ok)})
+        health = HealthRegistry()
+        sol_ref = disp_probe._route("openai", SOL, tick=6).ref
+        luna_ref = disp_probe._route("openai", "gpt-6-luna", tick=4).ref
+        health.record_failure(sol_ref, FailureKind.TRANSPORT, error="drop1")
+        health.record_failure(sol_ref, FailureKind.TRANSPORT, error="drop2")
+        self.assertEqual(health.get_route_state(sol_ref), RouteHealthState.OPEN_CIRCUIT)
+        # Force cooldown expiry
+        health._routes[sol_ref].circuit = health._routes[sol_ref].circuit.__class__(until=0.0, open_count=1)
+        health.record_success(luna_ref)
+
+        with patch.object(health, "allow_half_open_probe", wraps=health.allow_half_open_probe) as probe_spy:
+            res_probe = disp_probe.dispatch(
+                "hi", provider_names=["openai"], health_registry=health, target_tick=6, hard_floor_tick=1,
+            )
+        self.assertTrue(res_probe["openai"].succeeded)
+        self.assertEqual(probe_calls, [SOL])
+        self.assertEqual(probe_spy.call_count, 1)
+        self.assertEqual(health.get_route_state(sol_ref), RouteHealthState.HEALTHY)
+
+        # Stale pre-reset failure ignored after reset_provider
+        started_before = time.monotonic() - 10.0
+        health.record_failure(sol_ref, FailureKind.TRANSPORT, error="drop1")
+        health.record_failure(sol_ref, FailureKind.TRANSPORT, error="drop2")
+        health.reset_provider("openai")
+        self.assertTrue(health.is_route_eligible(sol_ref))
+        health.record_failure(
+            sol_ref, FailureKind.TRANSPORT, error="late stale", attempt_started_at=started_before,
+        )
+        self.assertTrue(health.is_route_eligible(sol_ref))
+
+        # Stale probe release ignored after reset_provider and must not wedge _PROBE_GATE
+        health.record_failure(sol_ref, FailureKind.TRANSPORT, error="drop1")
+        health.record_failure(sol_ref, FailureKind.TRANSPORT, error="drop2")
+        health._routes[sol_ref].circuit = health._routes[sol_ref].circuit.__class__(until=0.0, open_count=1)
+        self.assertEqual(health.allow_half_open_probe([sol_ref]), sol_ref)
+        old_token = health.active_probe_token(sol_ref)
+        old_ts = time.monotonic() - 1.0
+        health.reset_provider("openai")
+        # Acquire new probe on re-opened route; old token/timestamp release must NOT clear it
+        health.record_failure(sol_ref, FailureKind.TRANSPORT, error="drop1")
+        health.record_failure(sol_ref, FailureKind.TRANSPORT, error="drop2")
+        health._routes[sol_ref].circuit = health._routes[sol_ref].circuit.__class__(until=0.0, open_count=1)
+        self.assertEqual(health.allow_half_open_probe([sol_ref]), sol_ref)
+        new_token = health.active_probe_token(sol_ref)
+        self.assertNotEqual(old_token, new_token)
+        health.release_half_open_probe(sol_ref, False, FailureKind.TRANSPORT, attempt_started_at=old_ts, probe_token=old_token)
+        self.assertEqual(health.active_probe_token(sol_ref), new_token)
+        health.release_half_open_probe(sol_ref, True, probe_token=new_token)
+        self.assertEqual(health.get_route_state(sol_ref), RouteHealthState.HEALTHY)
+
+        # 4. Free/limited account profiler: 413 Limit 7000 learns cap, skips without OPEN_CIRCUIT,
+        #    preserves tight 413 cap against looser <=20k header, releases probe on pre-flight skip,
+        #    and higher header auto-clears tightly_limited without scaled shrinkage.
+        g_health = HealthRegistry()
+        disp_groq = ProviderDispatcher({"groq": _StepProvider("groq", "qwen/qwen3.8-27b", lambda m, p, a: iter(()))})
+        groq_ref = disp_groq._route("groq", "qwen/qwen3.8-27b", tick=4).ref
+        kind_413, _ = classify_http_or_exception(RuntimeError("Error code: 413 - Limit 7000, Requested 8111 ITPM"))
+        self.assertEqual(kind_413, FailureKind.PAYLOAD_TOO_LARGE)
+        g_health.observe_limit_error(groq_ref, "Limit 7000, Requested 8111 ITPM Upgrade to Dev Tier", status_code=413)
+        g_health.record_failure(groq_ref, kind_413, error="413 too big")
+        self.assertTrue(g_health.is_route_eligible(groq_ref))
+        self.assertTrue(g_health.is_tightly_limited("groq", "qwen/qwen3.8-27b"))
+        cap = g_health.get_input_token_cap("groq", "qwen/qwen3.8-27b")
+        self.assertIsNotNone(cap)
+        self.assertLessEqual(cap, 7000)
+        # Looser <=20k header must not clobber tighter 413-learned cap (6300 < 10200)
+        g_health.observe_headers(groq_ref, {"x-ratelimit-limit-tokens": "12000"})
+        self.assertEqual(g_health.get_input_token_cap("groq", "qwen/qwen3.8-27b"), cap)
+
+        # Even if groq has an expired OPEN_CIRCUIT probe claim, pre-flight skip must release probe neutrally
+        g_health.record_failure(groq_ref, FailureKind.TRANSPORT, error="drop1")
+        g_health.record_failure(groq_ref, FailureKind.TRANSPORT, error="drop2")
+        g_health._routes[groq_ref].circuit = g_health._routes[groq_ref].circuit.__class__(until=0.0, open_count=1)
+        groq_calls: list[str] = []
+
+        def _groq_stub(model, _p, attempt):
+            groq_calls.append(model)
+            yield _event("HEADERS", attempt, status=200)
+            yield _event("TEXT", attempt, text="ok")
+            yield _event("DONE", attempt, finish="stop")
+
+        disp_groq = ProviderDispatcher({"groq": _StepProvider("groq", "qwen/qwen3.8-27b", _groq_stub)})
+        big_prompt = "word " * 8000
+        res_big = disp_groq.dispatch(big_prompt, provider_names=["groq"], health_registry=g_health, target_tick=4, hard_floor_tick=1)
+        self.assertFalse(res_big["groq"].succeeded)
+        self.assertIn("PAYLOAD_TOO_LARGE", res_big["groq"].error or "")
+        self.assertEqual(groq_calls, [])
+        self.assertIsNone(g_health._probe)
+
+        # Upgraded account header clears tightly_limited and avoids scaled shrinkage (25k -> 21250, 22k -> keeps 21250)
+        g_health.observe_headers(groq_ref, {"x-ratelimit-limit-tokens": "25000", "x-ratelimit-limit-requests": "500"})
+        self.assertFalse(g_health.is_tightly_limited("groq", "qwen/qwen3.8-27b"))
+        self.assertEqual(g_health.get_input_token_cap("groq", "qwen/qwen3.8-27b"), 21250)
+        g_health.observe_headers(groq_ref, {"x-ratelimit-limit-tokens": "22000", "x-ratelimit-limit-requests": "500"})
+        self.assertEqual(g_health.get_input_token_cap("groq", "qwen/qwen3.8-27b"), 21250)
+
+        # 5. TelemetryUIBridge.clear_primary drops stale primary turn events while preserving job1:: seats
+        from streaming.ui_bridge import TelemetryUIBridge
+        bridge = TelemetryUIBridge()
+        gen1 = bridge.clear_primary(bump_epoch=True)
+        bridge.push_event({"seat_id": "gemini", "provider": "gemini", "state": "WORKING", "turn_gen": gen1 - 1})
+        bridge.push_event({"seat_id": "job1::openai", "provider": "openai", "state": "OUTPUT_STREAMING", "output_tokens": 12})
+        flushed2 = bridge.flush_now()
+        self.assertNotIn("gemini", flushed2)
+        self.assertIn("job1::openai", flushed2)
+
 
 if __name__ == "__main__":
     unittest.main()

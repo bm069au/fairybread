@@ -13,7 +13,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 from uuid import uuid4
@@ -987,6 +987,40 @@ def _is_permanent_image_error(err_text: str) -> bool:
     return any(tok in low for tok in permanent_tokens)
 
 
+def _parse_retry_after_from_errors(errors: list[str]) -> float | None:
+    """Extract numeric Retry-After seconds from image error strings, if present."""
+    for err in errors or ():
+        m = re.search(r"(?:retry[-_ ]after\s*[:=]\s*|retry\s+in\s+)(\d+(?:\.\d+)?)\s*s?", str(err or ""), re.IGNORECASE)
+        if m:
+            try:
+                val = float(m.group(1))
+                if val > 0:
+                    return min(30.0, val)
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
+def _sleep_cancellable(seconds: float, cancel_event: Any = None) -> bool:
+    """Sleep up to `seconds` in <=0.25s slices; return False immediately if cancelled."""
+    if seconds <= 0:
+        return not (cancel_event is not None and callable(getattr(cancel_event, "is_set", None)) and cancel_event.is_set())
+    deadline = time.monotonic() + float(seconds)
+    while True:
+        if cancel_event is not None and callable(getattr(cancel_event, "is_set", None)) and cancel_event.is_set():
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        slice_sec = min(0.25, remaining)
+        wait_fn = getattr(cancel_event, "wait", None)
+        if callable(wait_fn):
+            if wait_fn(slice_sec):
+                return False
+        else:
+            time.sleep(slice_sec)
+
+
 def generate_ai_image_to_png(
     prompt: str,
     title: str = "ai_image",
@@ -1000,6 +1034,9 @@ def generate_ai_image_to_png(
     primary_engine: str = "",
     fallback_engines: list[str] | None = None,
     primary_retry_delay_sec: float = 1.5,
+    primary_retry_delays: tuple[float, ...] | None = None,
+    cancel_event: Any = None,
+    on_status: Callable[[str], None] | None = None,
 ) -> Path | None:
     """Return cached image or generate using configurable primary graphic AI + explicit fallback chain
     with optional native reference-image byte threading and 300 DPI atomic PNG save.
@@ -1114,7 +1151,14 @@ def generate_ai_image_to_png(
             except Exception:
                 detail = ""
             base = f"HTTP {getattr(exc, 'code', '')}: {getattr(exc, 'reason', exc)}".strip()
-            msg = f"{base} — {detail}" if detail else base
+            ra_hdr = ""
+            try:
+                ra_val = exc.headers.get("Retry-After") if getattr(exc, "headers", None) is not None else None
+                if ra_val:
+                    ra_hdr = f" [retry-after: {str(ra_val).strip()}]"
+            except Exception:
+                ra_hdr = ""
+            msg = f"{base}{ra_hdr} — {detail}" if detail else f"{base}{ra_hdr}"
         else:
             msg = str(exc)
         return redact_secrets(msg)
@@ -1660,15 +1704,40 @@ def generate_ai_image_to_png(
         except Exception:
             pass
 
+    if primary_retry_delays is not None:
+        retry_schedule = tuple(max(0.0, float(d)) for d in primary_retry_delays)
+    elif primary_retry_delay_sec != 1.5:
+        retry_schedule = (max(0.0, float(primary_retry_delay_sec)),)
+    else:
+        retry_schedule = (5.0, 25.0)
+
     for idx, eng in enumerate(engine_chain):
+        if cancel_event is not None and callable(getattr(cancel_event, "is_set", None)) and cancel_event.is_set():
+            break
         err_start = len(attempted_errors)
         res_path, used_ref, badge_label = _run_engine(eng)
-        if res_path is None and idx == 0:
+        if res_path is None and idx == 0 and retry_schedule:
             new_errs = attempted_errors[err_start:]
             if not new_errs or not all(_is_permanent_image_error(e) for e in new_errs):
-                if primary_retry_delay_sec and primary_retry_delay_sec > 0:
-                    time.sleep(primary_retry_delay_sec)
-                res_path, used_ref, badge_label = _run_engine(eng)
+                for wait_idx, base_delay in enumerate(retry_schedule):
+                    if cancel_event is not None and callable(getattr(cancel_event, "is_set", None)) and cancel_event.is_set():
+                        break
+                    ra_sec = _parse_retry_after_from_errors(attempted_errors[err_start:])
+                    wait_s = max(base_delay, min(30.0, ra_sec)) if (ra_sec and wait_idx == len(retry_schedule) - 1) else base_delay
+                    if on_status is not None:
+                        try:
+                            on_status(f"Image engine hiccupped — retrying {eng} in {int(round(wait_s))}s…")
+                        except Exception:
+                            pass
+                    if not _sleep_cancellable(wait_s, cancel_event):
+                        break
+                    err_start = len(attempted_errors)
+                    res_path, used_ref, badge_label = _run_engine(eng)
+                    if res_path is not None:
+                        break
+                    retry_errs = attempted_errors[err_start:]
+                    if retry_errs and all(_is_permanent_image_error(e) for e in retry_errs):
+                        break
 
         if res_path is not None:
             billed_eng = badge_label
@@ -1938,6 +2007,8 @@ def prewarm_generated_images(
     content: str,
     *,
     reference_image_paths: list[Path | str] | None = None,
+    cancel_event: Any = None,
+    on_status: Callable[[str], None] | None = None,
 ) -> list[Path]:
     """Run on background worker thread before UI render: pre-generates real (non-backticked)
     [GENERATE_IMAGE ...] tags and ```svg / [DRAW_SVG] blocks concurrently so UI rendering is instant.
@@ -1998,6 +2069,8 @@ def prewarm_generated_images(
             model=img_model,
             allow_network=True,
             reference_image_paths=reference_image_paths,
+            cancel_event=cancel_event,
+            on_status=on_status,
         )
 
     if len(specs) == 1:

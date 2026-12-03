@@ -135,7 +135,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.96b"
+FAIRYBREAD_VERSION = "0.96c"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -1564,7 +1564,7 @@ PROVIDER_MODEL_TIERS: dict[str, dict[str, dict[str, str]]] = {
         "heavy": {"model": "mistral-large-latest", "short": "Large", "desc": "Heavy / Deep Pro (Flagship)"},
     },
     "groq": {
-        "light": {"model": "llama-3.3-70b-versatile", "short": "Llama 3.3 70B", "desc": "Light & Fast LPU"},
+        "light": {"model": "openai/gpt-oss-20b", "short": "GPT-OSS 20B", "desc": "Light & Fast LPU"},
         "intermediate": {"model": "openai/gpt-oss-120b", "short": "GPT-OSS 120B", "desc": "Intermediate LPU"},
         "heavy": {"model": "openai/gpt-oss-120b", "short": "GPT-OSS 120B", "desc": "Heavy LPU"},
     },
@@ -1639,7 +1639,7 @@ PROVIDER_MODEL_LADDER: dict[str, list[dict[str, Any]]] = {
     ],
     "groq": [
         {"tick": 1, "model": "openai/gpt-oss-20b", "short": "GPT-OSS 20B", "tier_label": "Entry Fast"},
-        {"tick": 2, "model": "llama-3.3-70b-versatile", "short": "Llama 3.3 70B", "tier_label": "Light & Fast"},
+        {"tick": 2, "model": "openai/gpt-oss-20b", "short": "GPT-OSS 20B", "tier_label": "Light & Fast"},
         {"tick": 3, "model": "qwen/qwen3.8-27b", "short": "Qwen 3.8 27B", "tier_label": "Moderate"},
         {"tick": 4, "model": "qwen/qwen3.8-27b", "short": "Qwen 3.8 27B", "tier_label": "High Balanced"},
         {"tick": 5, "model": "openai/gpt-oss-120b", "short": "GPT-OSS 120B", "tier_label": "Deep Pro"},
