@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-02T21:52:00Z",
-  "latest_app_version": "0.96",
-  "release_summary": "v0.96 Unified Release: Single unified repository & build (retired two-edition split; in-app Access Policy switch), Token Streaming + Wire/Semantic Heartbeat protecting 10+ min Deep Thinking/Synthesis, Objective Capability Ceilings (no silent low-tier downgrades on complex coding), Autonomous Mid-Stream Continuation + AST validation, 2-Model Watcher Panel, Live 10 Hz Seat Telemetry with Per-Seat Escape Hatches & Route Health Inspector.",
-  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96/Fairybread_v0.96_Win_x64_Setup.exe",
+  "updated_at": "2026-12-03T05:16:00Z",
+  "latest_app_version": "0.96a",
+  "release_summary": "v0.96a Unified Release: Live Agents Bar telemetry alignment & color preservation, strict uniform Options menu grid with zero clipping at default window sizes, and proportional non-clipping Thinking Range & Memory Depth sliders — built on v0.96 streaming heartbeat, capability floors, autonomous continuation, and 2-Watcher architecture.",
+  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96a/Fairybread_v0.96a_Win_x64_Setup.exe",
   "release_page_url": "https://github.com/bm069au/fairybread/releases/latest",
-  "installer_sha256": "b7e77a8e502b0768b2314c9fdd163c6a9a438b4f29222f047318d3e3192daf8e",
+  "installer_sha256": "1829aca316849664a94b2d3bd2b9800400c3470cfe19a25ff9cb51749534d413",
   "model_token_rates_per_1m": {
     "gemini-4-carbon": [
       2.0,

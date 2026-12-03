@@ -2,12 +2,12 @@
 
 **Created by Brett Martin Moore (`bm069au@gmail.com`)**
 
-👉 **Download the Windows x64 Installer (Latest — v0.96 Unified Release):** [**Fairybread_v0.96_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
+👉 **Download the Windows x64 Installer (Latest — v0.96a Unified Release):** [**Fairybread_v0.96a_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
 👉 **Website & Release Notes:** [**fairybread.me**](https://fairybread.me) · [**Releases**](https://github.com/bm069au/fairybread/releases)  
 👉 **Live IRC Support Channel:** [**`#Fairybread` on Rizon IRC**](https://qchat.rizon.net/?channels=Fairybread) (`irc.rizon.net:+6697` · channel `#Fairybread`)  
 👉 **Full Operating & Drawing Instructions:** See [USER_GUIDE.md](USER_GUIDE.md) (or press **`F1`** / **`Help → Fairybread Help & Guide…`** inside the app).
 
-![Fairybread v0.96 — Slim 22px Composer Toolbar, Option 2 Segmented 8-AI Progress Bar & uTorrent-Style System Tray](theme_assets/composer_and_tray_guide.png)
+![Fairybread v0.96a — Slim 22px Composer Toolbar, Option 2 Segmented 8-AI Progress Bar & uTorrent-Style System Tray](theme_assets/composer_and_tray_guide.png)
 
 ---
 
@@ -50,7 +50,11 @@ I made Fairybread **Source-Available Donationware** under the [Fairybread Dual L
 
 ---
 
-## What's New & Technical Highlights (`v0.96` Unified Release)
+## What's New & Technical Highlights (`v0.96a` Unified Release)
+
+- **`v0.96a` UI Polish & Telemetry Bar Fix:**
+  - Keeps bottom `Agents:` chips compact and color-coded while streaming (full `● Streaming · tok/s`, `◐ Reasoning`, and countdown telemetry in chip hover tooltips & `AIs ▾` popovers, without overlapping text or 10 Hz layout thrashing).
+  - Enforces a strict uniform grid across every Options page with zero horizontal clipping at default window sizes and scales **AI Thinking Range** & **Memory Depth** sliders down proportionally with non-clipping tick labels.
 
 - **Single Unified Release (Retired Two-Version Split):**
   - Fairybread now ships from one unified repository and build (`v0.96`), retiring the former separate Public/Developer edition split (`bm069au/fairybread-dev` archived). Developer and self-patching permissions (`allow_self_patch`) are toggled directly inside **Access Policy & Options** (`^/autopatch` or **Propose Self-Patch**).

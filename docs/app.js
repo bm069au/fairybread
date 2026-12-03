@@ -21,6 +21,18 @@ const LEGACY_KEYS_TO_CLEAR = [
 
 const DEFAULT_NEWS = [
   {
+    id: 'news-v096a-release',
+    title: 'Fairybread v0.96a: Live Agents Bar Telemetry Polish, Uniform Options Grid & Compact Sliders',
+    tag: 'Release v0.96a',
+    date: '2026-12-03',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Fairybread v0.96a (Win_x64 Unified Release) is live on GitHub Releases:
+
+• Bottom Agents Bar Telemetry Fix: Keeps live seat chips crisp and color-coded while streaming (Working, Responded, Timeout, Unavailable) with full streaming tok/s and reasoning token metrics in chip hover tooltips and the Parallel Ops AIs popover, eliminating overlap and 10 Hz relayout jitter.
+• Strict Uniform Options Menu Grid: Standardizes dropdown and text field widths across all Options pages (while widening popup menus when opened) so every control aligns cleanly with zero horizontal clipping at the default window size.
+• Compact, Non-Clipping Thinking Range & Memory Depth Sliders: Scaled down proportionally with clamped tick labels so every tier fits cleanly inside Text Mode split cards and Voice Mode without text clipping.`,
+  },
+  {
     id: 'news-v096-release',
     title: 'Fairybread v0.96 Unified Release: Streaming Wire/Semantic Heartbeat, Capability Ceilings, Autonomous Continuation & 2-Watcher Panel',
     tag: 'Release v0.96',
@@ -825,7 +837,7 @@ async function autoUpdateLatestRelease() {
     const cleanTag = rawTag.replace(/-beta$/i, '');
 
     // Never downgrade if fetched release tag is older than the currently published baseline
-    const currentSiteVersion = 'v0.96';
+    const currentSiteVersion = 'v0.96a';
     if (compareVersionTags(cleanTag, currentSiteVersion) < 0) {
       return;
     }
