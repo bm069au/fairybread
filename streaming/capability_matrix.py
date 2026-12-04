@@ -82,11 +82,15 @@ MODEL_CAPABILITY_MATRIX: dict[tuple[str, str], dict[str, Any]] = {
     ("mistral", "ministral-14b-latest"): _cap(1, coding=1),
     ("mistral", "mistral-small-latest"): _cap(2, coding=2, reasoning=2),
     ("mistral", "mistral-medium-latest"): _cap(3, coding=3, reasoning=3, synthesis=3, architecture=2),
+    ("mistral", "mistral-medium-3.5"): _cap(4, coding=4, reasoning=4, synthesis=4, architecture=3, vision=3),
     ("mistral", "magistral-medium-latest"): _cap(4, coding=3, reasoning=4, synthesis=4, architecture=2),
     # Codestral: coding=5 only, architecture stays low (per spec).
     ("mistral", "codestral-latest"): _cap(5, coding=5, architecture=2, synthesis=3),
-    # Mistral Large: deep generalist — coding/architecture/synthesis 5, not 6.
-    ("mistral", "mistral-large-latest"): _cap(5, coding=5, reasoning=4, synthesis=5, architecture=5),
+    ("mistral", "mistral-code-latest"): _cap(5, coding=6, reasoning=5, synthesis=4, architecture=5),
+    ("mistral", "mistral-large-2512"): _cap(5, coding=5, reasoning=5, synthesis=5, architecture=5, vision=4),
+    # Mistral Large / Large 4: frontier flagship (tick 6).
+    ("mistral", "mistral-large-latest"): _cap(6, coding=6, reasoning=6, synthesis=6, architecture=6, vision=5),
+    ("mistral", "mistral-large-4"): _cap(6, coding=6, reasoning=6, synthesis=6, architecture=6, vision=5),
 
     # ------------------------------------------------------------------ #
     # Qwen (native)
@@ -154,6 +158,14 @@ MODEL_CAPABILITY_MATRIX: dict[tuple[str, str], dict[str, Any]] = {
     ("openrouter", "deepseek/deepseek-v4-pro"): _cap(6, coding=6, reasoning=6, synthesis=6, architecture=6),
     ("openrouter", "radixark/daisyrose-27b"): _cap(2, voice=2),
     ("openrouter", "thinkingmachines/inkling-2-mini"): _cap(2),
+
+    # ------------------------------------------------------------------ #
+    # Local Ollama ($0.00 local inference; light/moderate tiers)
+    # ------------------------------------------------------------------ #
+    ("ollama", "gemma3:4b"): _cap(2, coding=2, reasoning=2, synthesis=2, vision=2),
+    ("ollama", "qwen3:8b"): _cap(3, coding=3, reasoning=3, synthesis=3),
+    ("ollama", "gemma3:12b"): _cap(3, coding=3, reasoning=3, synthesis=3, vision=3),
+    ("ollama", "qwen3:14b"): _cap(4, coding=4, reasoning=4, synthesis=4, architecture=3),
 }
 
 # --------------------------------------------------------------------------- #

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import threading
 import time
 from uuid import uuid4
 
@@ -18,6 +19,7 @@ class SessionStore:
                 self.root = get_palace_data_root()
             except Exception:
                 self.root = Path(os.environ.get('LOCALAPPDATA') or str(Path.home())) / 'Palace'
+        self._lock = threading.RLock()
         self._deleted_session_ids: set[str] = set()
         self._deleted_project_ids: set[str] = set()
         self.index_path = self.root / 'conversations.json'
@@ -204,6 +206,16 @@ class SessionStore:
         self.save()
 
     def save(self):
+        lock = getattr(self, '_lock', None)
+        if lock is not None:
+            lock.acquire()
+        try:
+            self._save_locked()
+        finally:
+            if lock is not None:
+                lock.release()
+
+    def _save_locked(self):
         self.root.mkdir(parents=True, exist_ok=True)
         if self.index_path.exists():
             try:
@@ -266,6 +278,27 @@ class SessionStore:
 
     def create(self, project_id: str | None = None):
         key = self._add(project_id=project_id)
+        self.save()
+        return key
+
+    def create_background_session(
+        self,
+        project_id: str | None = None,
+        title: str = 'New conversation',
+    ) -> str:
+        """Create a session without switching `self.selected` or inheriting selected_project."""
+        key = uuid4().hex
+        valid_proj_ids = {p['id'] for p in self.projects}
+        resolved_project = project_id if (project_id and project_id in valid_proj_ids) else None
+        clean_title = ' '.join(str(title or 'New conversation').split())[:90] or 'New conversation'
+        self.sessions.insert(
+            0,
+            {
+                'id': key,
+                'title': clean_title,
+                'project_id': resolved_project,
+            },
+        )
         self.save()
         return key
 

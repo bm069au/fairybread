@@ -167,6 +167,46 @@ def select_watcher_pair(
         used_domains.append(domain)
         if len(selected) == 2:
             return selected
+
+    if len(selected) < 2:
+        # Fallback for single-gateway setups, e.g. OpenRouter-only: keep two
+        # independent advisory watchers by splitting on upstream model family.
+        stalled_family = (
+            stalled_route.model_id.split("/", 1)[0].casefold()
+            if "/" in stalled_route.model_id
+            else getattr(stalled_route, "provider", "").casefold()
+        )
+        used_families = {stalled_family} if stalled_family else set()
+        selected_keys = {route.key for route in selected}
+        for route in selected:
+            family = (
+                route.model_id.split("/", 1)[0].casefold()
+                if "/" in route.model_id
+                else getattr(route, "provider", "").casefold()
+            )
+            if family:
+                used_families.add(family)
+
+        for route in candidate_routes:
+            if route.key in selected_keys:
+                continue
+            if route.max_capability_tick < 5:
+                continue
+            if health_registry is not None and not _registry_allows(health_registry, route):
+                continue
+            family = (
+                route.model_id.split("/", 1)[0].casefold()
+                if "/" in route.model_id
+                else getattr(route, "provider", "").casefold()
+            )
+            if not family or family in used_families:
+                continue
+            selected.append(route)
+            selected_keys.add(route.key)
+            used_families.add(family)
+            if len(selected) == 2:
+                return selected
+
     return []
 
 def _menu_index(menu_options: list[dict[str, Any]]) -> dict[str, _MenuOption]:

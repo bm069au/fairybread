@@ -423,6 +423,63 @@ def restore_full_backup_zip(
         # 4. Re-encrypt unlocked API keys into local machine's Windows DPAPI
         email_password_restored = False
         partial_warnings: list[str] = []
+        sanitized_paths: list[str] = []
+
+        if not same_machine and restore_settings and "config/palace_config.json" in files_meta:
+            cfg_path = Path(config_path)
+            if cfg_path.exists():
+                tmp_cfg = cfg_path.with_suffix(cfg_path.suffix + ".restore_tmp")
+                try:
+                    cfg_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    if not isinstance(cfg_data, dict):
+                        raise ValueError("palace_config.json root must be a JSON object")
+
+                    path_keys = {
+                        "palace_data_dir",
+                        "custom_data_dir",
+                        "source_mirror_dir",
+                        "source_mirror",
+                        "avatar_image_path",
+                        "avatar_mesh_path",
+                    }
+                    cleared_benchmark = False
+
+                    def _clear_missing_drives(node: Any) -> None:
+                        nonlocal cleared_benchmark
+                        if isinstance(node, dict):
+                            if "desktop_gpu_benchmark" in node:
+                                del node["desktop_gpu_benchmark"]
+                                cleared_benchmark = True
+                            for key, value in list(node.items()):
+                                if key in path_keys and isinstance(value, str) and value.strip():
+                                    drive = Path(value.strip()).drive
+                                    if drive and not os.path.exists(drive + os.sep):
+                                        sanitized_paths.append(f"{key}: {value}")
+                                        node[key] = ""
+                                else:
+                                    _clear_missing_drives(value)
+                        elif isinstance(node, list):
+                            for item in node:
+                                _clear_missing_drives(item)
+
+                    _clear_missing_drives(cfg_data)
+                    if sanitized_paths or cleared_benchmark:
+                        tmp_cfg.write_text(json.dumps(cfg_data, indent=2) + "\n", encoding="utf-8")
+                        os.replace(tmp_cfg, cfg_path)
+                    if sanitized_paths:
+                        partial_warnings.append(
+                            f"Removed {len(sanitized_paths)} desktop-only path(s) from restored settings because their drives do not exist on this PC."
+                        )
+                    if cleared_benchmark:
+                        partial_warnings.append(
+                            "Cleared cached desktop GPU benchmark data from restored settings."
+                        )
+                except Exception as exc:
+                    try:
+                        tmp_cfg.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    partial_warnings.append(f"Could not sanitize restored settings paths: {exc}")
         if unlocked_vault is not None:
             api_keys = unlocked_vault.get("api_keys", {})
             if isinstance(api_keys, dict) and api_keys:
@@ -477,5 +534,6 @@ def restore_full_backup_zip(
             "email_password_restored": email_password_restored,
             "partial_restore": bool(partial_warnings),
             "warnings": partial_warnings,
+            "sanitized_paths": sanitized_paths,
             "created_at": manifest.get("created_at", ""),
         }

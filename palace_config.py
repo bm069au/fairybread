@@ -135,7 +135,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.96c"
+FAIRYBREAD_VERSION = "0.96d"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -335,13 +335,14 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "bg_color": "#2c1517",
         "key_url": "https://console.mistral.ai/api-keys/",
         "default_base_url": "",
-        "default_model": "mistral-medium-latest",
+        "default_model": "mistral-large-latest",
         "suggested_models": [
-            "mistral-medium-latest",
-            "mistral-small-latest",
+            "mistral-large-4",
             "mistral-large-latest",
+            "mistral-code-latest",
             "magistral-medium-latest",
-            "ministral-14b-latest",
+            "mistral-medium-3.5",
+            "mistral-medium-latest",
             "codestral-latest",
         ],
         "openrouter_suggested_models": [
@@ -351,7 +352,7 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
             "mistralai/magistral-medium-2506",
             "mistralai/codestral-2508",
         ],
-        "billing_note": "Mistral Console (console.mistral.ai) Experiment plan or pay-as-you-go budget unlocks chat, vision, Voxtral Voice, and Mistral OCR (or use OpenRouter).",
+        "billing_note": "Mistral Pro/Teams includes a monthly API allowance; Free plan API access ends Jan 1, 2027 (HTTP 402 unless prepaid pay-as-you-go credits are enabled, or route via OpenRouter).",
     },
     "openrouter": {
         "display_name": "OpenRouter (All Models)",
@@ -440,8 +441,16 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "bg_color": "#1d2912",
         "key_url": "https://ollama.com/download",
         "default_base_url": "http://localhost:11434/v1",
-        "default_model": "llama3.2",
-        "suggested_models": ["llama3.2", "qwen2.5-coder:14b", "deepseek-r1:14b", "mistral"],
+        "default_model": "gemma3:4b",
+        "suggested_models": [
+            "gemma3:4b",
+            "qwen3:8b",
+            "qwen3:14b",
+            "gemma3:12b",
+            "llama3.2",
+            "qwen2.5-coder:14b",
+            "deepseek-r1:14b",
+        ],
         "billing_note": "100% Free & Offline on your own GPU/CPU (enter any placeholder key like 'local').",
     },
 }
@@ -456,6 +465,7 @@ PROVIDER_TOKEN_RATES_PER_1M: dict[str, tuple[float, float]] = {
     "cohere": (0.00, 0.00),
     "mistral": (0.00, 0.00),
     "cerebras": (0.10, 0.10),
+    "ollama": (0.00, 0.00),
 }
 
 DEFAULT_PROVIDER_PROFILES: dict[str, str] = {
@@ -1414,7 +1424,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
             "openai": "gpt-6.1-terra",
             "gemini": "gemini-4-hydrogen",
             "deepseek": "deepseek-v4-pro",
-            "mistral": "mistral-medium-latest",
+            "mistral": "mistral-large-latest",
             "anthropic": "claude-3-7-sonnet-latest",
         },
     },
@@ -1436,7 +1446,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
     },
     "light_chat": {
         "label": "💬 Light Chat (Free / Fast)",
-        "providers": ["groq", "cohere", "cerebras", "qwen", "mistral"],
+        "providers": ["ollama", "groq", "cohere", "cerebras", "qwen", "mistral"],
         "deliberate": False,
         "code_access": False,
         "max_ais": 0,
@@ -1447,7 +1457,8 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "show_in_quick_list": True,
         "category": "chat",
         "model_overrides": {
-            "mistral": "mistral-small-latest",
+            "ollama": "gemma3:4b",
+            "mistral": "mistral-medium-3.5",
         },
     },
     "intermediate_chat": {
@@ -1506,7 +1517,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
             "gemini": "gemini-3.5-flash",
             "openai": "gpt-6-luna",
             "deepseek": "deepseek-flash",
-            "mistral": "mistral-medium-latest",
+            "mistral": "mistral-large-latest",
             "cohere": "command-a-03-2025",
         },
     },
@@ -1537,7 +1548,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "show_in_quick_list": True,
         "category": "work",
         "model_overrides": {
-            "mistral": "mistral-medium-latest",
+            "mistral": "mistral-large-latest",
         },
     },
 }
@@ -1559,9 +1570,9 @@ PROVIDER_MODEL_TIERS: dict[str, dict[str, dict[str, str]]] = {
         "heavy": {"model": "deepseek-v4-pro", "short": "V4 Pro", "desc": "Heavy / Deep Pro (Deep coder & logic)"},
     },
     "mistral": {
-        "light": {"model": "mistral-small-latest", "short": "Small 3.1", "desc": "Light & Fast"},
-        "intermediate": {"model": "mistral-medium-latest", "short": "Medium 3.1", "desc": "Intermediate (Balanced)"},
-        "heavy": {"model": "mistral-large-latest", "short": "Large", "desc": "Heavy / Deep Pro (Flagship)"},
+        "light": {"model": "mistral-medium-3.5", "short": "Medium 3.5", "desc": "Light & Fast"},
+        "intermediate": {"model": "magistral-medium-latest", "short": "Magistral Med", "desc": "Intermediate (Balanced)"},
+        "heavy": {"model": "mistral-large-4", "short": "Large 4", "desc": "Heavy / Deep Pro (Flagship)"},
     },
     "groq": {
         "light": {"model": "openai/gpt-oss-20b", "short": "GPT-OSS 20B", "desc": "Light & Fast LPU"},
@@ -1622,12 +1633,20 @@ PROVIDER_MODEL_LADDER: dict[str, list[dict[str, Any]]] = {
         {"tick": 6, "model": "deepseek-v4-pro", "short": "V4 Pro", "tier_label": "Rocket Scientist"},
     ],
     "mistral": [
-        {"tick": 1, "model": "ministral-14b-latest", "short": "Ministral 14B", "tier_label": "Entry Fast"},
-        {"tick": 2, "model": "mistral-small-latest", "short": "Small 3.1", "tier_label": "Light & Fast"},
-        {"tick": 3, "model": "mistral-medium-latest", "short": "Medium 3.1", "tier_label": "Moderate"},
-        {"tick": 4, "model": "magistral-medium-latest", "short": "Magistral Med", "tier_label": "High Balanced"},
-        {"tick": 5, "model": "codestral-latest", "short": "Codestral", "tier_label": "Deep Pro"},
-        {"tick": 6, "model": "mistral-large-latest", "short": "Mistral Large", "tier_label": "Rocket Scientist"},
+        {"tick": 1, "model": "mistral-medium-3.5", "short": "Medium 3.5", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "mistral-medium-latest", "short": "Medium Latest", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "magistral-medium-latest", "short": "Magistral Med", "tier_label": "Moderate"},
+        {"tick": 4, "model": "mistral-code-latest", "short": "Mistral Code", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "mistral-large-2512", "short": "Large 2512", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "mistral-large-4", "short": "Large 4", "tier_label": "Rocket Scientist"},
+    ],
+    "ollama": [
+        {"tick": 1, "model": "gemma3:4b", "short": "Gemma 3 4B", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "gemma3:4b", "short": "Gemma 3 4B", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "qwen3:8b", "short": "Qwen 3 8B", "tier_label": "Moderate"},
+        {"tick": 4, "model": "qwen3:14b", "short": "Qwen 3 14B", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "qwen3:14b", "short": "Qwen 3 14B", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "qwen3:14b", "short": "Qwen 3 14B", "tier_label": "Rocket Scientist"},
     ],
     "qwen": [
         {"tick": 1, "model": "Qwen/Qwen3.8-Flash", "short": "Qwen 3.8 Flash", "tier_label": "Entry Fast"},
@@ -2810,8 +2829,17 @@ DEFAULT_UI_SETTINGS: dict[str, Any] = {
     "bg_image_path": "",  # Local image path for washed-out background (never M: drive)
     "bg_image_placement": "chat_sidebar",  # "chat" | "sidebar" | "chat_sidebar" | "all"
     "bg_washout_percent": 90,  # 60..96 (% of theme base color composited over picture; 82-90 = subtle picture texture)
+    "sidebar_width": 0,  # 0 = default 275px on launch; 200..520 = custom width saved via Alt+Drag
     "recent_themes": [],  # Most-recently used theme slugs (newest first, max 5)
 }
+
+
+def _normalize_sidebar_width(val: Any) -> int:
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return 0
+    return 0 if n <= 0 else max(200, min(520, n))
 
 
 def _normalize_recent_themes(raw_list: Any) -> list[str]:
@@ -2900,6 +2928,8 @@ def load_ui_settings(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
             merged["bg_washout_percent"] = max(60, min(96, int(raw["bg_washout_percent"])))
         except (TypeError, ValueError):
             pass
+    if "sidebar_width" in raw:
+        merged["sidebar_width"] = _normalize_sidebar_width(raw.get("sidebar_width"))
     merged["recent_themes"] = _normalize_recent_themes(raw.get("recent_themes"))
     return merged
 
@@ -2963,6 +2993,7 @@ def save_ui_settings(
     except (TypeError, ValueError):
         w_pct = 90
     current["bg_washout_percent"] = max(60, min(96, w_pct))
+    current["sidebar_width"] = _normalize_sidebar_width(current.get("sidebar_width", 0))
     current["recent_themes"] = _normalize_recent_themes(current.get("recent_themes"))
     data["ui_settings"] = current
     _write_raw_config(data, config_path)
@@ -3751,6 +3782,7 @@ def restore_default_theme_only(
     ui["bg_image_source"] = "none"
     ui["bg_image_path"] = ""
     ui["bg_washout_percent"] = 90
+    ui["sidebar_width"] = 0
     existing["ui_settings"] = ui
     _write_raw_config(existing, config_path)
     return {

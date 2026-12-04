@@ -573,6 +573,7 @@ def execute_live_autopatches_in_text(
     *,
     author: str = "council_autopatch",
     sync_before_apply: bool = True,
+    notify_mailbox: bool = True,
 ) -> tuple[str, list[str], str]:
     """Parse any [IDLE_PATCH file="..."] blocks in response_text, stage & preflight-verify them via palace_ouroboros,
     and return (cleaned_text, applied_files, status_or_reboot_summary).
@@ -843,19 +844,20 @@ def execute_live_autopatches_in_text(
                     )
                     tag_out = f"[ℹ Autopatch Staged Only: `{p_file}` — {live_copy_skip}]"
 
-                try:
-                    IdleMailboxStore().send_agent_email(
-                        sender=author,
-                        subject=mail_subject,
-                        body=(
-                            f"Summary: {p_sum}\n"
-                            f"Verification: {last_msg}\n"
-                            f"Location: {mail_location}"
-                        ),
-                        link=Path(p_file).name,
-                    )
-                except Exception:
-                    pass
+                if notify_mailbox:
+                    try:
+                        IdleMailboxStore().send_agent_email(
+                            sender=author,
+                            subject=mail_subject,
+                            body=(
+                                f"Summary: {p_sum}\n"
+                                f"Verification: {last_msg}\n"
+                                f"Location: {mail_location}"
+                            ),
+                            link=Path(p_file).name,
+                        )
+                    except Exception:
+                        pass
                 return tag_out
             else:
                 joined_err = "; ".join(hunk_errors) or "No hunks matched"

@@ -2874,8 +2874,8 @@ class VoiceUpgradeTests(unittest.TestCase):
         from palace_gui import PalaceWindow
         from voice_service import TTS_ENGINES, synthesize_speech_pcm, transcribe_audio_file
 
-        # 1. Tight 8 profiles (including Voice 1 & Voice 2), Mistral default = mistral-medium-latest, proper tier routing & OpenRouter mapping
-        self.assertEqual(PROVIDER_CATALOG['mistral']['default_model'], 'mistral-medium-latest')
+        # 1. Tight profiles (including Voice 1 & Voice 2), Mistral default = mistral-large-latest, proper tier routing & OpenRouter mapping
+        self.assertEqual(PROVIDER_CATALOG['mistral']['default_model'], 'mistral-large-latest')
         self.assertEqual(
             set(DEFAULT_AI_SQUADS.keys()),
             {'voice_1', 'voice_intermediate', 'voice_2', 'code', 'light_chat', 'intermediate_chat', 'deep_chat', 'generalist', 'graphics', 'work_mode'},
@@ -2895,8 +2895,8 @@ class VoiceUpgradeTests(unittest.TestCase):
         self.assertEqual(DEFAULT_AI_SQUADS['light_chat']['voice_mode'], 'full_conversation')
         self.assertEqual(DEFAULT_AI_SQUADS['generalist']['voice_mode'], 'full_conversation')
         self.assertIn('mistral', DEFAULT_AI_SQUADS['light_chat']['providers'])
-        self.assertEqual(DEFAULT_AI_SQUADS['light_chat']['model_overrides']['mistral'], 'mistral-small-latest')
-        self.assertEqual(DEFAULT_AI_SQUADS['generalist']['model_overrides']['mistral'], 'mistral-medium-latest')
+        self.assertEqual(DEFAULT_AI_SQUADS['light_chat']['model_overrides']['mistral'], 'mistral-medium-3.5')
+        self.assertEqual(DEFAULT_AI_SQUADS['generalist']['model_overrides']['mistral'], 'mistral-large-latest')
         self.assertEqual(DEFAULT_AI_SQUADS['deep_chat']['model_overrides']['mistral'], 'mistral-large-latest')
         self.assertEqual(DEFAULT_AI_SQUADS['code']['model_overrides']['mistral'], 'codestral-latest')
         self.assertEqual(resolve_profile_model_override('mistral', 'mistral-medium-latest', is_openrouter=True), 'mistralai/mistral-medium-3.1')
@@ -3596,6 +3596,50 @@ class VoiceUpgradeTests(unittest.TestCase):
                 self.assertTrue(win.provider_states['gemini'])
                 self.assertEqual(win.provider_details['gemini']['status'], 'Enabled')
                 self.assertTrue(h_reg.is_route_eligible(g_ref))
+            finally:
+                win._force_quit = True
+                win.close()
+                win.deleteLater()
+                app.processEvents()
+
+    def test_web_search_triggers_and_clean_menubar(self):
+        from search_service import parse_search_command, parse_turn_commands
+
+        deep_q = (
+            "I want to add video onto this platform. Do a deep websearch and tell me "
+            "how every other platform does videos."
+        )
+        self.assertEqual(parse_search_command(deep_q, "default"), ("deep", deep_q))
+        self.assertEqual(parse_turn_commands(deep_q, "default")["search_depth"], "deep")
+        self.assertEqual(
+            parse_search_command("please do a web search for Kling API", "default")[0],
+            "moderate",
+        )
+        self.assertEqual(
+            parse_search_command("compare 2026 video API pricing across platforms", "default")[0],
+            "light",
+        )
+        self.assertEqual(
+            parse_search_command("what is the current weather forecast for Adelaide", "off")[0],
+            "none",
+        )
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / 'palace_config.json'
+            win = PalaceWindow(
+                store=SessionStore(root / 'sess'),
+                palace_factory=lambda _c: _FakePalace(),
+                provider_states={'gemini': True, 'openai': True},
+                config_path=cfg,
+            )
+            try:
+                menu_titles = [act.text() for act in win.menuBar().actions()]
+                self.assertNotIn('Modes & AIs', menu_titles)
+                self.assertIn('Voice && Audio', menu_titles)
+                tools_texts = [act.text() for act in win._top_menus['tools'].actions()]
+                self.assertIn('🧪 Experimental Mode', tools_texts)
             finally:
                 win._force_quit = True
                 win.close()

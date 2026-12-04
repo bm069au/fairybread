@@ -44,12 +44,14 @@ _RESTORE_COMMAND_RE = re.compile(
 )
 
 _NATURAL_DEEP_SEARCH_RE = re.compile(
-    r"\b(?:do\s+a\s+deep\s+search|deep\s+search|exhaustive\s+web\s+search|search\s+all\s+sites)\b",
+    r"\b(?:do\s+a\s+)?(?:deep|exhaustive|thorough)\s+(?:web[\s-]?)?(?:search|research)\b|\bsearch\s+all\s+sites\b",
     re.IGNORECASE,
 )
 
 _NATURAL_MOD_SEARCH_RE = re.compile(
-    r"\b(?:do\s+a\s+moderate\s+search|moderate\s+search|search\s+the\s+web\s+for|search\s+online\s+for|look\s+up\s+online)\b",
+    r"\b(?:do\s+a\s+(?:live\s+)?)?(?:moderate\s+(?:web[\s-]?)?search|web[\s-]?search|"
+    r"search\s+(?:the\s+)?(?:web|internet|online)(?:\s+for)?|"
+    r"look\s+(?:it\s+|this\s+|that\s+)?up\s+online|check\s+online|research\s+online)\b",
     re.IGNORECASE,
 )
 
@@ -71,6 +73,20 @@ _AUTO_REALTIME_RE = re.compile(
     re.IGNORECASE,
 )
 
+_AUTO_WEB_QUERY_RE = re.compile(
+    r"\b(?:"
+    r"202[5-9]|"
+    r"api\s+pricing|pricing\s+comparison|per[- ]second\s+(?:cost|pricing|rate)|"
+    r"how\s+do(?:es)?\s+(?:other|every\s+other)\s+platforms?|"
+    r"compare\s+.{0,40}\b(?:pricing|models?|engines?|platforms?|providers?|apis?)|"
+    r"what(?:'s|\s+is)\s+new\s+in|"
+    r"latest\s+(?:version|release|models?|pricing|docs?)|"
+    r"find\s+(?:the\s+)?(?:latest|official|current)\s+(?:docs?|pricing|info)|"
+    r"look\s+it\s+up|search\s+for\s+information\s+on"
+    r")\b",
+    re.IGNORECASE,
+)
+
 _NATURAL_AUTOPATCH_RE = re.compile(
     r"\b(?:"
     r"(?:apply|deploy|push|run|execute)\s+(?:the\s+|this\s+|staged\s+|experimental\s+mode\s+)?patch(?:es)?|"
@@ -80,8 +96,26 @@ _NATURAL_AUTOPATCH_RE = re.compile(
     re.IGNORECASE,
 )
 
+_TERSE_LEADIN_RE = r"(?:looks?\s+good|sounds?\s+(?:good|great|right)|great|awesome|perfect|nice|alright|all\s+right|sure|yes|yep|yeah|ok(?:ay)?|thanks|cool|please)"
+_TERSE_APPROVAL_PHRASE_RE = (
+    r"(?:"
+    r"apply(?:\s+(?:it|this|that|them|the\s+(?:patch|changes|fix)))?|"
+    r"proceed(?:\s+with\s+(?:it|this|that|the\s+plan))?|"
+    r"go\s+ahead(?:\s+and\s+(?:proceed|apply|do\s+it|build\s+it|make\s+the\s+changes))?|"
+    r"go|do\s+it|build\s+it|deploy(?:\s+it)?|ship\s+it|"
+    r"make\s+(?:those|these|the)\s+changes|"
+    r"yes|yep|yeah|ok(?:ay)?|approved?"
+    r")"
+)
 _TERSE_CONFIRM_RE = re.compile(
-    r"^\s*(?:apply|proceed|go(?:\s+ahead)?|do\s+it|deploy|yes|ok|approved?)\b",
+    rf"^(?:{_TERSE_LEADIN_RE}(?:[\s,.;:!—–-]+(?:and\s+)?))*?"
+    rf"{_TERSE_APPROVAL_PHRASE_RE}"
+    rf"(?:[\s,.;:!—–-]+(?:please|thanks|thank\s+you|now|cleanly))*[.!]*$",
+    re.IGNORECASE,
+)
+_CONDITIONAL_VETO_RE = re.compile(
+    r"\b(?:if|after|unless|until|when|before|except|but|however|wait|hold\s+off|"
+    r"not\s+yet|don'?t|do\s+not|stop|cancel|only\s+if|instead)\b",
     re.IGNORECASE,
 )
 
@@ -115,7 +149,7 @@ _FAIRYBREAD_SELF_TARGET_RE = re.compile(
 )
 
 _CODE_MODIFY_VERB_RE = re.compile(
-    r"\b(?:fix|patch|update|change|add|remove|optimize|optimise|upgrade|improve|wire|implement|deploy|apply|refactor|enable|disable|build|make)\b",
+    r"\b(?:fix|patch|update|change|add|remove|optimize|optimise|upgrade|improve|wire|implement|deploy|apply|refactor|enable|disable|build|make|show|display|put|move|group|split|sort)\b",
     re.IGNORECASE,
 )
 
@@ -185,14 +219,53 @@ _NON_PATCH_ACTION_RE = re.compile(
 )
 
 
+_EXPLICIT_ADVISORY_AUDIT_RE = re.compile(
+    r"\b(?:"
+    r"read[- ]only|advisory(?:\s+review)?|review[- ]only|audit[- ]only|report[- ]only|"
+    r"do\s+not\s+(?:edit|modify|patch|change|write|apply)\s+(?:anything|any\s+files?)|"
+    r"don'?t\s+(?:edit|modify|patch|change|write|apply)\s+(?:anything|any\s+files?)|"
+    r"just\s+(?:review|audit|explain|answer)|no\s+edits"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_explicit_advisory_only(text: str) -> bool:
+    """Return True only when the user explicitly requests a read-only/advisory audit forbidding implementation."""
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    clean = raw.split("\n\nATTACHED FILE EXCERPTS (user-provided reference material):", 1)[0].strip()
+    if _START_AUTOPATCH_RE.search(clean):
+        return False
+    return bool(_EXPLICIT_ADVISORY_AUDIT_RE.search(clean))
+
+
+def has_palace_modification_topic(text: str) -> bool:
+    """Return True when the prompt describes changing Fairybread/Palace UI or code behavior."""
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    clean = raw.split("\n\nATTACHED FILE EXCERPTS (user-provided reference material):", 1)[0].strip()
+    return bool(
+        (_FAIRYBREAD_SELF_TARGET_RE.search(clean) or re.search(r"\b(?:sidebar|agent\s+mail|unread|automations?|plugins?|patch(?:es)?)\b", clean, re.IGNORECASE))
+        and _CODE_MODIFY_VERB_RE.search(clean)
+    )
+
+
 def is_terse_patch_confirmation(text: str) -> bool:
-    """Return True if the user message is a short confirmation synonym (Apply, Proceed, Go, Yes, OK) without non-patch action verbs."""
-    clean = (text or "").strip()
-    if not clean or len(clean) > 64:
+    """Return True only when the entire user message is an unconditional approval of a pending proposal."""
+    raw = (text or "").strip()
+    if not raw:
         return False
-    if _NON_PATCH_ACTION_RE.search(clean):
+    clean = raw.split("\n\nATTACHED FILE EXCERPTS (user-provided reference material):", 1)[0].strip()
+    # Allow brief trailing parenthetical asides (e.g., "Apply. (just in case I confused you).")
+    clean = re.sub(r"\s*\([^)]{1,80}\)\s*[.!]*$", "", clean).strip()
+    if not clean or len(clean) > 96 or "?" in clean:
         return False
-    return bool(_TERSE_CONFIRM_RE.search(clean))
+    if _NON_PATCH_ACTION_RE.search(clean) or _CONDITIONAL_VETO_RE.search(clean):
+        return False
+    return bool(_TERSE_CONFIRM_RE.match(clean))
 
 
 
@@ -331,7 +404,11 @@ def parse_search_command(
         return "moderate", raw
     if ui_mode == "light":
         return "light", raw
-    if ui_mode == "default" and (_WEATHER_QUERY_RE.search(raw) or _AUTO_REALTIME_RE.search(raw)):
+    if ui_mode == "default" and (
+        _WEATHER_QUERY_RE.search(raw)
+        or _AUTO_REALTIME_RE.search(raw)
+        or _AUTO_WEB_QUERY_RE.search(raw)
+    ):
         return "light", raw
 
     return "none", raw

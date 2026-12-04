@@ -3668,7 +3668,7 @@ class MemoryOptimizationSpacingAndFluxTests(unittest.TestCase):
                 self.assertNotIn("line-height:1.48", user_html)
                 self.assertNotIn("line-height:1.6", ai_html)
 
-                # R10: compact sidebar topic row heights (+1px adjustment: 23px session, 24px project) and 18x18 hover hitboxes
+                # R10: Antigravity-matching sidebar topic row heights (29px session, 26px project) and 18x18 hover hitboxes
                 win.refresh_sessions()
                 app.processEvents()
                 sess_heights = []
@@ -3680,8 +3680,8 @@ class MemoryOptimizationSpacingAndFluxTests(unittest.TestCase):
                         sess_heights.append(it.sizeHint().height())
                     elif key == f"proj:{p1}" and "proj" in key and it.text().startswith("AlphaProj"):
                         proj_heights.append(it.sizeHint().height())
-                self.assertEqual(sess_heights, [23, 23])
-                self.assertEqual(proj_heights, [24])
+                self.assertEqual(sess_heights, [29, 29])
+                self.assertEqual(proj_heights, [26])
 
                 rects = SidebarSessionList.action_rects_for_item(
                     win.session_list.visualItemRect(win.session_list.item(0)),

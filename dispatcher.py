@@ -432,8 +432,9 @@ class ProviderDispatcher:
     ) -> tuple[_Route | None, bool]:
         own = [r for r in catalog if r.ref.provider == preferred.ref.provider]
         own.sort(key=lambda route: route.key != preferred.key)
-        if not own and ctx.health is None and ctx.floor <= 1 and not ctx.domains:
-            # Keep unrated adapters usable in the default, unconstrained profile.
+        if not own and ctx.floor <= 2 and (not ctx.domains or ctx.floor <= 1):
+            # Keep unrated adapters usable in unconstrained/low-floor profiles,
+            # including local/unrated providers when HealthRegistry is active.
             own = [preferred]
         foreign = [r for r in catalog if r.ref.provider != preferred.ref.provider]
         ordered = own + foreign

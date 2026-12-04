@@ -538,7 +538,7 @@ _INTERNAL_EMAIL_TAG_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _INTERNAL_SERVICE_TAG_RE = re.compile(
-    r"\[(JELLYFIN_STATUS|JELLYFIN_SEARCH|JELLYFIN_REFRESH|SERVICE_API|SET_VOICE_SENSITIVITY|ADD_IGNORED_NOISE|ALWAYS_INCLUDE_WORD|ADD_VOICE_SUBMIT_PHRASE)\b([^\]]*)\]",
+    r"\[(JELLYFIN_STATUS|JELLYFIN_SEARCH|JELLYFIN_REFRESH|SERVICE_API|MCP_CALL|SET_VOICE_SENSITIVITY|ADD_IGNORED_NOISE|ALWAYS_INCLUDE_WORD|ADD_VOICE_SUBMIT_PHRASE)\b([^\]]*)\]",
     re.IGNORECASE | re.DOTALL,
 )
 _INTERNAL_REPO_TAG_RE = re.compile(
@@ -777,6 +777,33 @@ def _execute_internal_agent_tools(
                     f"ok={res_s.get('ok')} status={res_s.get('status_code')} "
                     f"error={res_s.get('error')} body={str(res_s.get('text') or '')[:6000]}"
                 )
+            elif tag_kind == "MCP_CALL":
+                import json as _json
+                from mcp_client import call_mcp_tool
+
+                srv_ref = attrs.get("server") or attrs.get("name") or ""
+                tool_n = attrs.get("tool") or ""
+                raw_args_s = (attrs.get("args") or "{}").strip()
+                parsed_args: dict[str, Any] = {}
+                args_err = ""
+                if raw_args_s:
+                    try:
+                        decoded_args = _json.loads(raw_args_s)
+                        if isinstance(decoded_args, dict):
+                            parsed_args = decoded_args
+                        else:
+                            args_err = "args must be a JSON object"
+                    except ValueError as _jexc:
+                        args_err = f"Invalid JSON args: {_jexc}"
+                if args_err:
+                    outputs.append(f"[INTERNAL MCP_CALL ERROR ({srv_ref} / {tool_n})]: {args_err}")
+                else:
+                    mcp_res = call_mcp_tool(srv_ref, tool_n, parsed_args)
+                    outputs.append(
+                        f"[INTERNAL MCP_CALL RESULT ({mcp_res.get('server')} / {mcp_res.get('tool')})]: "
+                        f"ok={mcp_res.get('ok')} error={mcp_res.get('error')} "
+                        f"output={str(mcp_res.get('text') or '')[:6000]}"
+                    )
             elif tag_kind == "SET_VOICE_SENSITIVITY":
                 from voice_service import save_voice_settings
                 v_upd: dict[str, Any] = {}
@@ -1571,29 +1598,47 @@ Instructions:
         except Exception:
             targets_external_repo_only = False
 
+        consumed_pending_proposal = False
+        pending_prop = None
+        if read_context is not None and hasattr(read_context, "get_latest_pending_proposal"):
+            try:
+                pending_prop = read_context.get_latest_pending_proposal()
+            except Exception:
+                pending_prop = None
+
         if can_patch and not is_autopatch and not is_discussion_or_visual_query and not targets_external_repo_only:
             if (approval_policy == "auto_deploy" or permission_mode in {"auto", "turbo"}) and self_code_intent:
                 is_autopatch = True
                 include_palace_code = True
             elif auto_approved and (
                 self_code_intent
+                or pending_prop is not None
                 or _last_assistant_has_patch_proposal(session_context)
             ):
                 is_autopatch = True
                 include_palace_code = True
+                if pending_prop is not None:
+                    consumed_pending_proposal = True
 
-        if can_patch and not is_autopatch and session_context:
+        if can_patch and not is_autopatch and (session_context or pending_prop is not None):
             try:
                 from search_service import is_terse_patch_confirmation
-                if is_terse_patch_confirmation(effective_question) and _last_assistant_has_patch_proposal(session_context):
+                if is_terse_patch_confirmation(effective_question) and (
+                    pending_prop is not None or _last_assistant_has_patch_proposal(session_context)
+                ):
                     is_autopatch = True
                     include_palace_code = True
                     max_rounds = max(2, max_rounds)
+                    if pending_prop is not None:
+                        consumed_pending_proposal = True
+                    scope_hint = str((pending_prop or {}).get("scope") or "").strip()
+                    scope_block = f"\n\n[AGREED SCOPE FROM PREVIOUS PLAN]:\n{scope_hint}" if scope_hint else ""
                     effective_question += (
-                        "\n\n[OPERATOR CONFIRMATION RECEIVED — EXECUTE AUTOPATCH NOW]:\n"
-                        "The operator confirmed your proposed patch ('Apply' / 'Proceed' / 'Yes'). "
-                        "Do NOT roleplay or narrate fake execution. Verify exact anchor lines with `[TOOL: read_source_file ...]` if needed, "
-                        "and emit the executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]` block with `<<<TARGET`, `===REPLACE`, and `>>>` so Fairybread applies it to disk, logs Agent Mail, and hot-reboots!"
+                        scope_block
+                        + "\n\n[OPERATOR CONFIRMATION RECEIVED — EXECUTE AUTOPATCH NOW]:\n"
+                        "The operator confirmed your proposed plan/patch ('Proceed' / 'Go ahead' / 'Apply' / 'Yes'). "
+                        "Do NOT roleplay or narrate fake execution. Verify exact anchor lines with `[TOOL: read_source_file ...]` or `[TOOL: read_symbol ...]`, "
+                        "and emit the executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]` block with `<<<TARGET`, `===REPLACE`, and `>>>` so Fairybread applies it to disk, surfaces the result in this conversation, and hot-reboots!"
                     )
             except Exception:
                 pass
@@ -1672,6 +1717,16 @@ Instructions:
             )
             if active_svcs or mentions_service:
                 extra_blocks.append(format_service_connectors_status_for_prompt())
+        except Exception:
+            pass
+
+        try:
+            from mcp_client import format_mcp_servers_for_prompt, list_enabled_mcp_servers
+
+            if list_enabled_mcp_servers():
+                mcp_block = format_mcp_servers_for_prompt()
+                if mcp_block:
+                    extra_blocks.append(mcp_block)
         except Exception:
             pass
 
@@ -2764,6 +2819,39 @@ Instructions:
                 from workspace_tools import execute_readonly_workspace_tools_in_text
                 from copy import copy as _copy_obj
 
+                def _collect_tool_sigs(text_block: str) -> set[str]:
+                    sigs: set[str] = set()
+                    for m in re.finditer(r"\[(?:TOOL:|FILE_READ\b|FILE_LIST\b|REPO_LOOKUP\b|REPO_INSPECT\b)[^\]]+\]", text_block or "", re.IGNORECASE):
+                        sigs.add(" ".join(m.group(0).split()).lower())
+                    return sigs
+
+                def _run_extra_autopatch_tools(src_txt: str, label_suffix: str = "") -> tuple[list[str], list[str]]:
+                    secs: list[str] = []
+                    adds: list[str] = []
+                    if "[TOOL:" in src_txt:
+                        _t_out = execute_all_code_tools_in_text(src_txt) or execute_sandbox_tool(src_txt)
+                        if _t_out:
+                            secs.append(f"[ON-DEMAND SOURCE CODE TOOL RESULT{label_suffix}]:\n{_t_out}")
+                            adds.append(_t_out)
+                    _s_up = src_txt.upper()
+                    if "[FILE_LIST" in _s_up or "[FILE_READ" in _s_up:
+                        _ws_out = execute_readonly_workspace_tools_in_text(src_txt, project_folder=project_folder)
+                        if _ws_out:
+                            secs.append(f"[WORKSPACE READ TOOL RESULT{label_suffix}]:\n{_ws_out}")
+                            adds.append(_ws_out)
+                    if "[REPO_LOOKUP" in _s_up or "[REPO_INSPECT" in _s_up:
+                        _rp_out, _rp_did = _execute_internal_agent_tools(
+                            src_txt,
+                            user_question=effective_question,
+                            session_context=effective_session_context,
+                            project_folder=project_folder,
+                            allow_code_tools=False,
+                        )
+                        if _rp_did and _rp_out:
+                            secs.append(_rp_out)
+                            adds.append(_rp_out)
+                    return secs, adds
+
                 def _run_r1_autopatch_tools(item: tuple[str, ProviderResult]):
                     _p_name, _p_res = item
                     if not _p_res.succeeded or _p_res.response is None:
@@ -2796,41 +2884,55 @@ Instructions:
                     if not extra_tool_sections:
                         return _p_name, None, []
                     joined_tools = "\n\n".join(extra_tool_sections)
-                    if "[IDLE_PATCH" not in _p_upper and not (cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set()):
-                        _hop1_prompt = (
+                    seen_tool_sigs = _collect_tool_sigs(_p_txt)
+                    _is_tight = bool(
+                        health_reg is not None
+                        and hasattr(health_reg, "is_tightly_limited")
+                        and health_reg.is_tightly_limited(_p_name)
+                    )
+                    _slice_cap = 18_000 if _is_tight else 52_000
+                    latest_txt = _p_txt
+                    latest_up = _p_upper
+                    max_extra_hops = 1 if _is_tight else 2
+                    for _hop_idx in range(1, max_extra_hops + 1):
+                        if "[IDLE_PATCH" in latest_up:
+                            break
+                        if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
+                            break
+                        hop_prompt = (
                             f"USER /AUTOPATCH REQUEST:\n{effective_question}\n\n"
-                            f"YOUR ROUND 1 TOOL CALLS & RETRIEVED VERBATIM SOURCE CODE:\n{_p_txt}\n\n{joined_tools[:42000]}\n\n"
-                            "Now that you have the exact verbatim source lines above, emit your complete, syntax-verified "
+                            f"YOUR PRIOR TOOL CALLS & RETRIEVED VERBATIM SOURCE CODE:\n{latest_txt}\n\n{joined_tools[-_slice_cap:]}\n\n"
+                            "If you now have all exact lines you need, emit your complete, syntax-verified "
                             "`[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]` block(s) with exact `<<<TARGET`, `===REPLACE`, and `>>>` markers "
                             "(do NOT include line-number prefixes like '1234: ' inside `<<<TARGET`, and define any new helper methods you call)."
+                            + (
+                                " If you still need another specific method/range before patching, emit targeted `[TOOL: read_symbol ...]` / `[TOOL: read_source_file ...]` calls now."
+                                if _hop_idx < max_extra_hops
+                                else ""
+                            )
                         )
-                        _hop1_res = _dispatch_internal_followup(_p_name, _hop1_prompt)
-                        if _hop1_res is not None and _hop1_res.succeeded and _hop1_res.response is not None and (_hop1_res.response.text or "").strip():
-                            _hop1_txt = _hop1_res.response.text or ""
-                            _hop1_unquoted = _strip_fenced_code_blocks(_hop1_txt)
-                            if "[TOOL:" in _hop1_unquoted:
-                                _t2_out = execute_all_code_tools_in_text(_hop1_unquoted) or execute_sandbox_tool(_hop1_unquoted)
-                                if _t2_out:
-                                    locker_additions.append(_t2_out)
-                                    joined_tools += f"\n\n[ON-DEMAND SOURCE CODE TOOL RESULT (HOP 2)]:\n{_t2_out}"
-                            _hop1_up = _hop1_unquoted.upper()
-                            if "[FILE_LIST" in _hop1_up or "[FILE_READ" in _hop1_up:
-                                _ws2_out = execute_readonly_workspace_tools_in_text(_hop1_unquoted, project_folder=project_folder)
-                                if _ws2_out:
-                                    locker_additions.append(_ws2_out)
-                                    joined_tools += f"\n\n[WORKSPACE READ TOOL RESULT (HOP 2)]:\n{_ws2_out}"
-                            if "[REPO_LOOKUP" in _hop1_up or "[REPO_INSPECT" in _hop1_up:
-                                _repo2_out, _repo2_did = _execute_internal_agent_tools(
-                                    _hop1_unquoted,
-                                    user_question=effective_question,
-                                    session_context=effective_session_context,
-                                    project_folder=project_folder,
-                                    allow_code_tools=False,
-                                )
-                                if _repo2_did and _repo2_out:
-                                    locker_additions.append(_repo2_out)
-                                    joined_tools += f"\n\n[REPO TOOL RESULT (HOP 2)]:\n{_repo2_out}"
-                            _p_txt = f"{_p_txt}\n\n[Round 1 Post-Tool Patch Implementation]:\n{_hop1_txt}"
+                        hop_res = _dispatch_internal_followup(_p_name, hop_prompt)
+                        if hop_res is None or not hop_res.succeeded or hop_res.response is None or not (hop_res.response.text or "").strip():
+                            break
+                        hop_txt = hop_res.response.text or ""
+                        hop_unquoted = _strip_fenced_code_blocks(hop_txt)
+                        new_sigs = _collect_tool_sigs(hop_unquoted) - seen_tool_sigs
+                        seen_tool_sigs.update(new_sigs)
+                        _p_txt = f"{_p_txt}\n\n[Round 1 Post-Tool Hop {_hop_idx} Implementation]:\n{hop_txt}"
+                        latest_txt = hop_txt
+                        latest_up = hop_unquoted.upper()
+                        if "[IDLE_PATCH" in latest_up or not new_sigs:
+                            if new_sigs:
+                                _s2, _a2 = _run_extra_autopatch_tools(hop_unquoted, label_suffix=f" (HOP {_hop_idx + 1})")
+                                if _s2:
+                                    locker_additions.extend(_a2)
+                                    joined_tools += "\n\n" + "\n\n".join(_s2)
+                            break
+                        _s2, _a2 = _run_extra_autopatch_tools(hop_unquoted, label_suffix=f" (HOP {_hop_idx + 1})")
+                        if not _s2:
+                            break
+                        locker_additions.extend(_a2)
+                        joined_tools += "\n\n" + "\n\n".join(_s2)
                     _new_resp = _copy_obj(_p_res.response)
                     _new_resp.text = f"{_p_txt}\n\n{joined_tools}"
                     _new_res = _copy_obj(_p_res)
@@ -3757,7 +3859,9 @@ Instructions:
 
                 if synthesis and synthesis.text and "[IDLE_PATCH" in synthesis.text.upper():
                     cleaned_syn, applied_files, autopatch_summary = execute_live_autopatches_in_text(
-                        synthesis.text, author="council_autopatch"
+                        synthesis.text,
+                        author="council_autopatch",
+                        notify_mailbox=False,
                     )
                     synthesis.text = cleaned_syn
                     _collect_rejections(cleaned_syn)
@@ -3794,7 +3898,9 @@ Instructions:
                             _bp_txt,
                             author=f"{_bp_name}_autopatch",
                             sync_before_apply=(not applied_files),
+                            notify_mailbox=False,
                         )
+                        _collect_rejections(_c_txt)
                         if _af:
                             new_rejs = [
                                 ln.strip()
@@ -3816,7 +3922,9 @@ Instructions:
                     last_assistant_block = session_context.rsplit("\n\nASSISTANT", 1)[-1]
                     if "[IDLE_PATCH" in last_assistant_block.upper():
                         _c_sc, _af_sc, _asum_sc = execute_live_autopatches_in_text(
-                            last_assistant_block, author="council_confirmed_autopatch"
+                            last_assistant_block,
+                            author="council_confirmed_autopatch",
+                            notify_mailbox=False,
                         )
                         _collect_rejections(_c_sc)
                         if _af_sc:
@@ -3832,7 +3940,7 @@ Instructions:
                     for v in active_results.values()
                     if v.succeeded and v.response is not None
                 )
-                if (not applied_files or rejection_notes or has_unapplied_r2_tools) and (explicit_autopatch_requested or rejection_notes) and succeeded_initial:
+                if (not applied_files or rejection_notes or has_unapplied_r2_tools) and (is_autopatch or explicit_autopatch_requested or rejection_notes) and succeeded_initial:
                     pref_order = ["deepseek", "gemini", "openai", "mistral", "qwen", "groq", "cerebras", "cohere"]
                     if _health_reg is not None and hasattr(_health_reg, "is_tightly_limited"):
                         non_lim_s = [c for c in succeeded_initial if not _health_reg.is_tightly_limited(c)]
@@ -3840,9 +3948,16 @@ Instructions:
                     else:
                         lead_pool = succeeded_initial
                     lead_coder = next((c for c in pref_order if c in lead_pool), lead_pool[0])
+                    _lead_tight = bool(
+                        _health_reg is not None
+                        and hasattr(_health_reg, "is_tightly_limited")
+                        and _health_reg.is_tightly_limited(lead_coder)
+                    )
+                    _locker_cap = 16_000 if _lead_tight else 36_000
+                    _ctx_cap = 16_000 if _lead_tight else 40_000
                     gathered_ctx = ""
                     if shared_evidence_locker:
-                        gathered_ctx += "=== SHARED SOURCE EVIDENCE LOCKER ===\n" + "\n\n".join(shared_evidence_locker)[:20000] + "\n\n"
+                        gathered_ctx += "=== SHARED SOURCE EVIDENCE LOCKER ===\n" + "\n\n".join(shared_evidence_locker)[:_locker_cap] + "\n\n"
                     if session_context:
                         gathered_ctx += f"[RECENT SESSION CONTEXT]:\n{session_context[-4500:]}\n\n"
                     gathered_ctx += "\n\n".join(
@@ -3870,7 +3985,7 @@ Instructions:
                         f"ALLOWLISTED EDITABLE FILES ONLY: {allow_txt}\n"
                         f"(Never target unallowlisted or non-existent paths like services/image_pipeline.py.)\n\n"
                         f"USER REQUEST:\n{effective_question}\n\n"
-                        f"RETRIEVED SOURCE CODE & DIAGNOSTICS:\n{gathered_ctx[-24000:]}\n\n"
+                        f"RETRIEVED SOURCE CODE & DIAGNOSTICS:\n{gathered_ctx[-_ctx_cap:]}\n\n"
                         f"INSTRUCTIONS:\n"
                         f"1. If you still need to read a method or line range before patching, emit `[TOOL: read_symbol file=\"...\" query=\"method_name\"]` or `[TOOL: read_source_file file=\"...\" start=1 end=300]`.\n"
                         f"2. Otherwise, emit the exact executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"<short description>\"]` block now:\n"
@@ -3904,6 +4019,7 @@ Instructions:
                                 heal_txt,
                                 author=f"{lead_coder}_autopatch",
                                 sync_before_apply=(not applied_files),
+                                notify_mailbox=False,
                             )
                             _collect_rejections(cleaned_h)
                             if _af2:
@@ -3913,6 +4029,19 @@ Instructions:
                                     synthesis.text = f"{synthesis.text}\n\n{cleaned_h}"
                                 else:
                                     synthesis = SynthesisResult(text=cleaned_h, succeeded=True, error=None)
+                            elif cleaned_h and ("⚠" in cleaned_h or "Autopatch Rejected" in cleaned_h or "Autopatch Error" in cleaned_h):
+                                if synthesis and synthesis.text:
+                                    synthesis.text = f"{synthesis.text}\n\n---\n{cleaned_h}"
+                                else:
+                                    synthesis = SynthesisResult(text=cleaned_h, succeeded=True, error=None)
+
+                if not applied_files and rejection_notes:
+                    diag_tail = "\n".join(rejection_notes)
+                    if synthesis and synthesis.text:
+                        if rejection_notes[0] not in synthesis.text:
+                            synthesis.text = f"{synthesis.text}\n\n---\n{diag_tail}"
+                    else:
+                        synthesis = SynthesisResult(text=diag_tail, succeeded=True, error=None)
 
                 if not applied_files:
                     # Never leave a false-positive ⚡ [AUTOPATCH STAGED] banner when 0 files were patched
@@ -4153,18 +4282,73 @@ Instructions:
             except Exception:
                 pass
         if write_context is not None and result.final_answer:
+            turn_metadata: dict[str, Any] | None = None
+            try:
+                from search_service import has_palace_modification_topic, is_explicit_advisory_only
+                _explicit_advisory = is_explicit_advisory_only(cleaned_q)
+                _mod_topic = bool(self_code_intent or (include_palace_code and has_palace_modification_topic(cleaned_q)))
+                _ans_low = (result.final_answer or "").lower()
+                _looks_like_plan_offer = any(
+                    tok in _ans_low
+                    for tok in (
+                        "the plan",
+                        "plan:",
+                        "before making",
+                        "before i build",
+                        "before editing",
+                        "say the word",
+                        "tell me",
+                        "let me know",
+                        "go ahead",
+                        "proceed",
+                        "does that layout match",
+                        "does that plan",
+                        "ready to",
+                    )
+                )
+                if (
+                    can_patch
+                    and not is_autopatch
+                    and not applied_files
+                    and not consumed_pending_proposal
+                    and not targets_external_repo_only
+                    and drawing_mode == "none"
+                    and not _explicit_advisory
+                    and _mod_topic
+                    and _looks_like_plan_offer
+                ):
+                    turn_metadata = {
+                        "pending_proposal": {
+                            "proposal_id": str(uuid4()),
+                            "kind": "palace_patch_plan",
+                            "status": "open",
+                            "scope": (cleaned_q or question or "")[:600],
+                            "allowlisted_only": True,
+                        }
+                    }
+            except Exception:
+                turn_metadata = None
             try:
                 persist_speakers = (
                     speaker_messages
                     if (peer_rounds or on_speaker_message is not None)
                     else None
                 )
-                write_context.append_exchange(
-                    question,
-                    result.final_answer,
-                    speaker_messages=persist_speakers,
-                    contributors=result.contributors
-                )
+                try:
+                    write_context.append_exchange(
+                        question,
+                        result.final_answer,
+                        speaker_messages=persist_speakers,
+                        contributors=result.contributors,
+                        metadata=turn_metadata,
+                    )
+                except TypeError:
+                    write_context.append_exchange(
+                        question,
+                        result.final_answer,
+                        speaker_messages=persist_speakers,
+                        contributors=result.contributors,
+                    )
             except (OSError, ValueError) as exc:
                 result.context_error = f"Session history could not be saved: {exc}"
             try:

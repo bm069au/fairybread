@@ -151,6 +151,7 @@ class ContextService:
         contributors: list[str] | None = None,
         answer_speaker_id: str = "palace",
         answer_phase: str = "synthesis",
+        metadata: dict[str, Any] | None = None,
     ) -> tuple[str, str]:
         """Persist the user's question, any peer speaker messages, and the final answer."""
         timestamp = datetime.now().isoformat()
@@ -212,26 +213,27 @@ class ContextService:
             )
             seq += 1
 
-        entries.append(
-            {
-                "id": answer_id,
-                "message_id": answer_id,
-                "session_id": self.session_id,
-                "exchange_id": exchange_id,
-                "sequence": seq,
-                "speaker_id": answer_speaker_id or "palace",
-                "role": "assistant",
-                "provider_id": answer_speaker_id or "palace",
-                "model_id": "",
-                "phase": answer_phase or "synthesis",
-                "reply_to": question_id,
-                "reply_to_message_id": question_id,
-                "context_message_ids": [question_id, *peer_ids],
-                "contributors": resolved_contributors,
-                "timestamp": timestamp,
-                "content": answer,
-            }
-        )
+        answer_entry: dict[str, Any] = {
+            "id": answer_id,
+            "message_id": answer_id,
+            "session_id": self.session_id,
+            "exchange_id": exchange_id,
+            "sequence": seq,
+            "speaker_id": answer_speaker_id or "palace",
+            "role": "assistant",
+            "provider_id": answer_speaker_id or "palace",
+            "model_id": "",
+            "phase": answer_phase or "synthesis",
+            "reply_to": question_id,
+            "reply_to_message_id": question_id,
+            "context_message_ids": [question_id, *peer_ids],
+            "contributors": resolved_contributors,
+            "timestamp": timestamp,
+            "content": answer,
+        }
+        if isinstance(metadata, dict) and metadata:
+            answer_entry["metadata"] = dict(metadata)
+        entries.append(answer_entry)
 
         with _CONTEXT_WRITE_LOCK:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -239,6 +241,32 @@ class ContextService:
                 file.write("".join(json.dumps(entry) + "\n" for entry in entries))
 
         return question_id, answer_id
+
+    def get_latest_pending_proposal(self) -> dict[str, Any] | None:
+        """Return an open application-owned proposal only when the immediately preceding exchange offered one."""
+        try:
+            messages = self.read_messages()
+        except Exception:
+            return None
+        if not messages:
+            return None
+        for entry in reversed(messages):
+            role = entry.get("role")
+            if role == "user":
+                return None
+            if role == "assistant" and entry.get("phase") in {"synthesis", "initial"}:
+                meta = entry.get("metadata")
+                if not isinstance(meta, dict):
+                    return None
+                prop = meta.get("pending_proposal")
+                if (
+                    isinstance(prop, dict)
+                    and prop.get("status") == "open"
+                    and prop.get("kind") == "palace_patch_plan"
+                ):
+                    return dict(prop)
+                return None
+        return None
 
     def read_messages(self) -> list[dict[str, Any]]:
         if not self.path.exists():

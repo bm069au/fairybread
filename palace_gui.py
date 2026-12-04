@@ -1,5 +1,6 @@
 """Palace desktop interface. Provider and memory work remains in core services."""
 import argparse
+from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
 import html
@@ -27,7 +28,7 @@ except Exception:
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
+    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
     QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QSystemTrayIcon, QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser, QTextEdit, QToolButton, QVBoxLayout, QWidget, QWidgetAction,
 )
 
@@ -428,13 +429,47 @@ class SidebarSessionList(QListWidget):
         self._hovered_row: int = -1
         self._hovered_pos: QPoint = QPoint(-1, -1)
         self.working_session_id: str | None = None
+        self.working_session_ids: set[str] = set()
         self.working_pulse_step: int = 0
 
-    def set_working_state(self, session_id: str | None, pulse_step: int = 0) -> None:
-        clean_sid = str(session_id) if session_id else None
+    def set_working_state(
+        self,
+        session_id: Any = None,
+        pulse_step: int = 0,
+        working_session_ids: Any = None,
+    ) -> None:
+        def _to_id_set(val: Any) -> set[str]:
+            if val is None:
+                return set()
+            if isinstance(val, str):
+                return {val} if val else set()
+            try:
+                return {str(x) for x in val if x}
+            except TypeError:
+                s = str(val)
+                return {s} if s else set()
+
+        if isinstance(session_id, str) or session_id is None:
+            clean_primary = str(session_id) if session_id else None
+            if working_session_ids is not None:
+                new_sids = _to_id_set(working_session_ids)
+                if clean_primary:
+                    new_sids.add(clean_primary)
+            else:
+                new_sids = {clean_primary} if clean_primary else set()
+            clean_sid = clean_primary or next(iter(sorted(new_sids)), None)
+        else:
+            new_sids = _to_id_set(session_id) | _to_id_set(working_session_ids)
+            clean_sid = next(iter(sorted(new_sids)), None)
+
         step = int(pulse_step or 0)
-        if clean_sid != self.working_session_id or step != self.working_pulse_step:
+        if (
+            clean_sid != self.working_session_id
+            or new_sids != self.working_session_ids
+            or step != self.working_pulse_step
+        ):
             self.working_session_id = clean_sid
+            self.working_session_ids = new_sids
             self.working_pulse_step = step
             self.viewport().update()
 
@@ -444,6 +479,8 @@ class SidebarSessionList(QListWidget):
             return {}
         cy = item_rect.center().y()
         kind = meta.get('kind')
+        if kind == 'status_header':
+            return {}
         if kind == 'session':
             return {
                 'menu_rect': QRect(item_rect.right() - 22, cy - 9, 18, 18),
@@ -507,7 +544,7 @@ class SidebarSessionList(QListWidget):
     def dropEvent(self, event):
         dragged_item = self.currentItem()
         dragged_key = str(dragged_item.data(Qt.ItemDataRole.UserRole) or '') if dragged_item else ''
-        if not dragged_key or dragged_key.startswith('proj:') or dragged_key == 'archived_toggle':
+        if not dragged_key or dragged_key.startswith(('proj:', 'status:')) or dragged_key == 'archived_toggle':
             event.ignore()
             return
 
@@ -532,13 +569,17 @@ class SidebarSessionList(QListWidget):
             if it is None:
                 continue
             k = str(it.data(Qt.ItemDataRole.UserRole) or '')
-            if k == 'archived_toggle':
+            if k == 'archived_toggle' or k.startswith('status:'):
                 continue
             if k.startswith('proj:'):
                 p_val = k.split(':', 1)[1]
                 active_proj = p_val if p_val else None
             elif k:
-                assigned = explicit_proj if (has_explicit_proj and k == dragged_key) else active_proj
+                meta = it.data(SIDEBAR_META_ROLE)
+                if isinstance(meta, dict) and meta.get('promoted_status'):
+                    assigned = meta.get('project_id')
+                else:
+                    assigned = explicit_proj if (has_explicit_proj and k == dragged_key) else active_proj
                 ordered.append((k, assigned))
 
         self.sessions_reordered.emit(ordered)
@@ -624,7 +665,7 @@ class SidebarItemDelegate(QStyledItemDelegate):
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index):
         meta = index.data(SIDEBAR_META_ROLE)
-        if not isinstance(meta, dict) or meta.get('kind') not in {'session', 'project', 'archived_header'}:
+        if not isinstance(meta, dict) or meta.get('kind') not in {'session', 'project', 'archived_header', 'status_header'}:
             super().paint(painter, option, index)
             return
 
@@ -637,7 +678,7 @@ class SidebarItemDelegate(QStyledItemDelegate):
         txt_primary = QColor(str(t_dict.get('text_primary') or '#f0f6fc'))
         txt_sec = QColor(str(t_dict.get('text_secondary') or '#8b949e'))
         txt_muted = QColor('#6e7681')
-        accent_blue = QColor('#3b82f6')
+        accent_unread = QColor('#22c55e')
         accent_pin = QColor('#58a6ff')
 
         painter.save()
@@ -648,18 +689,36 @@ class SidebarItemDelegate(QStyledItemDelegate):
         is_hovered = (index.row() == hovered_row)
         is_selected = bool(option.state & QStyle.StateFlag.State_Selected) or bool(meta.get('selected'))
 
+        kind = meta.get('kind')
         row_rect = option.rect.adjusted(2, 1, -2, -1)
-        if is_selected:
+        if is_selected and kind != 'status_header':
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(bg_card)
             painter.drawRoundedRect(QRectF(row_rect), 5.0, 5.0)
-        elif is_hovered:
+        elif is_hovered and kind != 'status_header':
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(bg_hover)
             painter.drawRoundedRect(QRectF(row_rect), 5.0, 5.0)
 
-        kind = meta.get('kind')
         cy = option.rect.center().y()
+
+        if kind == 'status_header':
+            font = QFont(option.font)
+            if font.pointSize() > 0:
+                font.setPointSize(max(8, font.pointSize() - 1))
+            else:
+                font.setPointSize(8)
+            font.setBold(False)
+            painter.setFont(font)
+            painter.setPen(QColor('#8b949e'))
+            text_rect = option.rect.adjusted(8, 6, -8, -2)
+            painter.drawText(
+                text_rect,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom,
+                str(meta.get('title') or ''),
+            )
+            painter.restore()
+            return
 
         if kind == 'archived_header':
             font = QFont(option.font)
@@ -701,8 +760,9 @@ class SidebarItemDelegate(QStyledItemDelegate):
         # kind == 'session'
         sid = str(meta.get('id') or '')
         working_sid = getattr(view, 'working_session_id', None) if view is not None else None
+        working_sids = (getattr(view, 'working_session_ids', None) or set()) if view is not None else set()
         pulse_step = getattr(view, 'working_pulse_step', 0) if view is not None else 0
-        is_working = bool(sid and working_sid and sid == working_sid)
+        is_working = bool(sid and (sid in working_sids or (working_sid and sid == working_sid)))
         is_unread = bool(meta.get('unread', False))
         is_pinned = bool(meta.get('pinned', False))
         is_archived = bool(meta.get('archived', False))
@@ -733,8 +793,8 @@ class SidebarItemDelegate(QStyledItemDelegate):
             right_reserve = 32
         elif is_unread:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(accent_blue)
-            painter.drawEllipse(QRectF(option.rect.right() - 17.5, cy - 3.5, 7.0, 7.0))
+            painter.setBrush(accent_unread)
+            painter.drawEllipse(QRectF(option.rect.right() - 17.5, cy - 3.75, 7.5, 7.5))
             right_reserve = 28
         elif age:
             age_font = QFont(option.font)
@@ -764,7 +824,11 @@ class SidebarItemDelegate(QStyledItemDelegate):
         else:
             painter.setPen(txt_sec)
         title_fm = QFontMetrics(title_font)
-        elided_title = title_fm.elidedText(str(meta.get('title') or ''), Qt.TextElideMode.ElideRight, max(10, title_rect.width()))
+        proj_tag = str(meta.get('project_tag') or '').strip()
+        raw_lbl = str(meta.get('title') or '')
+        if proj_tag and meta.get('promoted_status'):
+            raw_lbl = f'{raw_lbl}  [{proj_tag}]'
+        elided_title = title_fm.elidedText(raw_lbl, Qt.TextElideMode.ElideRight, max(10, title_rect.width()))
         painter.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, elided_title)
         painter.restore()
 
@@ -1051,6 +1115,74 @@ class ChatBrowser(QTextBrowser):
 def format_ai_badge(name: str) -> str:
     clean = (name or '').strip()
     return f'{provider_icon(clean)} {provider_display_name(clean)}'
+
+
+def automation_grey_qicon(running: bool = False) -> QIcon:
+    """Crisp vector clock icon for Automations (with subtle #22c55e active dot when running)."""
+    pix = QPixmap(18, 18)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    col = QColor('#e6edf3' if running else '#8b949e')
+    painter.setPen(QPen(col, 1.4))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawEllipse(3, 3, 12, 12)
+    painter.drawLine(9, 9, 9, 5)
+    painter.drawLine(9, 9, 12, 10)
+    if running:
+        painter.setBrush(QColor('#22c55e'))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(13, 2, 4, 4)
+    painter.end()
+    return QIcon(pix)
+
+
+def plugins_grey_qicon(active: bool = False) -> QIcon:
+    """Crisp 2x2 Antigravity-style Plugins icon (top-right tile rotated 45 deg)."""
+    pix = QPixmap(18, 18)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    col = QColor('#e6edf3' if active else '#8b949e')
+    painter.setPen(QPen(col, 1.35))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawRoundedRect(3, 3, 5, 5, 1.0, 1.0)
+    painter.drawRoundedRect(3, 10, 5, 5, 1.0, 1.0)
+    painter.drawRoundedRect(10, 10, 5, 5, 1.0, 1.0)
+    painter.save()
+    painter.translate(12.5, 5.5)
+    painter.rotate(45.0)
+    painter.drawRoundedRect(-2.4, -2.4, 4.8, 4.8, 0.8, 0.8)
+    painter.restore()
+    painter.end()
+    return QIcon(pix)
+
+
+@dataclass
+class TurnContext:
+    """Per-conversation execution state so switching tabs keeps active turns alive."""
+
+    turn_id: str
+    session_id: str
+    turn_gen: int
+    worker: Any = None
+    cancel_event: Any = None
+    steering_state: dict[str, Any] = field(default_factory=dict)
+    question: str = ''
+    pending_prompt: str = ''
+    pending_history: bool = True
+    is_tangent: bool = False
+    selected_providers: list[str] = field(default_factory=list)
+    ai_states: dict[str, dict[str, Any]] = field(default_factory=dict)
+    status_text: str = ''
+    pct: int = 24
+    start_time: float = 0.0
+    automation_id: str = ''
+    automation_title: str = ''
+    project_name: str = ''
+    is_live_voice: bool = False
+    silent_screen_only: bool = False
+    delegated_from_voice: bool = False
 
 
 class TaskThread(QThread):
@@ -3220,6 +3352,17 @@ class ManageAIsDialog(QDialog):
         )
         enter_form.addRow('🌦️ Weather Display:', self.weather_display_combo)
         lay.addLayout(enter_form)
+
+        guided_setup_btn = QPushButton('🧭 Guided Setup & Restore Wizard…')
+        guided_setup_btn.setToolTip(
+            'Run Setup, Restore from Backup, or Free Local AI Ollama setup at any time.'
+        )
+        def _open_guided_setup_wizard(*_args):
+            p = self.parent()
+            if p is not None and hasattr(p, 'open_setup_wizard'):
+                p.open_setup_wizard(initial_page=0)
+        guided_setup_btn.clicked.connect(_open_guided_setup_wizard)
+        lay.addWidget(guided_setup_btn)
 
         lay.addStretch()
         self.pages.addWidget(w)
@@ -7712,13 +7855,29 @@ class ManageAIsDialog(QDialog):
         def _save_or_hub_key(*_args):
             if getattr(self, '_loading_provider_fields', False):
                 return
-            k_val = self.or_hub_key_edit.text().strip()
+            k_val = self.or_hub_key_edit.text().strip().strip("'\"").strip()
+            if k_val.lower().startswith('bearer '):
+                k_val = k_val[7:].strip().strip("'\"").strip()
             if k_val:
                 try:
                     self.credential_store.set_api_key('openrouter', k_val)
                     self.or_hub_key_edit.setPlaceholderText('✓ OpenRouter key saved in DPAPI Vault (paste new key to replace)')
                     if hasattr(self, 'auto_save_status_label'):
                         self.auto_save_status_label.setText('✓ Auto-saved OpenRouter Hub Key (Windows DPAPI encrypted)')
+                    direct_cloud_providers = (
+                        'openai', 'anthropic', 'gemini', 'deepseek',
+                        'mistral', 'groq', 'cohere', 'cerebras',
+                    )
+                    has_direct_cloud_key = any(
+                        self.credential_store.get_api_key(provider)
+                        for provider in direct_cloud_providers
+                    )
+                    if (
+                        not has_direct_cloud_key
+                        and hasattr(self, 'or_autofill_check')
+                        and not self.or_autofill_check.isChecked()
+                    ):
+                        self.or_autofill_check.setChecked(True)
                     p = self.parent()
                     if p is not None and hasattr(p, 'reload_providers_from_config'):
                         p.reload_providers_from_config()
@@ -8186,13 +8345,13 @@ class ManageAIsDialog(QDialog):
         form.addRow('Profile Name:', self.squad_label_edit)
 
         self.squad_category_combo = QComboBox()
-        self.squad_category_combo.setToolTip('Group this Profile under Chat or Code & Work in the Modes & AIs menu')
+        self.squad_category_combo.setToolTip('Group this Profile under Chat or Code & Work in the bottom AIs selector menu')
         self.squad_category_combo.addItem('💬 Chat & Reasoning Profiles', 'chat')
         self.squad_category_combo.addItem('💻 Code, Work & Graphics', 'work')
         form.addRow('Menu Category:', self.squad_category_combo)
         self.squad_quick_show_check = QCheckBox('Show in Quick Profile List')
         self.squad_quick_show_check.setChecked(True)
-        self.squad_quick_show_check.setToolTip('When checked, this Profile appears in the quick Modes & AIs dropdown list')
+        self.squad_quick_show_check.setToolTip('When checked, this Profile appears in the quick composer AIs dropdown list')
         form.addRow(self.squad_quick_show_check)
 
         self.squad_max_ais_combo = QComboBox()
@@ -10362,7 +10521,9 @@ class ManageAIsDialog(QDialog):
         name = (getattr(self, '_active_provider_slug', '') or self.provider_combo.currentText()).strip().lower()
         if not name:
             return
-        api_key = self.api_key_edit.text().strip()
+        api_key = self.api_key_edit.text().strip().strip("'\"").strip()
+        if api_key.lower().startswith('bearer '):
+            api_key = api_key[7:].strip().strip("'\"").strip()
         if api_key:
             try:
                 self.credential_store.set_api_key(name, api_key)
@@ -10844,6 +11005,7 @@ class PalaceWindow(QMainWindow):
     _cost_event_signal = Signal(object)
     _catalog_sync_done = Signal(object, bool)
     _ui_call_signal = Signal(object)
+    connectors_config_changed = Signal()
 
     def __init__(
         self,
@@ -10883,6 +11045,11 @@ class PalaceWindow(QMainWindow):
         self._cached_status_style = 'text'
         self._status_style_cfg_mtime = None
         self._active_working_session_id = None
+        self._bg_session_workers: dict[str, Any] = {}
+        self._session_turns: dict[str, TurnContext] = {}
+        self._session_last_qa: dict[str, tuple[str, str]] = {}
+        self._ephemeral_session_messages: dict[str, list[dict[str, Any]]] = {}
+        self._running_automation_ids: set[str] = set()
         self._archived_expanded = False
         self._suppress_mail_auto_read = False
         self._background_delegated_from_voice = False
@@ -10943,6 +11110,18 @@ class PalaceWindow(QMainWindow):
         self.pulse_timer.setInterval(350)
         self.pulse_timer.timeout.connect(self._on_pulse_tick)
 
+        self._automation_timer = QTimer(self)
+        self._automation_timer.setInterval(30000)
+        self._automation_timer.timeout.connect(self._on_automation_timer_tick)
+        if not self.demo and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+            try:
+                import automations_service
+                automations_service.recover_stale_running_locks()
+            except Exception:
+                pass
+            self._automation_timer.start()
+            QTimer.singleShot(4000, self._on_automation_timer_tick)
+
         self._seat_telemetry_views: dict[str, Any] = {}
         self._dispatch_controls = DispatchControlCoordinator() if DispatchControlCoordinator is not None else None
         self._telemetry_bridge = (
@@ -10960,14 +11139,20 @@ class PalaceWindow(QMainWindow):
         outer.setSpacing(0)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.main_splitter = splitter
+        splitter.setHandleWidth(5)
+        splitter.setStyleSheet(
+            'QSplitter::handle:horizontal { background: transparent; } '
+            'QSplitter::handle:horizontal:hover { background: #30363d; }'
+        )
         outer.addWidget(splitter, 1)
 
-        # --- LEFT SIDEBAR (Matches GPT/Antigravity mockup) ---
+        # --- LEFT SIDEBAR (Matches GPT/Antigravity mockup, movable 200-520px, resets to 275px on restart) ---
         sidebar = BackdropPanelWidget(border_side='right')
         self.sidebar_widget = sidebar
         sidebar.setObjectName('sidebar')
-        sidebar.setMinimumWidth(250)
-        sidebar.setMaximumWidth(285)
+        sidebar.setMinimumWidth(200)
+        sidebar.setMaximumWidth(520)
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(10, 10, 10, 10)
         side.setSpacing(2)
@@ -10977,6 +11162,35 @@ class PalaceWindow(QMainWindow):
         self.new_button.setToolTip('New conversation (Ctrl+N)')
         self.new_button.clicked.connect(self.new_conversation)
         side.addWidget(self.new_button)
+
+        nav_btn_style = (
+            'QPushButton { background: transparent; color: #8b949e; border: 1px solid transparent; '
+            'padding: 6px 10px; border-radius: 6px; text-align: left; font-weight: 600; font-size: 12px; } '
+            'QPushButton:hover { background: #161b22; color: #e6edf3; } '
+            'QPushButton:checked { background: #161b22; color: #e6edf3; border: 1px solid #21262d; }'
+        )
+
+        self.sidebar_automations_btn = QPushButton(' Automations')
+        self.sidebar_automations_btn.setObjectName('sidebarAutomationsButton')
+        self.sidebar_automations_btn.setIcon(automation_grey_qicon(False))
+        self.sidebar_automations_btn.setIconSize(QSize(16, 16))
+        self.sidebar_automations_btn.setCheckable(True)
+        self.sidebar_automations_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sidebar_automations_btn.setToolTip('Scheduled prompts & recurring background tasks')
+        self.sidebar_automations_btn.setStyleSheet(nav_btn_style)
+        self.sidebar_automations_btn.clicked.connect(lambda: self._toggle_workspace_view('automations'))
+        side.addWidget(self.sidebar_automations_btn)
+
+        self.sidebar_plugins_btn = QPushButton(' Plugins')
+        self.sidebar_plugins_btn.setObjectName('sidebarPluginsButton')
+        self.sidebar_plugins_btn.setIcon(plugins_grey_qicon(False))
+        self.sidebar_plugins_btn.setIconSize(QSize(16, 16))
+        self.sidebar_plugins_btn.setCheckable(True)
+        self.sidebar_plugins_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sidebar_plugins_btn.setToolTip('Service Connectors & External MCP App Integrations')
+        self.sidebar_plugins_btn.setStyleSheet(nav_btn_style)
+        self.sidebar_plugins_btn.clicked.connect(lambda: self._toggle_workspace_view('plugins'))
+        side.addWidget(self.sidebar_plugins_btn)
 
         self.sidebar_mail_btn = QPushButton(' Agent Mail (0)')
         self.sidebar_mail_btn.setIcon(mail_grey_qicon(False))
@@ -10992,6 +11206,9 @@ class PalaceWindow(QMainWindow):
         )
         self.sidebar_mail_btn.clicked.connect(self._toggle_agent_mail_view)
         side.addWidget(self.sidebar_mail_btn)
+        # Normal Mode routes Automations & background work directly to Running/Unread tabs;
+        # keep Agent Mail hidden until Experimental/Idle Mode is active (or opened via View menu).
+        self.sidebar_mail_btn.hide()
 
         # Pinned collapsible section (hidden automatically when empty)
         self.pinned_toggle_btn = QPushButton('⌄  Pinned')
@@ -11079,13 +11296,15 @@ class PalaceWindow(QMainWindow):
         self.manage_ais_button.setToolTip('Settings & AI Providers')
         self.manage_ais_button.clicked.connect(self.open_manage_ais)
         side.addWidget(self.manage_ais_button)
-        sidebar.setMinimumWidth(210)
-        sidebar.setMaximumWidth(320)
+        sidebar.setMinimumWidth(200)
+        sidebar.setMaximumWidth(520)
         splitter.addWidget(sidebar)
 
         # --- MAIN CHAT WORKSPACE ---
         panel = QWidget(splitter)
         panel.setObjectName('chatPanel')
+        panel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        panel.setMinimumWidth(380)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(18, 10, 18, 10)
         layout.setSpacing(6)
@@ -11171,7 +11390,7 @@ class PalaceWindow(QMainWindow):
         self.idle_switch_btn.setCursor(Qt.CursorShape.ArrowCursor)
         self.idle_switch_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.idle_switch_btn.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.idle_switch_btn.setToolTip('Experimental Mode status notice (use Mode menu to launch or exit)')
+        self.idle_switch_btn.setToolTip('Experimental Mode status notice (use Tools menu to launch or exit)')
         self.idle_switch_btn.setStyleSheet(
             'QPushButton { background: #161b22; color: #6e7681; border: 1px solid #21262d; '
             'padding: 4px 10px; border-radius: 6px; font-weight: 600; font-size: 11.5px; } '
@@ -11209,20 +11428,27 @@ class PalaceWindow(QMainWindow):
         normal_lay.setSpacing(6)
 
         self.no_history_banner = QFrame()
+        self.no_history_banner.setObjectName('noHistoryBanner')
+        self.no_history_banner.setMaximumHeight(30)
         self.no_history_banner.setStyleSheet(
-            'background: #2c1517; border: 1px solid #ef4444; border-radius: 6px; padding: 5px 10px;'
+            'QFrame#noHistoryBanner { background: rgba(239, 68, 68, 0.08); '
+            'border: 1px solid rgba(239, 68, 68, 0.35); border-radius: 5px; }'
         )
         nh_row = QHBoxLayout(self.no_history_banner)
-        nh_row.setContentsMargins(6, 2, 6, 2)
-        nh_lbl = QLabel(
-            '🚫 <b>NO-HISTORY MODE ACTIVE</b> — Conversations right now are <b>NOT</b> being saved to Shared Memory. '
-            '(For quick side-thoughts like Absurdityverse that <i>should</i> be saved without prior code context, use <b>Tangent</b> below instead.)'
-        )
-        nh_lbl.setWordWrap(True)
-        nh_lbl.setStyleSheet('color: #fca5a5; font-size: 12px;')
+        nh_row.setContentsMargins(10, 3, 8, 3)
+        nh_row.setSpacing(8)
+        nh_lbl = QLabel('Warning: History is off.')
+        nh_lbl.setStyleSheet('color: #fca5a5; font-size: 11.5px; background: transparent; border: none;')
         nh_row.addWidget(nh_lbl, 1)
-        nh_off_btn = QPushButton('Resume Saving History')
+        nh_off_btn = QPushButton('Turn On')
+        nh_off_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         nh_off_btn.setToolTip('Turn off No-History Mode')
+        nh_off_btn.setStyleSheet(
+            'QPushButton { background: rgba(239, 68, 68, 0.14); color: #fecaca; '
+            'border: 1px solid rgba(239, 68, 68, 0.4); border-radius: 4px; '
+            'padding: 1px 8px; font-size: 11px; } '
+            'QPushButton:hover { background: rgba(239, 68, 68, 0.28); }'
+        )
         nh_off_btn.clicked.connect(lambda: self.no_history_btn.setChecked(False))
         nh_row.addWidget(nh_off_btn)
         self.no_history_banner.hide()
@@ -11936,6 +12162,15 @@ class PalaceWindow(QMainWindow):
         self.idle_stop_btn.clicked.connect(self.stop_idle_session)
         self.idle_stop_btn.setEnabled(False)
         idle_actions.addWidget(self.idle_stop_btn)
+
+        self.idle_mail_btn = QPushButton(' Agent Mail (0)')
+        self.idle_mail_btn.setIcon(mail_grey_qicon(False))
+        self.idle_mail_btn.setIconSize(QSize(15, 15))
+        self.idle_mail_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.idle_mail_btn.setToolTip('Open Experimental Mode Agent Mail inbox')
+        self.idle_mail_btn.clicked.connect(lambda: self._toggle_workspace_view('mail', checked=True))
+        idle_actions.addWidget(self.idle_mail_btn)
+
         idle_actions.addStretch(1)
         idle_lay.addLayout(idle_actions)
 
@@ -12127,6 +12362,103 @@ class PalaceWindow(QMainWindow):
         mail_split.setSizes([310, 570])
         mail_lay.addWidget(mail_split, 1)
         self.workspace_tabs.addTab(mail_tab, '✉ Agent Mail (0)')
+
+        # Tab 3: Automations (Scheduled Background Tasks)
+        automations_tab = QWidget()
+        self.automations_tab_widget = automations_tab
+        auto_lay = QVBoxLayout(automations_tab)
+        auto_lay.setContentsMargins(16, 14, 16, 14)
+        auto_lay.setSpacing(10)
+
+        auto_hdr_row = QHBoxLayout()
+        auto_hdr_col = QVBoxLayout()
+        auto_hdr_col.setSpacing(2)
+        auto_title = QLabel('<b>Automations</b>')
+        auto_title.setTextFormat(Qt.TextFormat.RichText)
+        auto_title.setStyleSheet('font-size: 16px; color: #e6edf3;')
+        auto_sub = QLabel(
+            'Schedule recurring prompts to run automatically in parallel background tabs (even while minimized to tray). '
+            'Completed runs appear under Unread with a green dot.'
+        )
+        auto_sub.setStyleSheet('color: #8b949e; font-size: 12px;')
+        auto_sub.setWordWrap(True)
+        auto_hdr_col.addWidget(auto_title)
+        auto_hdr_col.addWidget(auto_sub)
+        auto_hdr_row.addLayout(auto_hdr_col, 1)
+
+        self.new_automation_btn = QPushButton('+ New Automation')
+        self.new_automation_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_automation_btn.clicked.connect(lambda: self._open_automation_editor(None))
+        auto_hdr_row.addWidget(self.new_automation_btn)
+
+        self.refresh_automations_btn = QPushButton('↻ Refresh')
+        self.refresh_automations_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.refresh_automations_btn.clicked.connect(self._refresh_automations_tab)
+        auto_hdr_row.addWidget(self.refresh_automations_btn)
+        auto_lay.addLayout(auto_hdr_row)
+
+        auto_scroll = QScrollArea(automations_tab)
+        auto_scroll.setWidgetResizable(True)
+        auto_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        auto_scroll.setStyleSheet('QScrollArea { background: transparent; border: none; }')
+        self.automations_scroll_host = QWidget(auto_scroll)
+        self.automations_list_layout = QVBoxLayout(self.automations_scroll_host)
+        self.automations_list_layout.setContentsMargins(0, 4, 6, 8)
+        self.automations_list_layout.setSpacing(10)
+        auto_scroll.setWidget(self.automations_scroll_host)
+        auto_lay.addWidget(auto_scroll, 1)
+        self.workspace_tabs.addTab(automations_tab, '⏱ Automations')
+
+        # Tab 4: Plugins (Service Connectors & External MCP Bridge)
+        plugins_tab = QWidget()
+        self.plugins_tab_widget = plugins_tab
+        plug_lay = QVBoxLayout(plugins_tab)
+        plug_lay.setContentsMargins(16, 14, 16, 14)
+        plug_lay.setSpacing(10)
+
+        plug_hdr_row = QHBoxLayout()
+        plug_hdr_col = QVBoxLayout()
+        plug_hdr_col.setSpacing(2)
+        plug_title = QLabel('<b>Plugins &amp; Integrations</b>')
+        plug_title.setTextFormat(Qt.TextFormat.RichText)
+        plug_title.setStyleSheet('font-size: 16px; color: #e6edf3;')
+        plug_sub = QLabel(
+            'DPAPI-encrypted local Service Connectors and External Desktop AI MCP Bridges — synced live with Settings.'
+        )
+        plug_sub.setStyleSheet('color: #8b949e; font-size: 12px;')
+        plug_sub.setWordWrap(True)
+        plug_hdr_col.addWidget(plug_title)
+        plug_hdr_col.addWidget(plug_sub)
+        plug_hdr_row.addLayout(plug_hdr_col, 1)
+
+        self.plugins_manage_connectors_btn = QPushButton('⚙ Service Connectors…')
+        self.plugins_manage_connectors_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.plugins_manage_connectors_btn.clicked.connect(lambda: self.open_manage_ais('Service Connectors'))
+        plug_hdr_row.addWidget(self.plugins_manage_connectors_btn)
+
+        self.plugins_manage_mcp_btn = QPushButton('⊞ External Apps (MCP)…')
+        self.plugins_manage_mcp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.plugins_manage_mcp_btn.clicked.connect(lambda: self.open_manage_ais('External Apps (MCP)'))
+        plug_hdr_row.addWidget(self.plugins_manage_mcp_btn)
+
+        self.plugins_refresh_btn = QPushButton('↻ Refresh')
+        self.plugins_refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.plugins_refresh_btn.clicked.connect(self._refresh_plugins_view)
+        plug_hdr_row.addWidget(self.plugins_refresh_btn)
+        plug_lay.addLayout(plug_hdr_row)
+
+        plug_scroll = QScrollArea(plugins_tab)
+        plug_scroll.setWidgetResizable(True)
+        plug_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        plug_scroll.setStyleSheet('QScrollArea { background: transparent; border: none; }')
+        self.plugins_scroll_host = QWidget(plug_scroll)
+        self.plugins_list_layout = QVBoxLayout(self.plugins_scroll_host)
+        self.plugins_list_layout.setContentsMargins(0, 4, 6, 8)
+        self.plugins_list_layout.setSpacing(10)
+        plug_scroll.setWidget(self.plugins_scroll_host)
+        plug_lay.addWidget(plug_scroll, 1)
+        self.workspace_tabs.addTab(plugins_tab, '⊞ Plugins')
+        self.connectors_config_changed.connect(self._refresh_plugins_view)
 
         # --- DEDICATED INLINE STATUS LABEL (Outside QTextBrowser so scrolling up NEVER locks!) ---
         self.inline_status_label = QLabel('')
@@ -12330,14 +12662,22 @@ class PalaceWindow(QMainWindow):
         self.memory_panel.hide()
         splitter.addWidget(self.memory_panel)
         self.memory_button.toggled.connect(self.memory_panel.setVisible)
-        self.memory_button.toggled.connect(lambda visible: splitter.setSizes([240, 620, 295]) if visible else None)
+        self.memory_button.toggled.connect(self._on_memory_panel_toggled_preserve_sidebar)
         self.memory_button.toggled.connect(self.refresh_memory_review)
-        splitter.setSizes([240, 860])
+        splitter.setSizes([275, 845, 0])
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         splitter.setStretchFactor(2, 0)
         splitter.setCollapsible(0, False)
         splitter.setCollapsible(1, False)
+        self._sidebar_save_timer = QTimer(self)
+        self._sidebar_save_timer.setSingleShot(True)
+        self._sidebar_save_timer.setInterval(250)
+        self._sidebar_save_timer.timeout.connect(self._commit_saved_sidebar_width)
+        self._pending_saved_sidebar_width: int | None = None
+        splitter.splitterMoved.connect(self._on_main_splitter_moved)
+        self._setup_sidebar_splitter_handle()
+        QTimer.singleShot(0, self._apply_default_splitter_width)
         QShortcut(QKeySequence('Ctrl+O'), self, self.choose_files)
         QShortcut(QKeySequence('Ctrl+N'), self, self.new_conversation)
         QShortcut(QKeySequence('Escape'), self, self.stop_active_turn)
@@ -12703,30 +13043,37 @@ class PalaceWindow(QMainWindow):
         peer_act.setToolTip('Expand or collapse peer deliberation bubbles inside the active conversation')
         peer_act.triggered.connect(self.toggle_all_deliberations)
         view_menu.addAction(peer_act)
+        mail_act = QAction('Agent Mail (Experimental)', self)
+        mail_act.setToolTip('Open or close the Experimental Mode Agent Mail inbox')
+        mail_act.triggered.connect(lambda: self._toggle_workspace_view('mail', checked=(self.workspace_tabs.currentIndex() != 2)))
+        view_menu.addAction(mail_act)
         view_menu.addSeparator()
         snap_act = QAction('Capture Window Snapshot', self)
         snap_act.setToolTip('Take a local PNG snapshot of the Fairybread window')
         snap_act.triggered.connect(self.capture_and_insert_ui_snapshot)
         view_menu.addAction(snap_act)
 
-        # 4. Modes & AIs menu (formerly Council — live controls for profiles, voice, and AI selection)
-        self.mode_menu = menubar.addMenu('Modes & AIs')
-        self.mode_menu.setToolTipsVisible(True)
-        self.mode_menu.aboutToShow.connect(self._rebuild_mode_menu)
-        self.mode_menu.addAction('Loading Modes & AIs…')
-
-        # 5. Voice & Audio menu (dedicated top-level Voice Mode & Audio tab)
-        self.audio_menu = menubar.addMenu('Voice & Audio')
+        # 4. Voice & Audio menu (escape '&' so Qt renders literal '&' instead of Alt mnemonic)
+        self.audio_menu = menubar.addMenu('Voice && Audio')
         self.audio_menu.setToolTipsVisible(True)
         self.audio_menu.aboutToShow.connect(self._rebuild_audio_menu)
-        self.audio_menu.addAction('Loading Voice & Audio…')
+        self.audio_menu.addAction('Loading Voice && Audio…')
         self.voice_avatar_menu = QMenu('3D Voice Avatar Stage', self)
         self.voice_avatar_menu.setToolTipsVisible(True)
         self.voice_avatar_menu.aboutToShow.connect(self._rebuild_voice_avatar_menu)
 
-        # 6. Tools menu (one-off commands + single doorway Options... Alt+F12)
+        # 5. Tools menu (workspace mode switches, one-off commands + Options... Alt+F12)
         tools_menu = menubar.addMenu('Tools')
         tools_menu.setToolTipsVisible(True)
+        normal_mode_act = QAction('💬 Normal AI Mode', tools_menu)
+        normal_mode_act.setToolTip('Switch to Normal multi-AI chat, Memory Palace, and image creation mode')
+        normal_mode_act.triggered.connect(self._activate_normal_mode_from_menu)
+        tools_menu.addAction(normal_mode_act)
+        exp_mode_act = QAction('🧪 Experimental Mode', tools_menu)
+        exp_mode_act.setToolTip('Switch to isolated Experimental / Idle multi-AI workshop mode')
+        exp_mode_act.triggered.connect(self._activate_experimental_mode_from_menu)
+        tools_menu.addAction(exp_mode_act)
+        tools_menu.addSeparator()
         spend_act = QAction('API Usage & Spend Ledger…', self)
         spend_act.setToolTip('View cumulative spend, resettable per-provider tickers, and live account balances')
         spend_act.triggered.connect(self.open_spend_billing_dialog)
@@ -12742,7 +13089,7 @@ class PalaceWindow(QMainWindow):
         open_options_act.triggered.connect(lambda: self.open_manage_ais('General'))
         tools_menu.addAction(open_options_act)
 
-        # 7. Help menu
+        # 6. Help menu
         help_menu = menubar.addMenu('Help')
         help_menu.setToolTipsVisible(True)
         guide_act = QAction('Fairybread Help & Guide…\tF1', self)
@@ -12789,8 +13136,6 @@ class PalaceWindow(QMainWindow):
             'file': file_menu,
             'edit': edit_menu,
             'view': view_menu,
-            'council': self.mode_menu,
-            'modes': self.mode_menu,
             'audio': self.audio_menu,
             'tools': tools_menu,
             'theme': self.theme_menu,
@@ -13464,10 +13809,38 @@ class PalaceWindow(QMainWindow):
         self.session_list.setVisible(expanded)
 
     def _sync_sidebar_working_indicator(self):
+        working_sids: set[str] = set()
+        active_sid = getattr(self, '_active_working_session_id', None)
+        if active_sid:
+            working_sids.add(str(active_sid))
+        working_sids.update(
+            str(sid) for sid in getattr(self, '_session_turns', {}).keys() if sid
+        )
+        working_sids.update(
+            str(sid) for sid in getattr(self, '_bg_session_workers', {}).keys() if sid
+        )
+        jobs_iter = getattr(self, 'active_jobs', None) or []
+        if isinstance(jobs_iter, dict):
+            jobs_iter = jobs_iter.values()
+        for job in jobs_iter:
+            status = str(
+                job.get('status', '') if isinstance(job, dict) else getattr(job, 'status', '')
+            ).lower()
+            sid = job.get('session_id') if isinstance(job, dict) else getattr(job, 'session_id', None)
+            if sid and status not in {'completed', 'failed', 'cancelled', 'canceled'}:
+                working_sids.add(str(sid))
+        prompts_iter = getattr(self, 'queued_prompts', None) or []
+        if isinstance(prompts_iter, dict):
+            prompts_iter = prompts_iter.values()
+        for prompt in prompts_iter:
+            sid = prompt.get('session_id') if isinstance(prompt, dict) else getattr(prompt, 'session_id', None)
+            if sid:
+                working_sids.add(str(sid))
         if hasattr(self, 'session_list') and hasattr(self.session_list, 'set_working_state'):
             self.session_list.set_working_state(
                 getattr(self, '_active_working_session_id', None),
                 getattr(self, 'pulse_step', 0),
+                working_session_ids=working_sids,
             )
 
     def _toggle_session_pin_by_id(self, sid: str):
@@ -13545,12 +13918,16 @@ class PalaceWindow(QMainWindow):
         try:
             new_sid = self.store.duplicate_session(sid)
             if self.worker is not None:
-                self._detach_active_worker()
+                self._background_active_worker()
+            self._clear_sidebar_nav_checks()
+            if self.workspace_tabs.currentIndex() != 0:
+                self.workspace_tabs.setCurrentIndex(0)
             self.session_id = new_sid
             self.reset_draft()
             self.refresh_projects()
             self.refresh_sessions()
             self.load_history()
+            self.set_busy(False)
             self.status_label.setText('Duplicated discussion')
             return new_sid
         except Exception as exc:
@@ -13573,6 +13950,31 @@ class PalaceWindow(QMainWindow):
             if ans != QMessageBox.StandardButton.Yes:
                 return False
         try:
+            ctx = getattr(self, '_session_turns', {}).pop(sid, None)
+            if ctx is not None:
+                if getattr(ctx, 'cancel_event', None) is not None:
+                    ctx.cancel_event.set()
+                w = getattr(ctx, 'worker', None)
+                if w is not None:
+                    for sig_name in ('succeeded', 'failed', 'progress', 'finished'):
+                        sig = getattr(w, sig_name, None)
+                        if sig is not None and hasattr(sig, 'disconnect'):
+                            try:
+                                sig.disconnect()
+                            except Exception:
+                                pass
+                    try:
+                        if hasattr(w, 'requestInterruption'):
+                            w.requestInterruption()
+                        if hasattr(w, 'quit'):
+                            w.quit()
+                        if hasattr(w, 'wait'):
+                            w.wait(1200)
+                    except Exception:
+                        pass
+            getattr(self, '_bg_session_workers', {}).pop(sid, None)
+            getattr(self, '_ephemeral_session_messages', {}).pop(sid, None)
+            getattr(self, '_session_last_qa', {}).pop(sid, None)
             if (sid == self.session_id or sid == getattr(self, '_active_working_session_id', None)) and self.worker is not None:
                 if getattr(self, 'active_cancel_event', None) is not None:
                     self.active_cancel_event.set()
@@ -13583,6 +13985,7 @@ class PalaceWindow(QMainWindow):
             self.refresh_projects()
             self.refresh_sessions()
             self.load_history()
+            self._attach_session_turn_if_running(self.session_id)
             self.status_label.setText(f'Deleted discussion "{title}"')
             return True
         except Exception as exc:
@@ -14650,16 +15053,955 @@ class PalaceWindow(QMainWindow):
         self.status_label.setTextFormat(Qt.TextFormat.RichText)
         self.status_label.setText(f'{format_ai_badge_html(name)} · {state_word}')
 
-    def _toggle_agent_mail_view(self, checked: bool | None = None):
-        want_mail = self.sidebar_mail_btn.isChecked() if checked is None else bool(checked)
-        if want_mail:
-            self._refresh_agent_mail_tab()
-            self.workspace_tabs.setCurrentIndex(2)
+    def _clear_sidebar_nav_checks(self):
+        has_running_auto = bool(getattr(self, '_running_automation_ids', None))
+        for btn_attr, icon_fn, icon_active in (
+            ('sidebar_automations_btn', automation_grey_qicon, has_running_auto),
+            ('sidebar_plugins_btn', plugins_grey_qicon, False),
+            ('sidebar_mail_btn', None, False),
+        ):
+            btn = getattr(self, btn_attr, None)
+            if btn is None:
+                continue
+            btn.blockSignals(True)
+            btn.setChecked(False)
+            btn.blockSignals(False)
+            if icon_fn is not None:
+                btn.setIcon(icon_fn(icon_active))
+
+    def _toggle_workspace_view(self, target: str, checked: bool | None = None):
+        key = str(target or '').strip().lower()
+        btn_map = {
+            'automations': ('sidebar_automations_btn', 3),
+            'plugins': ('sidebar_plugins_btn', 4),
+            'mail': ('sidebar_mail_btn', 2),
+        }
+        if key not in btn_map:
+            return
+        active_attr, tab_idx = btn_map[key]
+        active_btn = getattr(self, active_attr, None)
+        want = (active_btn.isChecked() if active_btn is not None else False) if checked is None else bool(checked)
+        for other_key, (other_attr, _) in btn_map.items():
+            other_btn = getattr(self, other_attr, None)
+            if other_btn is None:
+                continue
+            other_btn.blockSignals(True)
+            other_btn.setChecked(want if other_key == key else False)
+            other_btn.blockSignals(False)
+        if hasattr(self, 'sidebar_automations_btn'):
+            self.sidebar_automations_btn.setIcon(
+                automation_grey_qicon((key == 'automations' and want) or bool(getattr(self, '_running_automation_ids', None)))
+            )
+        if hasattr(self, 'sidebar_plugins_btn'):
+            self.sidebar_plugins_btn.setIcon(plugins_grey_qicon(key == 'plugins' and want))
+        if want:
+            if key == 'mail':
+                self._refresh_agent_mail_tab()
+            elif key == 'automations':
+                self._refresh_automations_tab()
+            elif key == 'plugins':
+                self._refresh_plugins_view()
+            self.workspace_tabs.setCurrentIndex(tab_idx)
         else:
-            if self.idle_switch_btn.isChecked() or self.current_profile == 'Idle':
+            if (hasattr(self, 'idle_switch_btn') and self.idle_switch_btn.isChecked()) or self.current_profile == 'Idle':
                 self.workspace_tabs.setCurrentIndex(1)
             else:
                 self.workspace_tabs.setCurrentIndex(0)
+
+    def _toggle_agent_mail_view(self, checked: bool | None = None):
+        self._toggle_workspace_view('mail', checked=checked)
+
+    @staticmethod
+    def _clear_layout_widgets(lay: QVBoxLayout):
+        while lay.count():
+            item = lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+
+    def _refresh_automations_tab(self):
+        lay = getattr(self, 'automations_list_layout', None)
+        if lay is None:
+            return
+        import automations_service
+
+        self._clear_layout_widgets(lay)
+        jobs = automations_service.load_automations()
+        running_ids = set(getattr(self, '_running_automation_ids', set()) or set())
+        if hasattr(self, 'sidebar_automations_btn'):
+            auto_checked = bool(self.sidebar_automations_btn.isChecked())
+            self.sidebar_automations_btn.setIcon(automation_grey_qicon(auto_checked or bool(running_ids)))
+
+        if not jobs:
+            empty_card = QFrame()
+            empty_card.setStyleSheet(
+                'QFrame { background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 14px; }'
+            )
+            e_lay = QVBoxLayout(empty_card)
+            e_lbl = QLabel(
+                '<b>No automations configured yet</b><br>'
+                '<span style="color:#8b949e;">Click <b>+ New Automation</b> to run a scheduled prompt '
+                'every N hours, daily, or weekly. Runs execute silently in background tabs and surface '
+                'under <b>Unread</b> with a green dot.</span>'
+            )
+            e_lbl.setTextFormat(Qt.TextFormat.RichText)
+            e_lbl.setWordWrap(True)
+            e_lay.addWidget(e_lbl)
+            lay.addWidget(empty_card)
+            lay.addStretch(1)
+            return
+
+        sess_titles = {
+            str(s.get('id') or ''): str(s.get('title') or 'Conversation')
+            for s in (getattr(self.store, 'sessions', []) or [])
+        }
+        for job in jobs:
+            jid = str(job.get('id') or '')
+            is_running = (jid in running_ids) or (job.get('last_status') == 'running')
+            enabled = bool(job.get('enabled', True))
+            card = QFrame()
+            border_col = '#22c55e' if is_running else ('#30363d' if enabled else '#21262d')
+            card.setStyleSheet(
+                f'QFrame {{ background: #161b22; border: 1px solid {border_col}; border-radius: 10px; padding: 10px 12px; }}'
+            )
+            c_lay = QVBoxLayout(card)
+            c_lay.setContentsMargins(10, 8, 10, 8)
+            c_lay.setSpacing(6)
+
+            top_row = QHBoxLayout()
+            name_lbl = QLabel(f"<b>{html.escape(str(job.get('name') or 'Automation'))}</b>")
+            name_lbl.setTextFormat(Qt.TextFormat.RichText)
+            name_lbl.setStyleSheet('font-size: 13.5px; color: #e6edf3; border: none;')
+            top_row.addWidget(name_lbl)
+
+            sched_txt = automations_service.format_schedule_human(job)
+            sched_pill = QLabel(sched_txt)
+            sched_pill.setStyleSheet(
+                'background: #1f2937; color: #93c5fd; border: 1px solid #374151; '
+                'border-radius: 999px; padding: 2px 8px; font-size: 11px;'
+            )
+            top_row.addWidget(sched_pill)
+
+            last_status = 'running' if is_running else str(job.get('last_status') or 'never')
+            if last_status == 'running':
+                st_txt, st_col = '● Running', '#22c55e'
+            elif last_status == 'ok':
+                st_txt, st_col = '✓ Completed', '#3fb950'
+            elif last_status == 'error':
+                st_txt, st_col = '⚠ Error', '#f87171'
+            elif last_status == 'interrupted':
+                st_txt, st_col = '↺ Interrupted (recovered)', '#d29922'
+            else:
+                st_txt, st_col = '○ Pending first run', '#8b949e'
+            st_lbl = QLabel(st_txt)
+            st_lbl.setStyleSheet(f'color: {st_col}; font-size: 11.5px; font-weight: 600; border: none;')
+            top_row.addWidget(st_lbl)
+            top_row.addStretch(1)
+
+            en_chk = QCheckBox('Enabled')
+            en_chk.setChecked(enabled)
+            en_chk.setStyleSheet('color: #c9d1d9; font-size: 11.5px;')
+            en_chk.toggled.connect(lambda val, target_id=jid: self._toggle_automation_enabled(target_id, val))
+            top_row.addWidget(en_chk)
+            c_lay.addLayout(top_row)
+
+            prompt_prev = str(job.get('prompt') or '').strip()
+            if len(prompt_prev) > 220:
+                prompt_prev = prompt_prev[:219] + '…'
+            p_lbl = QLabel(prompt_prev)
+            p_lbl.setWordWrap(True)
+            p_lbl.setStyleSheet('color: #c9d1d9; font-size: 12px; border: none;')
+            c_lay.addWidget(p_lbl)
+
+            meta_row = QHBoxLayout()
+            next_at = str(job.get('next_run_at') or '')[:16].replace('T', ' ')
+            last_at = str(job.get('last_run_at') or '')[:16].replace('T', ' ') or 'never'
+            mode_txt = (
+                f"Reuse: {sess_titles.get(job.get('reuse_session_id', ''), 'Session')}"
+                if job.get('session_mode') == 'reuse'
+                else 'New thread per run'
+            )
+            meta_lbl = QLabel(f'Next: {next_at or "—"}   ·   Last: {last_at}   ·   {mode_txt}')
+            meta_lbl.setStyleSheet('color: #8b949e; font-size: 11px; border: none;')
+            meta_row.addWidget(meta_lbl, 1)
+
+            last_sid = str(job.get('last_session_id') or '').strip()
+            if last_sid and last_sid in sess_titles:
+                open_btn = QPushButton('Open Result')
+                open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                open_btn.clicked.connect(lambda _=False, s_id=last_sid: self._open_session_by_id(s_id))
+                meta_row.addWidget(open_btn)
+
+            run_btn = QPushButton('▶ Run Now')
+            run_btn.setEnabled(not is_running)
+            run_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            run_btn.clicked.connect(lambda _=False, target_id=jid: self._run_automation_now(target_id))
+            meta_row.addWidget(run_btn)
+
+            edit_btn = QPushButton('✎ Edit')
+            edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            edit_btn.clicked.connect(lambda _=False, target_job=dict(job): self._open_automation_editor(target_job))
+            meta_row.addWidget(edit_btn)
+
+            del_btn = QPushButton('🗑 Delete')
+            del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            del_btn.clicked.connect(lambda _=False, target_id=jid: self._delete_automation_job(target_id))
+            meta_row.addWidget(del_btn)
+            c_lay.addLayout(meta_row)
+
+            if job.get('last_error'):
+                err_lbl = QLabel(f"Last error: {str(job['last_error'])[:200]}")
+                err_lbl.setStyleSheet('color: #f87171; font-size: 11px; border: none;')
+                err_lbl.setWordWrap(True)
+                c_lay.addWidget(err_lbl)
+
+            lay.addWidget(card)
+        lay.addStretch(1)
+
+    def _open_session_by_id(self, target_sid: str):
+        if not target_sid:
+            return
+        self._clear_sidebar_nav_checks()
+        self.workspace_tabs.setCurrentIndex(0)
+        for i in range(self.session_list.count()):
+            it = self.session_list.item(i)
+            if str(it.data(Qt.ItemDataRole.UserRole) or '') == target_sid:
+                self.session_list.setCurrentItem(it)
+                return
+        if any(s.get('id') == target_sid for s in getattr(self.store, 'sessions', [])):
+            fake_item = QListWidgetItem()
+            fake_item.setData(Qt.ItemDataRole.UserRole, target_sid)
+            self.change_session(fake_item, None)
+
+    def _open_automation_editor(self, job: dict[str, Any] | None = None):
+        import automations_service
+
+        is_edit = isinstance(job, dict) and bool(job.get('id'))
+        dlg = QDialog(self)
+        dlg.setWindowTitle('Edit Automation' if is_edit else 'New Automation')
+        dlg.setMinimumWidth(520)
+        form = QFormLayout(dlg)
+
+        name_edit = QLineEdit(str((job or {}).get('name') or ''))
+        name_edit.setPlaceholderText('e.g. Morning Inbox & Weather Brief')
+        form.addRow('Name:', name_edit)
+
+        kind_combo = QComboBox()
+        kind_combo.addItem('Every N hours', 'interval_hours')
+        kind_combo.addItem('Daily at HH:MM', 'daily')
+        kind_combo.addItem('Weekly on weekday at HH:MM', 'weekly')
+        cur_kind = str((job or {}).get('schedule_kind') or 'daily')
+        k_idx = max(0, kind_combo.findData(cur_kind))
+        kind_combo.setCurrentIndex(k_idx)
+        form.addRow('Schedule:', kind_combo)
+
+        hours_spin = QSpinBox()
+        hours_spin.setRange(1, 168)
+        hours_spin.setValue(int((job or {}).get('interval_hours') or 6))
+        hours_spin.setSuffix(' hr(s)')
+        form.addRow('Interval:', hours_spin)
+
+        time_edit = QLineEdit(str((job or {}).get('time_hhmm') or '09:00'))
+        time_edit.setPlaceholderText('HH:MM (24-hour, e.g. 08:30)')
+        form.addRow('Time (24h):', time_edit)
+
+        wd_combo = QComboBox()
+        for wd_idx, wd_name in enumerate(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']):
+            wd_combo.addItem(wd_name, wd_idx)
+        wd_combo.setCurrentIndex(max(0, min(6, int((job or {}).get('weekday') or 0))))
+        form.addRow('Weekday:', wd_combo)
+
+        mode_combo = QComboBox()
+        mode_combo.addItem('Create new thread per run', 'new')
+        mode_combo.addItem('Reuse current thread (if selected)', 'reuse')
+        mode_idx = max(0, mode_combo.findData(str((job or {}).get('session_mode') or 'new')))
+        mode_combo.setCurrentIndex(mode_idx)
+        form.addRow('Thread mode:', mode_combo)
+
+        def _sync_sched_fields():
+            k = str(kind_combo.currentData() or 'daily')
+            hours_spin.setEnabled(k == 'interval_hours')
+            time_edit.setEnabled(k in {'daily', 'weekly'})
+            wd_combo.setEnabled(k == 'weekly')
+
+        kind_combo.currentIndexChanged.connect(_sync_sched_fields)
+        _sync_sched_fields()
+
+        prompt_edit = QPlainTextEdit(str((job or {}).get('prompt') or ''))
+        prompt_edit.setPlaceholderText('Prompt to send automatically to Fairybread…')
+        prompt_edit.setMinimumHeight(120)
+        form.addRow('Prompt:', prompt_edit)
+
+        enabled_chk = QCheckBox('Enabled')
+        enabled_chk.setChecked(bool((job or {}).get('enabled', True)))
+        form.addRow('', enabled_chk)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel_btn = QPushButton('Cancel')
+        cancel_btn.clicked.connect(dlg.reject)
+        save_btn = QPushButton('Save Automation')
+        save_btn.clicked.connect(dlg.accept)
+        btns.addWidget(cancel_btn)
+        btns.addWidget(save_btn)
+        form.addRow(btns)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        raw_prompt = prompt_edit.toPlainText().strip()
+        if not raw_prompt:
+            self.show_notice('Automation prompt cannot be empty.')
+            return
+        payload = {
+            'id': (job or {}).get('id') or '',
+            'name': name_edit.text().strip() or 'Untitled Automation',
+            'prompt': raw_prompt,
+            'enabled': bool(enabled_chk.isChecked()),
+            'schedule_kind': str(kind_combo.currentData() or 'daily'),
+            'interval_hours': int(hours_spin.value()),
+            'time_hhmm': time_edit.text().strip() or '09:00',
+            'weekday': int(wd_combo.currentData() or 0),
+            'session_mode': str(mode_combo.currentData() or 'new'),
+            'reuse_session_id': (
+                str((job or {}).get('reuse_session_id') or self.session_id)
+                if str(mode_combo.currentData() or 'new') == 'reuse'
+                else ''
+            ),
+        }
+        if is_edit:
+            for carry_k in ('last_run_at', 'last_status', 'last_session_id', 'last_error'):
+                if carry_k in (job or {}):
+                    payload[carry_k] = job[carry_k]
+        automations_service.upsert_automation(payload)
+        self._refresh_automations_tab()
+        self.status_label.setText(f'Saved automation "{payload["name"]}"')
+
+    def _toggle_automation_enabled(self, job_id: str, enabled: bool):
+        import automations_service
+        automations_service.set_automation_enabled(job_id, bool(enabled))
+        self._refresh_automations_tab()
+
+    def _delete_automation_job(self, job_id: str):
+        import automations_service
+        automations_service.delete_automation(job_id)
+        self._refresh_automations_tab()
+        self.status_label.setText('Deleted automation.')
+
+    def _run_automation_now(self, job_id: str):
+        import automations_service
+
+        if job_id in getattr(self, '_running_automation_ids', set()):
+            self.show_notice('This automation is already running.')
+            return
+        jobs = automations_service.load_automations()
+        target = next((j for j in jobs if j.get('id') == job_id), None)
+        if target is None:
+            return
+        started = automations_service.mark_job_started(job_id) or target
+        self._execute_automation_job(started)
+        self._refresh_automations_tab()
+
+    def _on_automation_timer_tick(self):
+        import automations_service
+
+        if getattr(self, 'demo', False):
+            return
+        running = set(getattr(self, '_running_automation_ids', set()) or set())
+        due_jobs = automations_service.claim_due_jobs(running_ids=running)
+        if not due_jobs:
+            return
+        for job in due_jobs:
+            self._execute_automation_job(job)
+        if self.workspace_tabs.currentIndex() == 3:
+            self._refresh_automations_tab()
+
+    def _execute_automation_job(self, job: dict[str, Any]) -> str | None:
+        import automations_service
+
+        job_id = str(job.get('id') or '').strip()
+        prompt_txt = str(job.get('prompt') or '').strip()
+        auto_name = str(job.get('name') or 'Automation').strip()
+        if not job_id or not prompt_txt:
+            return None
+        if not hasattr(self, '_running_automation_ids'):
+            self._running_automation_ids = set()
+        if job_id in self._running_automation_ids:
+            return None
+        self._running_automation_ids.add(job_id)
+
+        target_sid = ''
+        if job.get('session_mode') == 'reuse':
+            cand = str(job.get('reuse_session_id') or '').strip()
+            if cand and any(s.get('id') == cand and not s.get('archived') for s in getattr(self.store, 'sessions', [])):
+                target_sid = cand
+        if not target_sid:
+            if hasattr(self.store, 'create_background_session'):
+                target_sid = self.store.create_background_session(
+                    project_id=None,
+                    title=f'⏱ {auto_name}',
+                )
+            else:
+                prev_sel = self.session_id
+                target_sid = self.store.create(project_id=None)
+                if hasattr(self.store, 'rename_session'):
+                    try:
+                        self.store.rename_session(target_sid, f'⏱ {auto_name}')
+                    except Exception:
+                        pass
+                if prev_sel and hasattr(self.store, 'select'):
+                    try:
+                        self.store.select(prev_sel)
+                    except Exception:
+                        pass
+
+        # Prevent same-session collision if reuse session already has a turn running
+        if target_sid in getattr(self, '_session_turns', {}):
+            self._running_automation_ids.discard(job_id)
+            automations_service.mark_job_finished(
+                job_id,
+                ok=False,
+                session_id=target_sid,
+                error='Target session already has a turn running.',
+            )
+            return None
+
+        selected_providers = [n for n, en in (getattr(self, 'provider_states', {}) or {}).items() if en is True]
+        if getattr(self, 'max_ais_per_turn', 0) and len(selected_providers) > self.max_ais_per_turn:
+            selected_providers = selected_providers[:self.max_ais_per_turn]
+        rounds = (getattr(self, 'deliberation_round_cap', 2) or 6) if (hasattr(self, 'peer_rounds_toggle') and self.peer_rounds_toggle.isChecked()) else 1
+
+        self._launch_session_turn(
+            target_session_id=target_sid,
+            question=prompt_txt,
+            prompt=prompt_txt,
+            save_history=True,
+            use_history=(job.get('session_mode') == 'reuse'),
+            is_tangent=False,
+            selected_providers=selected_providers,
+            rounds=rounds,
+            use_palace_code=False,
+            proj_folder='',
+            project_name='',
+            automation_id=job_id,
+            automation_title=auto_name,
+        )
+        return target_sid
+
+    def _refresh_plugins_view(self):
+        lay = getattr(self, 'plugins_list_layout', None)
+        if lay is None:
+            return
+        self._clear_layout_widgets(lay)
+
+        # 1. Service Connectors
+        svc_hdr = QLabel('<b>Service Connectors (Local DPAPI API Integrations)</b>')
+        svc_hdr.setTextFormat(Qt.TextFormat.RichText)
+        svc_hdr.setStyleSheet('font-size: 13px; color: #c9d1d9; padding-top: 2px;')
+        lay.addWidget(svc_hdr)
+
+        try:
+            from service_connectors import (
+                SERVICE_CONNECTOR_CATALOG,
+                get_service_cred_key,
+                load_service_connectors_config,
+            )
+            store = CredentialStore()
+            cfgs = load_service_connectors_config(self.config_path)
+            for sid, meta in SERVICE_CONNECTOR_CATALOG.items():
+                entry = cfgs.get(sid, {})
+                enabled = bool(entry.get('enabled', True))
+                base_url = str(entry.get('base_url') or meta.get('default_base_url') or '')
+                disp = str(entry.get('custom_name') or meta.get('display_name') or sid)
+                try:
+                    has_key = bool((store.get_api_key(get_service_cred_key(sid)) or '').strip())
+                except Exception:
+                    has_key = False
+                is_connected = enabled and bool(base_url) and has_key
+
+                card = QFrame()
+                card.setStyleSheet(
+                    'QFrame { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 8px 10px; }'
+                )
+                row = QHBoxLayout(card)
+                row.setContentsMargins(8, 6, 8, 6)
+                row.setSpacing(10)
+
+                info_col = QVBoxLayout()
+                info_col.setSpacing(2)
+                title_lbl = QLabel(f'<b>{html.escape(disp)}</b>')
+                title_lbl.setTextFormat(Qt.TextFormat.RichText)
+                title_lbl.setStyleSheet('color: #e6edf3; font-size: 12.5px; border: none;')
+                url_lbl = QLabel(base_url or 'No endpoint configured')
+                url_lbl.setStyleSheet('color: #8b949e; font-size: 11px; border: none;')
+                info_col.addWidget(title_lbl)
+                info_col.addWidget(url_lbl)
+                row.addLayout(info_col, 1)
+
+                if is_connected:
+                    st_lbl = QLabel('● Connected')
+                    st_lbl.setStyleSheet('color: #22c55e; font-size: 11.5px; font-weight: 600; border: none;')
+                elif not enabled:
+                    st_lbl = QLabel('○ Disabled')
+                    st_lbl.setStyleSheet('color: #8b949e; font-size: 11.5px; border: none;')
+                else:
+                    st_lbl = QLabel('🔑 Key needed')
+                    st_lbl.setStyleSheet('color: #d29922; font-size: 11.5px; border: none;')
+                row.addWidget(st_lbl)
+
+                tog_chk = QCheckBox('Enabled')
+                tog_chk.setChecked(enabled)
+                tog_chk.setStyleSheet('color: #c9d1d9; font-size: 11.5px;')
+                tog_chk.toggled.connect(lambda val, target_sid=sid: self._toggle_plugin_service(target_sid, val))
+                row.addWidget(tog_chk)
+
+                cfg_btn = QPushButton('Configure…')
+                cfg_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                cfg_btn.clicked.connect(lambda _=False: self.open_manage_ais('Service Connectors'))
+                row.addWidget(cfg_btn)
+                lay.addWidget(card)
+        except Exception as exc:
+            err_lbl = QLabel(f'Could not load Service Connectors: {exc}')
+            err_lbl.setStyleSheet('color: #f87171;')
+            lay.addWidget(err_lbl)
+
+        # 2. External Apps (MCP Bridge - Inbound)
+        mcp_hdr = QLabel('<b>External Apps MCP Bridge (Let Desktop AIs Drive Fairybread)</b>')
+        mcp_hdr.setTextFormat(Qt.TextFormat.RichText)
+        mcp_hdr.setStyleSheet('font-size: 13px; color: #c9d1d9; padding-top: 8px;')
+        lay.addWidget(mcp_hdr)
+
+        try:
+            from fairybread_mcp import load_bridge_settings
+            from local_cli_provider import detect_external_platforms
+
+            b_cfg = load_bridge_settings(self.config_path)
+            detected = detect_external_platforms()
+            plat_titles = {
+                'codex': 'ChatGPT Desktop (Codex)',
+                'antigravity': 'Google Antigravity',
+                'grok': 'Grok (xAI)',
+                'claude': 'Claude Desktop',
+            }
+            for pk, ptitle in plat_titles.items():
+                mode = str((b_cfg.get('platforms') or {}).get(pk) or 'off').lower()
+                linked = mode == 'foreman'
+                info = detected.get(pk, {}) if isinstance(detected, dict) else {}
+                installed = bool(info.get('config_dir_exists') or info.get('config_file_exists'))
+
+                card = QFrame()
+                card.setStyleSheet(
+                    'QFrame { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 8px 10px; }'
+                )
+                row = QHBoxLayout(card)
+                row.setContentsMargins(8, 6, 8, 6)
+                row.setSpacing(10)
+
+                name_lbl = QLabel(f'<b>{ptitle}</b>')
+                name_lbl.setTextFormat(Qt.TextFormat.RichText)
+                name_lbl.setStyleSheet('color: #e6edf3; font-size: 12.5px; border: none;')
+                row.addWidget(name_lbl, 1)
+
+                if linked:
+                    b_st = QLabel('● Foreman Linked')
+                    b_st.setStyleSheet('color: #22c55e; font-size: 11.5px; font-weight: 600; border: none;')
+                elif installed:
+                    b_st = QLabel('○ Detected (Not linked)')
+                    b_st.setStyleSheet('color: #8b949e; font-size: 11.5px; border: none;')
+                else:
+                    b_st = QLabel('○ Ready to configure')
+                    b_st.setStyleSheet('color: #6e7681; font-size: 11.5px; border: none;')
+                row.addWidget(b_st)
+
+                f_chk = QCheckBox('Foreman Mode')
+                f_chk.setChecked(linked)
+                f_chk.setStyleSheet('color: #c9d1d9; font-size: 11.5px;')
+                f_chk.toggled.connect(lambda val, target_pk=pk: self._toggle_plugin_bridge(target_pk, val))
+                row.addWidget(f_chk)
+                lay.addWidget(card)
+        except Exception as exc:
+            err_lbl = QLabel(f'Could not load External Apps MCP Bridge: {exc}')
+            err_lbl.setStyleSheet('color: #f87171;')
+            lay.addWidget(err_lbl)
+
+        # 3. Phase 2 Outbound MCP Client (Connected Tool Servers)
+        p2_row = QHBoxLayout()
+        p2_hdr = QLabel('<b>Outbound MCP Client (External Tool Servers)</b>')
+        p2_hdr.setTextFormat(Qt.TextFormat.RichText)
+        p2_hdr.setStyleSheet('font-size: 13px; color: #c9d1d9; padding-top: 8px;')
+        p2_row.addWidget(p2_hdr, 1)
+
+        self.plugins_add_mcp_server_btn = QPushButton('+ Add MCP Server')
+        self.plugins_add_mcp_server_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.plugins_add_mcp_server_btn.setToolTip('Connect Fairybread to an external stdio or HTTP/SSE MCP tool server')
+        self.plugins_add_mcp_server_btn.clicked.connect(lambda: self._open_mcp_server_editor(None))
+        p2_row.addWidget(self.plugins_add_mcp_server_btn)
+        lay.addLayout(p2_row)
+
+        try:
+            import mcp_client
+
+            mcp_servers = mcp_client.load_mcp_servers()
+            if not mcp_servers:
+                empty_mcp = QFrame()
+                empty_mcp.setStyleSheet(
+                    'QFrame { background: #161b22; border: 1px dashed #30363d; border-radius: 8px; padding: 10px 12px; }'
+                )
+                em_lay = QVBoxLayout(empty_mcp)
+                em_lbl = QLabel(
+                    '<b>No Outbound MCP Tool Servers added yet</b><br>'
+                    '<span style="color:#8b949e;">Click <b>+ Add MCP Server</b> to connect Fairybread directly to '
+                    'external stdio or HTTP/SSE MCP servers (Filesystem, GitHub, Brave Search, Postgres, or custom local MCP tools).</span>'
+                )
+                em_lbl.setTextFormat(Qt.TextFormat.RichText)
+                em_lbl.setWordWrap(True)
+                em_lay.addWidget(em_lbl)
+                lay.addWidget(empty_mcp)
+            else:
+                for srv in mcp_servers:
+                    srv_id = str(srv.get('id') or '')
+                    srv_name = str(srv.get('name') or 'MCP Server')
+                    transport = str(srv.get('transport') or 'stdio')
+                    enabled = bool(srv.get('enabled', True))
+                    tools = srv.get('cached_tools') or []
+                    last_st = str(srv.get('last_status') or 'never')
+                    target_desc = (
+                        f"{srv.get('command', '')} {' '.join(srv.get('args') or [])}".strip()
+                        if transport == 'stdio'
+                        else str(srv.get('url') or '')
+                    )
+
+                    card = QFrame()
+                    card.setStyleSheet(
+                        'QFrame { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 8px 10px; }'
+                    )
+                    c_lay = QVBoxLayout(card)
+                    c_lay.setContentsMargins(8, 6, 8, 6)
+                    c_lay.setSpacing(4)
+
+                    top_r = QHBoxLayout()
+                    n_lbl = QLabel(f'<b>{html.escape(srv_name)}</b> <span style="color:#8b949e;">[{transport}]</span>')
+                    n_lbl.setTextFormat(Qt.TextFormat.RichText)
+                    n_lbl.setStyleSheet('color: #e6edf3; font-size: 12.5px; border: none;')
+                    top_r.addWidget(n_lbl, 1)
+
+                    if not enabled:
+                        st_lbl = QLabel('○ Disabled')
+                        st_lbl.setStyleSheet('color: #8b949e; font-size: 11.5px; border: none;')
+                    elif last_st == 'ok':
+                        st_lbl = QLabel(f'● Connected ({len(tools)} tool{"s" if len(tools) != 1 else ""})')
+                        st_lbl.setStyleSheet('color: #22c55e; font-size: 11.5px; font-weight: 600; border: none;')
+                    elif last_st == 'error':
+                        st_lbl = QLabel('⚠ Connection Error')
+                        st_lbl.setStyleSheet('color: #f87171; font-size: 11.5px; font-weight: 600; border: none;')
+                    else:
+                        st_lbl = QLabel('○ Not tested yet')
+                        st_lbl.setStyleSheet('color: #d29922; font-size: 11.5px; border: none;')
+                    top_r.addWidget(st_lbl)
+
+                    en_chk = QCheckBox('Enabled')
+                    en_chk.setChecked(enabled)
+                    en_chk.setStyleSheet('color: #c9d1d9; font-size: 11.5px;')
+                    en_chk.toggled.connect(lambda val, target_id=srv_id: self._toggle_outbound_mcp_server(target_id, val))
+                    top_r.addWidget(en_chk)
+                    c_lay.addLayout(top_r)
+
+                    sub_r = QHBoxLayout()
+                    ep_lbl = QLabel(target_desc or '(no endpoint configured)')
+                    ep_lbl.setStyleSheet('color: #8b949e; font-size: 11px; border: none;')
+                    ep_lbl.setWordWrap(True)
+                    sub_r.addWidget(ep_lbl, 1)
+
+                    disc_btn = QPushButton('↻ Discover Tools')
+                    disc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                    disc_btn.clicked.connect(lambda _=False, target_id=srv_id: self._discover_outbound_mcp_server(target_id))
+                    sub_r.addWidget(disc_btn)
+
+                    ed_btn = QPushButton('✎ Edit')
+                    ed_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                    ed_btn.clicked.connect(lambda _=False, s_copy=dict(srv): self._open_mcp_server_editor(s_copy))
+                    sub_r.addWidget(ed_btn)
+
+                    del_btn = QPushButton('🗑 Delete')
+                    del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                    del_btn.clicked.connect(lambda _=False, target_id=srv_id: self._delete_outbound_mcp_server(target_id))
+                    sub_r.addWidget(del_btn)
+                    c_lay.addLayout(sub_r)
+
+                    if last_st == 'error' and srv.get('last_error'):
+                        err_l = QLabel(f"Error: {str(srv['last_error'])[:200]}")
+                        err_l.setStyleSheet('color: #f87171; font-size: 11px; border: none;')
+                        err_l.setWordWrap(True)
+                        c_lay.addWidget(err_l)
+                    elif tools:
+                        t_names = ', '.join(t.get('name', '') for t in tools[:10])
+                        if len(tools) > 10:
+                            t_names += f' (+{len(tools) - 10} more)'
+                        tools_l = QLabel(f'Tools: {t_names}')
+                        tools_l.setStyleSheet('color: #93c5fd; font-size: 11px; border: none;')
+                        tools_l.setWordWrap(True)
+                        c_lay.addWidget(tools_l)
+
+                    lay.addWidget(card)
+        except Exception as exc:
+            mcp_err = QLabel(f'Could not load Outbound MCP Servers: {exc}')
+            mcp_err.setStyleSheet('color: #f87171;')
+            lay.addWidget(mcp_err)
+        lay.addStretch(1)
+
+    def _setup_sidebar_splitter_handle(self):
+        splitter = getattr(self, 'main_splitter', None)
+        if splitter is None or splitter.count() < 2:
+            return
+        handle = splitter.handle(1)
+        if handle is None:
+            return
+        handle.setToolTip('Drag to resize · Alt+Drag to save default width · Alt+Double-Click to reset (275px)')
+
+        class _SidebarHandleFilter(QObject):
+            def __init__(self, win):
+                super().__init__(win)
+                self._win = win
+
+            def eventFilter(self, obj, event):
+                if (
+                    event.type() == QEvent.Type.MouseButtonDblClick
+                    and (QApplication.keyboardModifiers() & Qt.KeyboardModifier.AltModifier)
+                ):
+                    self._win._reset_saved_sidebar_width()
+                    return True
+                return super().eventFilter(obj, event)
+
+        if getattr(self, '_sidebar_handle_filter', None) is None:
+            self._sidebar_handle_filter = _SidebarHandleFilter(self)
+            handle.installEventFilter(self._sidebar_handle_filter)
+
+    def _get_default_sidebar_width(self) -> int:
+        try:
+            saved_w = int(load_ui_settings(self.config_path).get('sidebar_width', 0) or 0)
+        except Exception:
+            saved_w = 0
+        return saved_w if 200 <= saved_w <= 520 else 275
+
+    def _on_main_splitter_moved(self, _pos: int, index: int):
+        if index != 1:
+            return
+        if not (QApplication.keyboardModifiers() & Qt.KeyboardModifier.AltModifier):
+            return
+        splitter = getattr(self, 'main_splitter', None)
+        if splitter is None or not splitter.sizes():
+            return
+        w = max(200, min(520, int(splitter.sizes()[0])))
+        self._pending_saved_sidebar_width = w
+        if hasattr(self, '_sidebar_save_timer'):
+            self._sidebar_save_timer.start()
+
+    def _commit_saved_sidebar_width(self):
+        w = getattr(self, '_pending_saved_sidebar_width', None)
+        if w is None:
+            return
+        self._pending_saved_sidebar_width = None
+        w = max(200, min(520, int(w)))
+        try:
+            save_ui_settings({'sidebar_width': w}, config_path=self.config_path)
+            if hasattr(self, 'status_label'):
+                self.status_label.setText(
+                    f'📌 Default sidebar width saved: {w}px (Alt+double-click divider to reset)'
+                )
+        except Exception:
+            pass
+
+    def _reset_saved_sidebar_width(self):
+        self._pending_saved_sidebar_width = None
+        if hasattr(self, '_sidebar_save_timer') and self._sidebar_save_timer.isActive():
+            self._sidebar_save_timer.stop()
+        try:
+            save_ui_settings({'sidebar_width': 0}, config_path=self.config_path)
+        except Exception:
+            pass
+        self._apply_default_splitter_width()
+        if hasattr(self, 'status_label'):
+            self.status_label.setText('↺ Sidebar width reset to default (275px)')
+
+    def _apply_default_splitter_width(self):
+        splitter = getattr(self, 'main_splitter', None)
+        if splitter is None:
+            return
+        target_w = self._get_default_sidebar_width()
+        total_w = max(900, splitter.width() or self.width() or 1120)
+        mem_vis = hasattr(self, 'memory_panel') and self.memory_panel.isVisible()
+        mem_w = 295 if mem_vis else 0
+        mid_w = max(380, total_w - target_w - mem_w - splitter.handleWidth())
+        splitter.setSizes([target_w, mid_w, mem_w])
+
+    def _on_memory_panel_toggled_preserve_sidebar(self, visible: bool):
+        splitter = getattr(self, 'main_splitter', None)
+        if splitter is None or not visible:
+            return
+        cur_sizes = splitter.sizes()
+        left_w = cur_sizes[0] if cur_sizes and cur_sizes[0] >= 200 else 275
+        left_w = max(200, min(520, left_w))
+        total_w = max(860, sum(cur_sizes) if cur_sizes else self.width())
+        mem_w = 295
+        mid_w = max(360, total_w - left_w - mem_w)
+        splitter.setSizes([left_w, mid_w, mem_w])
+
+    def _open_mcp_server_editor(self, srv: dict[str, Any] | None = None):
+        import mcp_client
+
+        is_edit = isinstance(srv, dict) and bool(srv.get('id'))
+        dlg = QDialog(self)
+        dlg.setWindowTitle('Edit MCP Server' if is_edit else 'Add Outbound MCP Server')
+        dlg.setMinimumWidth(500)
+        form = QFormLayout(dlg)
+
+        name_edit = QLineEdit(str((srv or {}).get('name') or ''))
+        name_edit.setPlaceholderText('e.g. filesystem, github, local-tools')
+        form.addRow('Server name:', name_edit)
+
+        tr_combo = QComboBox()
+        tr_combo.addItem('Local command (stdio)', 'stdio')
+        tr_combo.addItem('Remote / local HTTP (SSE / Streamable)', 'http')
+        tr_combo.setCurrentIndex(max(0, tr_combo.findData(str((srv or {}).get('transport') or 'stdio'))))
+        form.addRow('Transport:', tr_combo)
+
+        cmd_edit = QLineEdit(str((srv or {}).get('command') or ''))
+        cmd_edit.setPlaceholderText('e.g. npx, python, uvx, node')
+        form.addRow('Command:', cmd_edit)
+
+        cur_args = (srv or {}).get('args') or []
+        args_edit = QLineEdit(' '.join(str(a) for a in cur_args) if isinstance(cur_args, list) else str(cur_args))
+        args_edit.setPlaceholderText('e.g. -y @modelcontextprotocol/server-filesystem C:\\Users\\...')
+        form.addRow('Arguments:', args_edit)
+
+        url_edit = QLineEdit(str((srv or {}).get('url') or ''))
+        url_edit.setPlaceholderText('e.g. http://localhost:8080/mcp')
+        form.addRow('Server URL:', url_edit)
+
+        cur_env = (srv or {}).get('env') or {}
+        env_edit = QLineEdit(json.dumps(cur_env) if cur_env else '')
+        env_edit.setPlaceholderText('Optional JSON object, e.g. {"API_KEY": "..."}')
+        form.addRow('Env (JSON):', env_edit)
+
+        en_chk = QCheckBox('Enabled')
+        en_chk.setChecked(bool((srv or {}).get('enabled', True)))
+        form.addRow('', en_chk)
+
+        def _sync_fields():
+            is_stdio = str(tr_combo.currentData() or 'stdio') == 'stdio'
+            cmd_edit.setEnabled(is_stdio)
+            args_edit.setEnabled(is_stdio)
+            env_edit.setEnabled(is_stdio)
+            url_edit.setEnabled(not is_stdio)
+
+        tr_combo.currentIndexChanged.connect(_sync_fields)
+        _sync_fields()
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        cancel_btn = QPushButton('Cancel')
+        cancel_btn.clicked.connect(dlg.reject)
+        save_btn = QPushButton('Save Server')
+        save_btn.clicked.connect(dlg.accept)
+        btns.addWidget(cancel_btn)
+        btns.addWidget(save_btn)
+        form.addRow(btns)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        transport = str(tr_combo.currentData() or 'stdio')
+        if transport == 'stdio' and not cmd_edit.text().strip():
+            self.show_notice('Command cannot be empty for a stdio MCP server.')
+            return
+        if transport == 'http' and not url_edit.text().strip():
+            self.show_notice('URL cannot be empty for an HTTP/SSE MCP server.')
+            return
+
+        env_dict: dict[str, str] = {}
+        raw_env_s = env_edit.text().strip()
+        if raw_env_s:
+            try:
+                parsed = json.loads(raw_env_s)
+                if isinstance(parsed, dict):
+                    env_dict = {str(k): str(v) for k, v in parsed.items()}
+            except ValueError as exc:
+                self.show_notice(f'Invalid JSON in Env field: {exc}')
+                return
+
+        payload: dict[str, Any] = {
+            'id': (srv or {}).get('id') or '',
+            'name': name_edit.text().strip() or 'MCP Server',
+            'transport': transport,
+            'command': cmd_edit.text().strip(),
+            'args': args_edit.text().strip(),
+            'url': url_edit.text().strip(),
+            'env': env_dict,
+            'enabled': bool(en_chk.isChecked()),
+        }
+        if is_edit:
+            for k in ('cached_tools', 'last_status', 'last_error', 'last_tested_at'):
+                if k in (srv or {}):
+                    payload[k] = srv[k]
+        saved = mcp_client.upsert_mcp_server(payload)
+        self.status_label.setText(f'Saved MCP server "{saved["name"]}".')
+        self.connectors_config_changed.emit()
+
+    def _toggle_outbound_mcp_server(self, server_id: str, enabled: bool):
+        import mcp_client
+
+        mcp_client.set_mcp_server_enabled(server_id, bool(enabled))
+        self.connectors_config_changed.emit()
+
+    def _discover_outbound_mcp_server(self, server_id: str):
+        import mcp_client
+
+        res = mcp_client.test_and_discover_mcp_server(server_id)
+        if res.get('ok'):
+            n_tools = len(res.get('tools') or [])
+            self.status_label.setText(f'✓ Connected to MCP server — discovered {n_tools} tool(s).')
+        else:
+            self.status_label.setText(f'⚠ MCP discovery failed: {res.get("error") or "Unknown error"}')
+        self.connectors_config_changed.emit()
+
+    def _delete_outbound_mcp_server(self, server_id: str):
+        import mcp_client
+
+        mcp_client.delete_mcp_server(server_id)
+        self.status_label.setText('Deleted Outbound MCP server.')
+        self.connectors_config_changed.emit()
+
+    def _toggle_plugin_service(self, service_id: str, enabled: bool):
+        from service_connectors import load_service_connectors_config, save_service_connector_config
+
+        cfgs = load_service_connectors_config(self.config_path)
+        cur = cfgs.get(service_id, {})
+        save_service_connector_config(
+            service_id,
+            enabled=bool(enabled),
+            base_url=str(cur.get('base_url') or ''),
+            custom_name=str(cur.get('custom_name') or ''),
+            auth_style=str(cur.get('auth_style') or ''),
+            config_path=self.config_path,
+        )
+        self.connectors_config_changed.emit()
+
+    def _toggle_plugin_bridge(self, platform_key: str, enabled: bool):
+        from fairybread_mcp import (
+            link_platform_foreman,
+            load_bridge_settings,
+            save_bridge_settings,
+            unlink_platform_foreman,
+        )
+
+        if enabled:
+            ok, msg = link_platform_foreman(platform_key)
+        else:
+            ok, msg = unlink_platform_foreman(platform_key)
+        cur = load_bridge_settings(self.config_path)
+        plats = dict(cur.get('platforms') or {})
+        plats[platform_key] = 'foreman' if enabled else 'off'
+        save_bridge_settings({'platforms': plats}, config_path=self.config_path)
+        self.status_label.setText(str(msg or ('Updated MCP bridge.' if ok else 'Could not update MCP bridge.')))
+        self.connectors_config_changed.emit()
 
     def _on_no_history_toggled(self, no_history_active: bool):
         self.no_history_btn.setIcon(no_history_qicon(no_history_active))
@@ -14777,6 +16119,8 @@ class PalaceWindow(QMainWindow):
             return 'Bad Model', '#f85149'
         if any(w in err_low for w in ('429', '413', 'rate', 'too many requests', 'quota', 'resource_exhausted')):
             return 'Limited', '#6e7681'
+        if any(w in err_low for w in ('10061', 'connection refused', 'failed to connect', 'actively refused')):
+            return 'Offline', '#f59e0b'
         return 'Failed', '#6e7681'
 
     @staticmethod
@@ -14929,6 +16273,8 @@ class PalaceWindow(QMainWindow):
     def _on_idle_switch_toggled(self, active: bool):
         """Front-interface Experimental Mode status notice & handler: pauses Normal AI mode when ON and runs Experimental Mode autonomously."""
         self._apply_experimental_topbar_indicator(active)
+        if hasattr(self, 'sidebar_mail_btn'):
+            self.sidebar_mail_btn.setVisible(bool(active))
         if active:
             self._set_experimental_badge_state('running')
             if self.sidebar_mail_btn.isChecked():
@@ -15562,6 +16908,9 @@ class PalaceWindow(QMainWindow):
         self.workspace_tabs.setTabText(2, f'✉ Agent Mail ({unread})')
         self.sidebar_mail_btn.setText(f' Agent Mail ({unread})')
         self.sidebar_mail_btn.setIcon(mail_grey_qicon(unread > 0))
+        if hasattr(self, 'idle_mail_btn'):
+            self.idle_mail_btn.setText(f' Agent Mail ({unread})')
+            self.idle_mail_btn.setIcon(mail_grey_qicon(unread > 0))
         if hasattr(self, 'mail_mark_all_read_btn'):
             self.mail_mark_all_read_btn.setEnabled(unread > 0)
 
@@ -15640,6 +16989,9 @@ class PalaceWindow(QMainWindow):
         self.workspace_tabs.setTabText(2, f'✉ Agent Mail ({unread})')
         self.sidebar_mail_btn.setText(f' Agent Mail ({unread})')
         self.sidebar_mail_btn.setIcon(mail_grey_qicon(unread > 0))
+        if hasattr(self, 'idle_mail_btn'):
+            self.idle_mail_btn.setText(f' Agent Mail ({unread})')
+            self.idle_mail_btn.setIcon(mail_grey_qicon(unread > 0))
         if hasattr(self, 'mail_mark_all_read_btn'):
             self.mail_mark_all_read_btn.setEnabled(unread > 0)
 
@@ -15795,6 +17147,10 @@ class PalaceWindow(QMainWindow):
                 self.idle_live_patch_btn.blockSignals(False)
         self._refresh_idle_view()
         self._refresh_permission_pill_text()
+        try:
+            self.connectors_config_changed.emit()
+        except Exception:
+            pass
         if hasattr(self, '_refresh_voice_bar_pills'):
             self._refresh_voice_bar_pills()
         if hasattr(self, '_sync_voice_footer_state'):
@@ -17296,7 +18652,13 @@ class PalaceWindow(QMainWindow):
         archived_sessions = [s for s in all_sessions if s.get('archived')]
         archived_expanded = bool(getattr(self, '_archived_expanded', False))
 
-        def _add_session_row(sess: dict, indented: bool = False):
+        def _add_session_row(
+            sess: dict,
+            indented: bool = False,
+            *,
+            project_tag: str = '',
+            promoted_status: bool = False,
+        ):
             age = self.store.session_relative_age(sess['id']) if hasattr(self.store, 'session_relative_age') else ''
             raw_title = str(sess.get('title') or 'New conversation')
             short_title = raw_title if len(raw_title) <= 27 else raw_title[:26] + '…'
@@ -17309,6 +18671,9 @@ class PalaceWindow(QMainWindow):
                 {
                     'kind': 'session',
                     'id': sess['id'],
+                    'project_id': sess.get('project_id'),
+                    'project_tag': project_tag,
+                    'promoted_status': bool(promoted_status),
                     'title': raw_title,
                     'age': age,
                     'indented': bool(indented),
@@ -17319,7 +18684,7 @@ class PalaceWindow(QMainWindow):
                 },
             )
             row.setToolTip(f'{raw_title}\n(Hover for Pin / ⋮ options, or drag onto a Project)')
-            row.setSizeHint(QSize(0, 23))
+            row.setSizeHint(QSize(0, 29))
             row.setFlags(
                 Qt.ItemFlag.ItemIsEnabled
                 | Qt.ItemFlag.ItemIsSelectable
@@ -17330,12 +18695,83 @@ class PalaceWindow(QMainWindow):
                 self.session_list.setCurrentItem(row)
                 self._update_breadcrumb(raw_title)
 
-        if projects:
-            bold_font = QFont('Segoe UI', 9)
-            bold_font.setBold(True)
-            italic_font = QFont('Segoe UI', 9)
-            italic_font.setItalic(True)
+        bold_font = QFont('Segoe UI', 9)
+        bold_font.setBold(True)
+        italic_font = QFont('Segoe UI', 9)
+        italic_font.setItalic(True)
 
+        proj_names = {str(p.get('id') or ''): str(p.get('name') or '') for p in projects}
+        in_progress_sids: set[str] = set()
+        active_sid = getattr(self, '_active_working_session_id', None)
+        if active_sid:
+            in_progress_sids.add(str(active_sid))
+        in_progress_sids.update(
+            str(sid) for sid in getattr(self, '_session_turns', {}).keys() if sid
+        )
+        in_progress_sids.update(
+            str(sid) for sid in getattr(self, '_bg_session_workers', {}).keys() if sid
+        )
+        jobs_iter = getattr(self, 'active_jobs', None) or []
+        if isinstance(jobs_iter, dict):
+            jobs_iter = jobs_iter.values()
+        for job in jobs_iter:
+            status = str(
+                job.get('status', '') if isinstance(job, dict) else getattr(job, 'status', '')
+            ).lower()
+            sid = job.get('session_id') if isinstance(job, dict) else getattr(job, 'session_id', None)
+            if sid and status not in {'completed', 'failed', 'cancelled', 'canceled'}:
+                in_progress_sids.add(str(sid))
+        prompts_iter = getattr(self, 'queued_prompts', None) or []
+        if isinstance(prompts_iter, dict):
+            prompts_iter = prompts_iter.values()
+        for prompt in prompts_iter:
+            sid = prompt.get('session_id') if isinstance(prompt, dict) else getattr(prompt, 'session_id', None)
+            if sid:
+                in_progress_sids.add(str(sid))
+
+        placed_sids: set[str] = set()
+
+        def _make_status_hdr(title: str, user_role_key: str, *, drop_enabled: bool = False) -> QListWidgetItem:
+            hdr = QListWidgetItem(title)
+            hdr.setData(Qt.ItemDataRole.UserRole, user_role_key)
+            hdr.setData(
+                SIDEBAR_META_ROLE,
+                {'kind': 'status_header', 'id': '', 'title': title},
+            )
+            hdr.setFont(bold_font)
+            hdr.setSizeHint(QSize(0, 28))
+            hdr.setForeground(QColor('#8b949e'))
+            flags = Qt.ItemFlag.ItemIsEnabled
+            if drop_enabled:
+                flags |= Qt.ItemFlag.ItemIsDropEnabled
+            hdr.setFlags(flags)
+            return hdr
+
+        # 1. Running (live turns & active background jobs across all Projects & Standalone)
+        running_rows = [s for s in active_sessions if str(s.get('id') or '') in in_progress_sids]
+        if running_rows:
+            self.session_list.addItem(_make_status_hdr('Running', 'status:running'))
+            for s in running_rows:
+                sid_s = str(s.get('id') or '')
+                ptag = proj_names.get(str(s.get('project_id') or ''), '')
+                _add_session_row(s, indented=False, project_tag=ptag, promoted_status=bool(ptag))
+                placed_sids.add(sid_s)
+
+        # 2. Unread (finished background/automation threads waiting to be viewed)
+        unread_rows = [
+            s for s in active_sessions
+            if str(s.get('id') or '') not in placed_sids and bool(s.get('unread', False))
+        ]
+        if unread_rows:
+            self.session_list.addItem(_make_status_hdr('Unread', 'status:unread'))
+            for s in unread_rows:
+                sid_s = str(s.get('id') or '')
+                ptag = proj_names.get(str(s.get('project_id') or ''), '')
+                _add_session_row(s, indented=False, project_tag=ptag, promoted_status=bool(ptag))
+                placed_sids.add(sid_s)
+
+        # 3. Projects (remaining idle/read conversations per Project folder)
+        if projects:
             for proj in projects:
                 pid = proj['id']
                 folder = str(proj.get('folder') or '').strip()
@@ -17354,7 +18790,7 @@ class PalaceWindow(QMainWindow):
                     },
                 )
                 hdr.setFont(bold_font)
-                hdr.setSizeHint(QSize(0, 24))
+                hdr.setSizeHint(QSize(0, 26))
                 hdr.setForeground(QColor('#c9d1d9' if pid == selected_proj else '#8b949e'))
                 hdr.setFlags(
                     Qt.ItemFlag.ItemIsEnabled
@@ -17367,9 +18803,13 @@ class PalaceWindow(QMainWindow):
                 hdr.setToolTip(tip)
                 self.session_list.addItem(hdr)
 
-                proj_sessions = [s for s in active_sessions if s.get('project_id') == pid]
-                if not proj_sessions:
-                    empty_row = QListWidgetItem('  No conversations yet')
+                all_proj_sessions = [s for s in active_sessions if s.get('project_id') == pid]
+                proj_idle_sessions = [
+                    s for s in all_proj_sessions if str(s.get('id') or '') not in placed_sids
+                ]
+                if not proj_idle_sessions:
+                    empty_txt = '  Active in Running / Unread' if all_proj_sessions else '  No conversations yet'
+                    empty_row = QListWidgetItem(empty_txt)
                     empty_row.setData(Qt.ItemDataRole.UserRole, f'proj:{pid}')
                     empty_row.setFont(italic_font)
                     empty_row.setSizeHint(QSize(0, 21))
@@ -17377,44 +18817,28 @@ class PalaceWindow(QMainWindow):
                     empty_row.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsDropEnabled)
                     self.session_list.addItem(empty_row)
                 else:
-                    for s in proj_sessions:
+                    for s in proj_idle_sessions:
                         _add_session_row(s, indented=True)
+                        placed_sids.add(str(s.get('id') or ''))
 
-            unassigned = [s for s in active_sessions if not s.get('project_id')]
-            if unassigned:
-                gen_hdr = QListWidgetItem('Conversations')
-                gen_hdr.setData(Qt.ItemDataRole.UserRole, 'proj:')
-                gen_hdr.setData(SIDEBAR_META_ROLE, {'kind': 'project', 'id': '', 'title': 'Conversations', 'selected': False})
-                gen_hdr.setFont(bold_font)
-                gen_hdr.setSizeHint(QSize(0, 22))
-                gen_hdr.setForeground(QColor('#6e7681'))
-                gen_hdr.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsDropEnabled)
-                self.session_list.addItem(gen_hdr)
-                for s in unassigned:
-                    _add_session_row(s, indented=False)
-        else:
-            bold_font = QFont('Segoe UI', 9)
-            bold_font.setBold(True)
-            italic_font = QFont('Segoe UI', 9)
-            italic_font.setItalic(True)
-            empty_proj = QListWidgetItem('No projects yet (click +)')
-            empty_proj.setIcon(folder_grey_qicon(False))
-            empty_proj.setData(Qt.ItemDataRole.UserRole, 'proj:')
-            empty_proj.setFont(italic_font)
-            empty_proj.setSizeHint(QSize(0, 21))
-            empty_proj.setForeground(QColor('#484f58'))
-            self.session_list.addItem(empty_proj)
-
-            rec_hdr = QListWidgetItem('Conversations')
-            rec_hdr.setData(Qt.ItemDataRole.UserRole, 'proj:')
-            rec_hdr.setData(SIDEBAR_META_ROLE, {'kind': 'project', 'id': '', 'title': 'Conversations', 'selected': False})
-            rec_hdr.setFont(bold_font)
-            rec_hdr.setSizeHint(QSize(0, 22))
-            rec_hdr.setForeground(QColor('#6e7681'))
-            rec_hdr.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsDropEnabled)
-            self.session_list.addItem(rec_hdr)
-            for s in active_sessions:
+        # 4. Idle (always visible — standalone non-project threads not in Running/Unread)
+        self.session_list.addItem(_make_status_hdr('Idle', 'proj:', drop_enabled=True))
+        idle_rows = [
+            s for s in active_sessions
+            if str(s.get('id') or '') not in placed_sids and (not projects or not s.get('project_id'))
+        ]
+        if idle_rows:
+            for s in idle_rows:
                 _add_session_row(s, indented=False)
+                placed_sids.add(str(s.get('id') or ''))
+        else:
+            empty_idle = QListWidgetItem('No idle conversations')
+            empty_idle.setData(Qt.ItemDataRole.UserRole, 'proj:')
+            empty_idle.setFont(italic_font)
+            empty_idle.setSizeHint(QSize(0, 23))
+            empty_idle.setForeground(QColor('#484f58'))
+            empty_idle.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsDropEnabled)
+            self.session_list.addItem(empty_idle)
 
         if archived_sessions:
             arch_glyph = '⌄' if archived_expanded else '›'
@@ -19448,6 +20872,10 @@ class PalaceWindow(QMainWindow):
         self.copy_button.setEnabled(False)
         try:
             messages = self.store.messages(self.session_id)
+            if not messages:
+                ephemeral = getattr(self, '_ephemeral_session_messages', {}).get(self.session_id)
+                if ephemeral:
+                    messages = list(ephemeral)
             pending_speakers = []
             for message in messages:
                 role = message.get('role')
@@ -20078,7 +21506,8 @@ class PalaceWindow(QMainWindow):
 
     def _on_pulse_tick(self):
         has_jobs = self._has_running_parallel_jobs()
-        if not self.pending_status_text and not has_jobs:
+        has_turns = bool(getattr(self, '_session_turns', None) or getattr(self, '_bg_session_workers', None))
+        if not self.pending_status_text and not has_jobs and not has_turns:
             self.pulse_timer.stop()
             self._update_inline_status_banner()
             self._sync_sidebar_working_indicator()
@@ -20339,8 +21768,11 @@ class PalaceWindow(QMainWindow):
             }
         return self._primary_turn_gen
 
-    def _drain_next_queued_prompt(self) -> None:
-        if self.worker is not None:
+    def _drain_next_queued_prompt(self, target_session_id: str | None = None) -> None:
+        sid_filter = target_session_id or getattr(self, 'session_id', None)
+        if sid_filter and sid_filter in getattr(self, '_session_turns', {}):
+            return
+        if (not target_session_id) and self.worker is not None:
             return
         q_list = getattr(self, 'queued_prompts', None)
         if not q_list:
@@ -20349,7 +21781,7 @@ class PalaceWindow(QMainWindow):
         for idx, item in enumerate(q_list):
             if isinstance(item, dict):
                 sid = item.get('session_id')
-                if not sid or sid == getattr(self, 'session_id', None):
+                if not sid or sid == sid_filter:
                     match_idx = idx
                     break
             else:
@@ -20360,6 +21792,116 @@ class PalaceWindow(QMainWindow):
         next_entry = q_list.pop(match_idx)
         self._refresh_busy_mode_controls()
         QTimer.singleShot(40, lambda e=next_entry: self.send_message(_from_queue_entry=e))
+
+    def _background_active_worker(self):
+        """Detach only foreground bindings while leaving any active TurnContext running."""
+        orig_sid = getattr(self, '_active_working_session_id', None) or getattr(self, 'session_id', None)
+        old_worker = self.worker
+        if old_worker is not None and orig_sid and orig_sid not in getattr(self, '_session_turns', {}):
+            # Fallback wrapper for tests/legacy callers that started self.worker without _launch_session_turn
+            orig_q = str(getattr(self, 'last_question', '') or '')
+            for sig_name in ('succeeded', 'failed', 'progress', 'finished'):
+                sig = getattr(old_worker, sig_name, None)
+                if sig is not None and hasattr(sig, 'disconnect'):
+                    try:
+                        sig.disconnect()
+                    except Exception:
+                        pass
+            self._bg_session_workers[orig_sid] = old_worker
+
+            def _on_bg_succeeded(res, sid=orig_sid, q=orig_q, w=old_worker):
+                if self._bg_session_workers.get(sid) is w:
+                    self._bg_session_workers.pop(sid, None)
+                    if sid == self.session_id:
+                        self.answer_ready(res)
+                        self.set_busy(False)
+                    else:
+                        if q and hasattr(self.store, 'rename_from_question'):
+                            try:
+                                self.store.rename_from_question(sid, q)
+                            except Exception:
+                                pass
+                        if hasattr(self.store, 'set_unread'):
+                            self.store.set_unread(sid, True)
+                    self.refresh_sessions()
+                    self._sync_sidebar_working_indicator()
+
+            def _on_bg_failed(_err, sid=orig_sid, w=old_worker):
+                if self._bg_session_workers.get(sid) is w:
+                    self._bg_session_workers.pop(sid, None)
+                    self.refresh_sessions()
+                    self._sync_sidebar_working_indicator()
+
+            def _on_bg_finished(sid=orig_sid, w=old_worker):
+                if self._bg_session_workers.get(sid) is w:
+                    self._bg_session_workers.pop(sid, None)
+                    self.refresh_sessions()
+                    self._sync_sidebar_working_indicator()
+
+            old_worker.succeeded.connect(_on_bg_succeeded)
+            old_worker.failed.connect(_on_bg_failed)
+            old_worker.finished.connect(_on_bg_finished)
+
+        self._clear_primary_telemetry_and_bump_gen()
+        self.worker = None
+        self._active_working_session_id = None
+        self.active_cancel_event = None
+        self.active_steering_state = None
+        self.pending_status_text = ''
+        self._update_inline_status_banner()
+        self.set_busy(False)
+        if getattr(self, '_session_turns', None) or getattr(self, '_bg_session_workers', None):
+            if not self.pulse_timer.isActive():
+                self.pulse_timer.start()
+        else:
+            self.pulse_timer.stop()
+        self._sync_sidebar_working_indicator()
+
+    def _attach_session_turn_if_running(self, sid: str):
+        """Restore foreground worker/UI state if `sid` currently has an active TurnContext."""
+        ctx = getattr(self, '_session_turns', {}).get(sid)
+        if ctx is not None:
+            self.worker = ctx.worker
+            self._active_working_session_id = sid
+            self.active_cancel_event = ctx.cancel_event
+            self.active_steering_state = ctx.steering_state
+            self.pending_status_text = ctx.status_text or 'Consulting council in progress…'
+            self._primary_turn_pct = ctx.pct
+            self._turn_start_time = ctx.start_time
+            self.last_question = ctx.question
+            self.pending_prompt = ctx.pending_prompt
+            self.pending_history = ctx.pending_history
+            self._primary_ai_states = dict(ctx.ai_states)
+            for pname, enabled in self.provider_states.items():
+                if enabled is True:
+                    st = ctx.ai_states.get(pname, {})
+                    p_st = str(st.get('status') or 'Working')
+                    if p_st == 'Responded':
+                        self.set_provider_status(pname, 'Responded', '#90d7c1')
+                    elif p_st == 'Working':
+                        self.set_provider_status(pname, 'Working', '#95b9ff')
+                    else:
+                        self.set_provider_status(pname, p_st, '#e2b96b', str(st.get('detail') or ''))
+            if not self.pulse_timer.isActive():
+                self.pulse_timer.start()
+            self._update_inline_status_banner()
+            self.set_busy(True)
+            self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+            self.status_label.setText(self.pending_status_text)
+            self._sync_sidebar_working_indicator()
+            return
+        if sid in getattr(self, '_bg_session_workers', {}):
+            if not self.pulse_timer.isActive():
+                self.pulse_timer.start()
+            self.status_label.setText('Consulting council in progress…')
+            self._sync_sidebar_working_indicator()
+            return
+        last_qa = getattr(self, '_session_last_qa', {}).get(sid)
+        if last_qa is not None:
+            self.last_question, self.last_answer = last_qa
+            self.copy_button.setEnabled(bool(self.last_answer))
+        self.set_busy(False)
+        self._sync_sidebar_working_indicator()
 
     def _detach_active_worker(self):
         self._clear_primary_telemetry_and_bump_gen()
@@ -20376,7 +21918,8 @@ class PalaceWindow(QMainWindow):
             except Exception:
                 pass
             self.pending_status_text = ''
-            self.pulse_timer.stop()
+            if not getattr(self, '_session_turns', None) and not self._has_running_parallel_jobs():
+                self.pulse_timer.stop()
             self._update_inline_status_banner()
             self.set_busy(False)
 
@@ -20432,8 +21975,9 @@ class PalaceWindow(QMainWindow):
         if not self.confirm_switch():
             return
         if self.worker is not None:
-            self._detach_active_worker()
+            self._background_active_worker()
         try:
+            self._clear_sidebar_nav_checks()
             if self.workspace_tabs.currentIndex() != 0:
                 self.workspace_tabs.setCurrentIndex(0)
             self.session_id = self.store.create()
@@ -20443,6 +21987,7 @@ class PalaceWindow(QMainWindow):
             self.refresh_projects()
             self.refresh_sessions()
             self.load_history()
+            self._attach_session_turn_if_running(self.session_id)
             self.composer.setFocus()
             self.status_label.setText('New conversation created · Ready')
         except (OSError, ValueError) as exc:
@@ -20459,13 +22004,29 @@ class PalaceWindow(QMainWindow):
         if raw_key.startswith('proj:'):
             proj_id = raw_key.split(':', 1)[1] or None
             if proj_id != getattr(self.store, 'selected_project', None):
+                if not self.confirm_switch():
+                    self.refresh_sessions()
+                    return
                 try:
+                    if self.worker is not None:
+                        self._background_active_worker()
+                    self._clear_sidebar_nav_checks()
+                    if self.workspace_tabs.currentIndex() != 0:
+                        self.workspace_tabs.setCurrentIndex(0)
                     self.store.select_project(proj_id)
                     self.session_id = self.store.selected
+                    if hasattr(self.store, 'set_unread') and any(
+                        s.get('id') == self.session_id and s.get('unread')
+                        for s in getattr(self.store, 'sessions', [])
+                    ):
+                        self.store.set_unread(self.session_id, False)
+                    self._reset_tab_overrides()
+                    self._refresh_enabled_agent_chips_ready()
                     self.reset_draft()
                     self.refresh_projects()
                     self.refresh_sessions()
                     self.load_history()
+                    self._attach_session_turn_if_running(self.session_id)
                 except Exception as exc:
                     self.show_notice(str(exc))
 
@@ -20473,17 +22034,26 @@ class PalaceWindow(QMainWindow):
         if current is None:
             return
         raw_key = str(current.data(Qt.ItemDataRole.UserRole) or '')
-        if not raw_key or raw_key.startswith('proj:') or raw_key == 'archived_toggle':
+        if not raw_key or raw_key.startswith('proj:') or raw_key.startswith('status:') or raw_key == 'archived_toggle':
             return
         key = raw_key
         if key == self.session_id:
+            if self.workspace_tabs.currentIndex() != 0:
+                self._clear_sidebar_nav_checks()
+                self.workspace_tabs.setCurrentIndex(0)
+                if hasattr(self.store, 'set_unread') and any(
+                    s.get('id') == key and s.get('unread') for s in getattr(self.store, 'sessions', [])
+                ):
+                    self.store.set_unread(key, False)
+                    self.refresh_sessions()
             return
         if not self.confirm_switch():
             self.refresh_sessions()
             return
         if self.worker is not None:
-            self._detach_active_worker()
+            self._background_active_worker()
         try:
+            self._clear_sidebar_nav_checks()
             if self.workspace_tabs.currentIndex() != 0:
                 self.workspace_tabs.setCurrentIndex(0)
             self.store.select(key)
@@ -20498,7 +22068,9 @@ class PalaceWindow(QMainWindow):
             self.refresh_projects()
             self.refresh_sessions()
             self.load_history()
-            self.status_label.setText('Conversation restored · Ready')
+            self._attach_session_turn_if_running(key)
+            if key not in getattr(self, '_session_turns', {}) and key not in getattr(self, '_bg_session_workers', {}):
+                self.status_label.setText('Conversation restored · Ready')
         except (OSError, ValueError) as exc:
             self.show_notice(str(exc))
             self.refresh_sessions()
@@ -21801,18 +23373,26 @@ class PalaceWindow(QMainWindow):
 
     @Slot()
     def stop_active_turn(self):
+        cur_sid = getattr(self, 'session_id', None)
+        ctx = getattr(self, '_session_turns', {}).pop(cur_sid, None) if cur_sid else None
+        if cur_sid:
+            getattr(self, '_bg_session_workers', {}).pop(cur_sid, None)
         self._clear_primary_telemetry_and_bump_gen()
-        if self.worker is None:
+        target_worker = (getattr(ctx, 'worker', None) if ctx is not None else None) or self.worker
+        if target_worker is None:
+            self.set_busy(False)
+            self._sync_sidebar_working_indicator()
             return
-        if getattr(self, 'active_cancel_event', None) is not None:
-            self.active_cancel_event.set()
+        cancel_ev = (getattr(ctx, 'cancel_event', None) if ctx is not None else None) or getattr(self, 'active_cancel_event', None)
+        if cancel_ev is not None:
+            cancel_ev.set()
         ctrl = getattr(self, '_dispatch_controls', None)
         if ctrl is not None and hasattr(ctrl, 'stop_all'):
             try:
                 ctrl.stop_all()
             except Exception:
                 pass
-        w = self.worker
+        w = target_worker
         for sig_name in ('succeeded', 'failed', 'progress', 'finished'):
             sig = getattr(w, sig_name, None)
             if sig is not None and hasattr(sig, 'disconnect'):
@@ -21833,12 +23413,26 @@ class PalaceWindow(QMainWindow):
                 w.wait(2000)
         except Exception:
             pass
+        if ctx is not None and ctx.automation_id:
+            self._running_automation_ids.discard(ctx.automation_id)
+            try:
+                import automations_service
+                automations_service.mark_job_finished(
+                    ctx.automation_id,
+                    ok=False,
+                    session_id=ctx.session_id,
+                    error='Stopped by user.',
+                )
+            except Exception:
+                pass
         self.worker = None
         self._active_working_session_id = None
-        self._sync_sidebar_working_indicator()
         self.pending_status_text = ''
-        self.pulse_timer.stop()
+        if not getattr(self, '_session_turns', None) and not getattr(self, '_bg_session_workers', None) and not self._has_running_parallel_jobs():
+            self.pulse_timer.stop()
         self._update_inline_status_banner()
+        self._sync_sidebar_working_indicator()
+        self.refresh_sessions()
         pop_idx = len(self.chat_items) - 1
         while pop_idx >= 0 and (
             self.chat_items[pop_idx].get('role') == 'system_status'
@@ -21954,10 +23548,13 @@ class PalaceWindow(QMainWindow):
         """Return `(job_id, draft_num, is_revision)` when a waiting visual-draft job matches `text`."""
         draft_num, is_rev = self._parse_visual_draft_choice(text) if text else (None, False)
         jobs = getattr(self, 'active_jobs', {}) or {}
+        cur_sid = getattr(self, 'session_id', None)
         waiting_ids = [
             jid
             for jid, jb in jobs.items()
-            if jb.get('state') == 'awaiting_input' and jb.get('pending_input_type') == 'visual_draft_choice'
+            if jb.get('state') == 'awaiting_input'
+            and jb.get('pending_input_type') == 'visual_draft_choice'
+            and (not jb.get('session_id') or jb.get('session_id') == cur_sid)
         ]
         if not waiting_ids:
             return (None, draft_num, is_rev)
@@ -22107,10 +23704,13 @@ class PalaceWindow(QMainWindow):
     @Slot()
     def send_message(self, _from_queue_entry=None):
         queued_qid = ''
+        target_session_id = self.session_id
         if _from_queue_entry is not None:
             if isinstance(_from_queue_entry, dict):
                 question = str(_from_queue_entry.get('text') or '').strip()
                 queued_qid = str(_from_queue_entry.get('queue_id') or '')
+                if _from_queue_entry.get('session_id'):
+                    target_session_id = str(_from_queue_entry['session_id'])
             else:
                 question = str(_from_queue_entry or '').strip()
         else:
@@ -22118,27 +23718,31 @@ class PalaceWindow(QMainWindow):
                 self._parallel_armed = False
                 self.send_parallel_message()
                 return
+            cur_sid = getattr(self, 'session_id', None)
             target_jid = getattr(self, '_target_steer_job_id', None)
             if target_jid and target_jid in getattr(self, 'active_jobs', {}):
                 t_jb = self.active_jobs[target_jid]
-                if t_jb.get('state') == 'awaiting_input' and t_jb.get('pending_input_type') == 'visual_draft_choice':
-                    self._target_steer_job_id = None
-                    self._resume_visual_draft_job(target_jid, self.composer.toPlainText().strip())
+                if not t_jb.get('session_id') or t_jb.get('session_id') == cur_sid:
+                    if t_jb.get('state') == 'awaiting_input' and t_jb.get('pending_input_type') == 'visual_draft_choice':
+                        self._target_steer_job_id = None
+                        self._resume_visual_draft_job(target_jid, self.composer.toPlainText().strip())
+                        return
+                    self.steer_parallel_job(target_jid)
                     return
-                self.steer_parallel_job(target_jid)
-                return
             typed_now = self.composer.toPlainText().strip()
             if typed_now:
                 pending_jid, draft_num, _is_rev = self._find_pending_visual_draft_job(typed_now)
                 if pending_jid is not None and draft_num is not None:
                     self._resume_visual_draft_job(pending_jid, typed_now)
                     return
-                # Duplicate-send guard: if a job is already rendering a selected draft and the user repeats "Draft 2 please"
+                # Duplicate-send guard: if a job in THIS session is already rendering a selected draft
                 already_rendering = next(
                     (
                         jb
                         for jb in (getattr(self, 'active_jobs', {}) or {}).values()
-                        if jb.get('selected_draft_id') is not None and self._parse_visual_draft_choice(typed_now)[0] == jb.get('selected_draft_id')
+                        if (not jb.get('session_id') or jb.get('session_id') == cur_sid)
+                        and jb.get('selected_draft_id') is not None
+                        and self._parse_visual_draft_choice(typed_now)[0] == jb.get('selected_draft_id')
                     ),
                     None,
                 )
@@ -22148,7 +23752,8 @@ class PalaceWindow(QMainWindow):
                         f'🎨 Job #{already_rendering["job_id"]} received your instruction and is already rendering Draft {already_rendering["selected_draft_id"]} (High-Res)…'
                     )
                     return
-            if self.worker is not None:
+            cur_busy = (self.worker is not None) or (cur_sid in getattr(self, '_session_turns', {}))
+            if cur_busy:
                 mode = getattr(self, '_busy_submit_mode', 'steer')
                 if mode == 'queue':
                     self.queue_next_turn()
@@ -22160,7 +23765,11 @@ class PalaceWindow(QMainWindow):
                     self.steer_active_turn()
                 return
             if getattr(self, 'active_jobs', None):
-                running_any = any(jb.get('state') != 'awaiting_input' for jb in self.active_jobs.values())
+                running_any = any(
+                    jb.get('state') != 'awaiting_input'
+                    and (not jb.get('session_id') or jb.get('session_id') == cur_sid)
+                    for jb in self.active_jobs.values()
+                )
                 if running_any:
                     mode = getattr(self, '_busy_submit_mode', 'steer')
                     if mode == 'queue':
@@ -22171,7 +23780,10 @@ class PalaceWindow(QMainWindow):
                         if mode == 'steer_explicit':
                             self._busy_submit_mode = 'steer'
                         latest_jid = max(
-                            jid for jid, jb in self.active_jobs.items() if jb.get('state') != 'awaiting_input'
+                            jid
+                            for jid, jb in self.active_jobs.items()
+                            if jb.get('state') != 'awaiting_input'
+                            and (not jb.get('session_id') or jb.get('session_id') == cur_sid)
                         )
                         self.steer_parallel_job(latest_jid)
                     return
@@ -22182,6 +23794,10 @@ class PalaceWindow(QMainWindow):
         if not question:
             self.status_label.setText('Enter a question or instructions for the attached files.')
             self.composer.setFocus()
+            return
+        if (not has_any_configured_ai_agents(config_path=self.config_path)) and (not any(v is True for v in (getattr(self, 'provider_states', {}) or {}).values())):
+            self.show_notice('No AI providers are configured yet — opening Guided Setup Wizard…')
+            self.open_setup_wizard(initial_page=0)
             return
         if self.current_profile == 'Idle':
             if not self.idle_manager.operator_admitted:
@@ -22272,16 +23888,12 @@ class PalaceWindow(QMainWindow):
         except ValueError as exc:
             self.show_notice(str(exc))
             return
-        self.last_question = question
-        self.pending_prompt = prompt
 
         is_no_history = self.no_history_btn.isChecked() or (not self.history_toggle.isChecked())
         is_tangent = self.tangent_btn.isChecked() and not is_no_history
         save_history = not is_no_history
         use_history = (not is_no_history) and (not is_tangent)
-        self.pending_history = save_history
 
-        context = self.store.context(self.session_id)
         rounds = (getattr(self, 'deliberation_round_cap', 2) or 6) if self.peer_rounds_toggle.isChecked() else 1
         if getattr(self, '_tab_rounds_override', None) is not None:
             try:
@@ -22300,73 +23912,91 @@ class PalaceWindow(QMainWindow):
         if tool_cfg.get('project_folder_tool', True) and hasattr(self.store, 'get_project_folder'):
             proj_folder = self.store.get_project_folder()
 
+        is_fg = target_session_id == self.session_id
+        if is_fg and _from_queue_entry is None:
+            self.composer.clear()
+            self.attachments = []
+            self.refresh_attachments()
+
+        self._launch_session_turn(
+            target_session_id=target_session_id,
+            question=question,
+            prompt=prompt,
+            save_history=save_history,
+            use_history=use_history,
+            is_tangent=is_tangent,
+            selected_providers=selected_providers,
+            rounds=rounds,
+            use_palace_code=use_palace_code,
+            proj_folder=proj_folder,
+            project_name=self._current_project_name(),
+            queued_qid=queued_qid,
+            is_live_voice=bool(getattr(self, '_turn_triggered_by_live_voice', False)),
+            silent_screen_only=bool(
+                getattr(self, '_turn_silent_screen_only', False)
+                or str(getattr(self, 'active_voice_mode', 'full_conversation') or '').strip().lower() == 'input_only'
+            ),
+            delegated_from_voice=bool(getattr(self, '_background_delegated_from_voice', False)),
+        )
+        self._turn_triggered_by_live_voice = False
+        self._turn_silent_screen_only = False
+        self._background_delegated_from_voice = False
+
+    def _launch_session_turn(
+        self,
+        *,
+        target_session_id: str,
+        question: str,
+        prompt: str,
+        save_history: bool,
+        use_history: bool,
+        is_tangent: bool,
+        selected_providers: list[str],
+        rounds: int,
+        use_palace_code: bool,
+        proj_folder: str,
+        project_name: str,
+        queued_qid: str = '',
+        automation_id: str = '',
+        automation_title: str = '',
+        is_live_voice: bool = False,
+        silent_screen_only: bool = False,
+        delegated_from_voice: bool = False,
+    ) -> TurnContext | None:
+        if not target_session_id:
+            return None
+        if target_session_id in getattr(self, '_session_turns', {}):
+            self.show_notice('That conversation already has a turn running.')
+            return None
+
+        import threading
         from email_service import extract_email_search_query, is_email_configured
         from orchestrator import classify_drawing_request
+
+        context = self.store.context(target_session_id)
         email_q = extract_email_search_query(prompt)
-        if email_q is not None and not is_email_configured(self.config_path):
+        is_fg = target_session_id == self.session_id
+        if is_fg and email_q is not None and not is_email_configured(self.config_path):
             self.show_notice(
                 'Email Connector is not set up yet. Open Settings → 📧 Email & Notifications to connect your Gmail, Outlook/365, or IMAP account.'
             )
         draw_mode = classify_drawing_request(prompt)
         if email_q is not None and is_email_configured(self.config_path):
-            self.pending_status_text = f'Exhaustive Email Search ({email_q!r}) → Consulting Council'
+            status_text = f'Exhaustive Email Search ({email_q!r}) → Consulting Council'
         elif draw_mode == 'direct_draw':
-            self.pending_status_text = '1-Pass Drawing Mode: Crafting rich visual prompt & rendering high-res image'
+            status_text = '1-Pass Drawing Mode: Crafting rich visual prompt & rendering high-res image'
         elif draw_mode == 'council_draw':
-            self.pending_status_text = 'Graphic Prompt Duo (2 Specialists) → Primary Renderer + Fallback'
+            status_text = 'Graphic Prompt Duo (2 Specialists) → Primary Renderer + Fallback'
+        elif automation_title:
+            status_text = f'⏱ Automation "{automation_title}" running'
         elif selected_providers:
             disp_list = ', '.join(provider_display_name(n) for n in selected_providers)
-            self.pending_status_text = f'Consulting {disp_list}'
+            status_text = f'Consulting {disp_list}'
         else:
-            self.pending_status_text = 'Consulting the enabled providers'
-        self._turn_start_time = time.time()
-        self._primary_turn_pct = 24
-        self.pulse_step = 0
-        self.pulse_timer.start()
-        self._active_working_session_id = self.session_id
-        self._sync_sidebar_working_indicator()
-        self._update_inline_status_banner()
+            status_text = 'Consulting the enabled providers'
 
-        promoted_queued_item = False
-        if queued_qid:
-            for ch_item in self.chat_items:
-                if ch_item.get('queue_id') == queued_qid:
-                    ch_item['is_queued'] = False
-                    ch_item['content'] = prompt
-                    promoted_queued_item = True
-                    break
-        if promoted_queued_item:
-            self._item_html_cache.clear()
-            self._render_chat_items()
-        else:
-            self.append_message('user', prompt)
-        if save_history:
-            try:
-                self.store.rename_from_question(self.session_id, self.last_question)
-                self.refresh_projects()
-                self.refresh_sessions()
-            except OSError:
-                pass
-        if _from_queue_entry is None:
-            self.composer.clear()
-            self.attachments = []
-            self.refresh_attachments()
-        self._primary_ai_states = {}
-        turn_gen = self._clear_primary_telemetry_and_bump_gen()
-        bridge = getattr(self, '_telemetry_bridge', None)
-        if bridge is not None:
-            try:
-                bridge.start(100)
-            except Exception:
-                pass
-        for name, enabled in self.provider_states.items():
-            if enabled is True and (not selected_providers or name in selected_providers):
-                self.set_provider_status(name, 'Working', '#95b9ff')
-                self._primary_ai_states[name] = {'status': 'Working', 'elapsed_sec': 0, 'detail': ''}
-
-        import threading
-        self.active_cancel_event = threading.Event()
-        self.active_steering_state = {
+        cancel_ev = threading.Event()
+        steering_state = {
             'notes': [],
             'include_palace_code': use_palace_code,
         }
@@ -22390,33 +24020,124 @@ class PalaceWindow(QMainWindow):
             except Exception:
                 pass
 
+        turn_gen = self._clear_primary_telemetry_and_bump_gen() if is_fg else int(getattr(self, '_primary_turn_gen', 0))
+        ai_states: dict[str, dict[str, Any]] = {}
+        for name, enabled in self.provider_states.items():
+            if enabled is True and (not selected_providers or name in selected_providers):
+                ai_states[name] = {'status': 'Working', 'elapsed_sec': 0, 'detail': ''}
+
+        ctx = TurnContext(
+            turn_id=uuid4().hex,
+            session_id=target_session_id,
+            turn_gen=turn_gen,
+            cancel_event=cancel_ev,
+            steering_state=steering_state,
+            question=question,
+            pending_prompt=prompt,
+            pending_history=save_history,
+            is_tangent=is_tangent,
+            selected_providers=list(selected_providers),
+            ai_states=ai_states,
+            status_text=status_text,
+            pct=24,
+            start_time=time.time(),
+            automation_id=automation_id,
+            automation_title=automation_title,
+            project_name=project_name,
+            is_live_voice=is_live_voice,
+            silent_screen_only=silent_screen_only,
+            delegated_from_voice=delegated_from_voice,
+        )
+        if not hasattr(self, '_session_turns'):
+            self._session_turns = {}
+        if not hasattr(self, '_session_last_qa'):
+            self._session_last_qa = {}
+        if not hasattr(self, '_ephemeral_session_messages'):
+            self._ephemeral_session_messages = {}
+        self._session_turns[target_session_id] = ctx
+        self._session_last_qa[target_session_id] = (question, '')
+
+        if not save_history:
+            self._ephemeral_session_messages.setdefault(target_session_id, []).append(
+                {'role': 'user', 'content': prompt, 'timestamp': datetime.now().isoformat()}
+            )
+        if save_history and not automation_id:
+            try:
+                self.store.rename_from_question(target_session_id, question)
+            except OSError:
+                pass
+
+        if is_fg:
+            self.last_question = question
+            self.pending_prompt = prompt
+            self.pending_history = save_history
+            self.pending_status_text = status_text
+            self._turn_start_time = ctx.start_time
+            self._primary_turn_pct = 24
+            self.pulse_step = 0
+            self._active_working_session_id = target_session_id
+            self._primary_ai_states = dict(ai_states)
+            self.active_cancel_event = cancel_ev
+            self.active_steering_state = steering_state
+            bridge = getattr(self, '_telemetry_bridge', None)
+            if bridge is not None:
+                try:
+                    bridge.start(100)
+                except Exception:
+                    pass
+            for name in ai_states:
+                self.set_provider_status(name, 'Working', '#95b9ff')
+
+            promoted_queued_item = False
+            if queued_qid:
+                for ch_item in self.chat_items:
+                    if ch_item.get('queue_id') == queued_qid:
+                        ch_item['is_queued'] = False
+                        ch_item['content'] = prompt
+                        promoted_queued_item = True
+                        break
+            if promoted_queued_item:
+                self._item_html_cache.clear()
+                self._render_chat_items()
+            else:
+                self.append_message('user', prompt)
+            self._update_inline_status_banner()
+
+        if not self.pulse_timer.isActive():
+            self.pulse_timer.start()
+        self.refresh_projects()
+        self.refresh_sessions()
+        self._sync_sidebar_working_indicator()
+
         worker_box: dict[str, TaskThread | None] = {'w': None}
+        timing_profile = str(getattr(self, 'active_timing_profile', 'default') or 'default')
+        sr_override = getattr(self, 'smart_routing_override', None)
+        ctrl_coord = getattr(self, '_dispatch_controls', None)
+        use_shared_mem_flag = bool(
+            use_history
+            and getattr(self, 'enable_shared_memory', self.palace_factory == self._build_palace)
+        )
 
         def ask():
             palace = self.palace_factory(context)
-            use_shared_mem = bool(
-                use_history
-                and getattr(self, 'enable_shared_memory', self.palace_factory == self._build_palace)
-            )
             all_kwargs = {
                 'provider_names': selected_providers if selected_providers else None,
-                'include_memory': use_shared_mem,
+                'include_memory': use_shared_mem_flag,
                 'include_context': use_history,
                 'save_to_context': save_history,
                 'max_rounds': rounds,
                 'include_palace_code': use_palace_code,
                 'project_folder': proj_folder,
                 'search_depth': cur_search_depth,
-                'cancel_event': self.active_cancel_event,
-                'steering_state': self.active_steering_state,
-                'on_phase_status': lambda ev, g=turn_gen: worker_box['w'].progress.emit({**ev, '_turn_gen': g} if isinstance(ev, dict) else ev) if worker_box.get('w') is not None else None,
-                'project_name': self._current_project_name(),
+                'cancel_event': cancel_ev,
+                'steering_state': steering_state,
+                'on_phase_status': lambda ev, g=ctx.turn_gen: worker_box['w'].progress.emit({**ev, '_turn_gen': g} if isinstance(ev, dict) else ev) if worker_box.get('w') is not None else None,
+                'project_name': project_name,
                 'model_overrides': model_ov,
                 'context_depth': ctx_depth,
-                'timing_profile': str(getattr(self, 'active_timing_profile', 'default') or 'default'),
-                'control_coordinator': getattr(self, '_dispatch_controls', None),
+                'timing_profile': timing_profile,
+                'control_coordinator': ctrl_coord,
             }
-            sr_override = getattr(self, 'smart_routing_override', None)
             if sr_override is not None:
                 all_kwargs['smart_routing_override'] = sr_override
             try:
@@ -22435,13 +24156,31 @@ class PalaceWindow(QMainWindow):
                 }
             return palace.run(prompt, **call_kwargs)
 
-        self.start_task(
-            ask,
-            self.answer_ready,
-            f'{self.pending_status_text}…',
-            on_progress=lambda ev, g=turn_gen: self._on_turn_phase_progress(ev, turn_gen=g),
-            worker_box=worker_box,
-        )
+        if is_fg:
+            self.start_task(
+                ask,
+                lambda res, c=ctx: self._on_turn_succeeded(c, res),
+                f'{status_text}…',
+                on_progress=lambda ev, c=ctx: self._on_turn_progress(c, ev),
+                worker_box=worker_box,
+                _turn_ctx=ctx,
+            )
+            if worker_box.get('w') is None:
+                # start_task was mocked cleanly in a unit test
+                self._session_turns.pop(target_session_id, None)
+            else:
+                ctx.worker = worker_box['w']
+        else:
+            bg_worker = TaskThread(ask, self)
+            worker_box['w'] = bg_worker
+            ctx.worker = bg_worker
+            self._bg_session_workers[target_session_id] = bg_worker
+            bg_worker.progress.connect(lambda ev, c=ctx: self._on_turn_progress(c, ev))
+            bg_worker.succeeded.connect(lambda res, c=ctx: self._on_turn_succeeded(c, res))
+            bg_worker.failed.connect(lambda err, c=ctx: self._on_turn_failed(c, err))
+            bg_worker.finished.connect(lambda c=ctx: self._on_turn_finished(c))
+            bg_worker.start()
+        return ctx
 
     def _on_telemetry_batch(self, batch: dict[str, Any]) -> None:
         if not isinstance(batch, dict) or not batch:
@@ -22870,19 +24609,445 @@ class PalaceWindow(QMainWindow):
         except Exception:
             pass
 
-    def start_task(self, function, on_success, message, on_progress=None, worker_box=None):
+    def start_task(self, function, on_success, message, on_progress=None, worker_box=None, *, _turn_ctx=None):
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setText(message)
         self.worker = TaskThread(function, self)
+        if _turn_ctx is not None:
+            _turn_ctx.worker = self.worker
         if isinstance(worker_box, dict):
             worker_box['w'] = self.worker
         if on_progress is not None:
             self.worker.progress.connect(on_progress)
         self.worker.succeeded.connect(on_success)
-        self.worker.failed.connect(self.task_failed)
-        self.worker.finished.connect(self.task_finished)
+        if _turn_ctx is not None:
+            self.worker.failed.connect(lambda err, c=_turn_ctx: self._on_turn_failed(c, err))
+            self.worker.finished.connect(lambda c=_turn_ctx: self._on_turn_finished(c))
+        else:
+            self.worker.failed.connect(self.task_failed)
+            self.worker.finished.connect(self.task_finished)
         self.set_busy(True)
         self.worker.start()
+
+    @Slot(object)
+    def _on_turn_progress(self, ctx: TurnContext, ev):
+        if not isinstance(ev, dict):
+            return
+        cur_map = getattr(self, '_session_turns', {})
+        if cur_map.get(ctx.session_id) is not ctx:
+            return
+        is_fg = ctx.session_id == self.session_id
+        kind = ev.get('event')
+        if kind == 'telemetry':
+            if is_fg:
+                bridge = getattr(self, '_telemetry_bridge', None)
+                if bridge is not None:
+                    payload = dict(ev)
+                    payload['turn_gen'] = int(getattr(self, '_primary_turn_gen', ctx.turn_gen))
+                    bridge.push_event(payload)
+            return
+        el_now = max(0, int(time.time() - float(ctx.start_time or time.time())))
+        if kind == 'provider_done':
+            prov = str(ev.get('provider', ''))
+            ok = bool(ev.get('succeeded', True))
+            err_txt = str(ev.get('error') or '')
+            rnd = int(ev.get('round', 1))
+            done_c = int(ev.get('done', 0))
+            tot_c = int(ev.get('total', 1))
+            if prov:
+                if ok:
+                    ctx.ai_states[prov] = {'status': 'Responded', 'elapsed_sec': el_now, 'detail': ''}
+                else:
+                    chip_status, _ = self._classify_provider_error_chip(err_txt)
+                    ctx.ai_states[prov] = {'status': chip_status, 'elapsed_sec': el_now, 'detail': err_txt}
+            ctx.status_text = f'Round {rnd}: {done_c}/{tot_c} AIs responded ({provider_display_name(prov)} finished)'
+            ctx.pct = min(92, 20 + int((done_c / max(1, tot_c)) * 65))
+            if is_fg:
+                self._primary_ai_states = dict(ctx.ai_states)
+                if prov:
+                    if ok:
+                        self.set_provider_status(prov, 'Responded', '#90d7c1')
+                    else:
+                        chip_status, chip_col = self._classify_provider_error_chip(err_txt)
+                        self.set_provider_status(prov, chip_status, chip_col, err_txt)
+                self.pending_status_text = ctx.status_text
+                self._primary_turn_pct = ctx.pct
+                self._update_inline_status_banner()
+                self._rebuild_parallel_ops_bar()
+        elif kind == 'phase':
+            txt = str(ev.get('text', '')).strip()
+            for r_prov in ev.get('reset_working', []) or []:
+                ctx.ai_states[r_prov] = {'status': 'Working', 'elapsed_sec': el_now, 'detail': ''}
+                if is_fg:
+                    self.set_provider_status(r_prov, 'Working', '#95b9ff')
+            if txt:
+                ctx.status_text = txt
+                ctx.pct = min(96, int(ctx.pct or 35) + 15)
+                if is_fg:
+                    self._primary_ai_states = dict(ctx.ai_states)
+                    self.pending_status_text = txt
+                    self._primary_turn_pct = ctx.pct
+                    self._update_inline_status_banner()
+                    self._rebuild_parallel_ops_bar()
+
+    def _finalize_automation_ctx(self, ctx: TurnContext, *, ok: bool, error: str = ''):
+        if not ctx.automation_id:
+            return
+        getattr(self, '_running_automation_ids', set()).discard(ctx.automation_id)
+        try:
+            import automations_service
+            automations_service.mark_job_finished(
+                ctx.automation_id,
+                ok=ok,
+                session_id=ctx.session_id,
+                error=error,
+            )
+        except Exception:
+            pass
+        if hasattr(self, 'sidebar_automations_btn'):
+            auto_checked = bool(self.sidebar_automations_btn.isChecked())
+            self.sidebar_automations_btn.setIcon(
+                automation_grey_qicon(auto_checked or bool(getattr(self, '_running_automation_ids', set())))
+            )
+        if hasattr(self, 'workspace_tabs') and self.workspace_tabs.currentIndex() == 3:
+            self._refresh_automations_tab()
+
+    def _on_turn_succeeded(self, ctx: TurnContext, result):
+        turns = getattr(self, '_session_turns', {})
+        if turns.get(ctx.session_id) is ctx:
+            turns.pop(ctx.session_id, None)
+        getattr(self, '_bg_session_workers', {}).pop(ctx.session_id, None)
+
+        ans_text = str(getattr(result, 'final_answer', '') or '')
+        self._finalize_automation_ctx(
+            ctx,
+            ok=bool(ans_text),
+            error='' if ans_text else 'No provider returned an answer.',
+        )
+
+        is_fg = ctx.session_id == self.session_id
+        if is_fg:
+            self._clear_primary_telemetry_and_bump_gen()
+            if getattr(self, '_active_working_session_id', None) == ctx.session_id:
+                self._active_working_session_id = None
+            self.pending_status_text = ''
+            self._update_inline_status_banner()
+
+        speaker_msgs = getattr(result, 'speaker_messages', None) or []
+        turn_contributors = list(getattr(result, 'contributors', []) or [])
+        if ans_text:
+            self._session_last_qa[ctx.session_id] = (ctx.question, ans_text)
+            if not ctx.pending_history:
+                self._ephemeral_session_messages.setdefault(ctx.session_id, []).append(
+                    {
+                        'role': 'assistant',
+                        'content': ans_text,
+                        'contributors': turn_contributors,
+                        'timestamp': datetime.now().isoformat(),
+                    }
+                )
+            if ctx.pending_history and not getattr(result, 'context_error', None):
+                if not ctx.automation_id:
+                    try:
+                        self.store.rename_from_question(ctx.session_id, ctx.question)
+                    except OSError as exc:
+                        if is_fg:
+                            self.show_notice(f'Answer saved, but conversation title could not be saved: {exc}')
+                try:
+                    from memory_service import MemoryService
+                    MemoryService(db_path=self._memory_db_path()).remember_exchange(
+                        ctx.question,
+                        ans_text,
+                        session_id=ctx.session_id,
+                        project=ctx.project_name,
+                        contributors=turn_contributors,
+                    )
+                    if is_fg:
+                        if hasattr(self, 'memory_panel') and self.memory_panel.isVisible():
+                            self.refresh_memory_review(True)
+                        else:
+                            self._update_durable_memory_count()
+                    if os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+                        import threading
+                        from memory_service import auto_evolve_user_profile_from_turn
+                        q_snap = str(ctx.question or '')
+                        db_snap = self._memory_db_path()
+                        threading.Thread(
+                            target=lambda: auto_evolve_user_profile_from_turn(q_snap, db_path=db_snap),
+                            daemon=True,
+                        ).start()
+                except Exception:
+                    pass
+
+        if not is_fg:
+            if hasattr(self.store, 'set_unread'):
+                try:
+                    self.store.set_unread(ctx.session_id, True)
+                except Exception:
+                    pass
+            if ans_text:
+                elapsed_s = max(0.0, time.time() - float(ctx.start_time or time.time()))
+                self.trigger_completion_notifications(
+                    title=f'Fairybread — {ctx.automation_title or "Background Tab Ready"}',
+                    summary=ans_text,
+                    elapsed_seconds=elapsed_s,
+                    is_idle=False,
+                )
+            self.refresh_projects()
+            self.refresh_sessions()
+            self._sync_sidebar_working_indicator()
+            return
+
+        # Foreground UI update (ctx.session_id == self.session_id)
+        for c in turn_contributors:
+            if c and c not in self.conversation_contributors:
+                self.conversation_contributors.append(c)
+        if ans_text:
+            try:
+                from voice_service import clean_text_for_speech, load_voice_settings, speak_agent_response
+                v_cfg = load_voice_settings(self.config_path)
+                silent_screen_only = bool(
+                    ctx.silent_screen_only
+                    or str(getattr(self, 'active_voice_mode', 'full_conversation') or '').strip().lower() == 'input_only'
+                )
+                live_active = (not silent_screen_only) and bool(
+                    ctx.is_live_voice
+                    or ctx.delegated_from_voice
+                    or (hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())
+                )
+                if live_active:
+                    if (
+                        bool(v_cfg.get('spoken_summary_for_background', True))
+                        and len(clean_text_for_speech(ans_text)) > 260
+                    ):
+                        sum_w = VoiceSummaryWorker(
+                            self._get_voice_companion(),
+                            str(ctx.question or ''),
+                            ans_text,
+                            turn_contributors,
+                            parent=self,
+                        )
+                        self._voice_threads.append(sum_w)
+
+                        def _cleanup_sw(_sw=sum_w):
+                            try:
+                                if _sw in self._voice_threads:
+                                    self._voice_threads.remove(_sw)
+                            except Exception:
+                                pass
+                            _sw.deleteLater()
+
+                        sum_w.summary_ready.connect(
+                            lambda spoken_sum: speak_agent_response(spoken_sum, config_path=self.config_path)
+                        )
+                        sum_w.finished.connect(_cleanup_sw)
+                        sum_w.start()
+                    else:
+                        speak_agent_response(ans_text, config_path=self.config_path)
+                elif (not silent_screen_only) and v_cfg.get('auto_speak_responses'):
+                    speak_agent_response(ans_text, config_path=self.config_path)
+            except Exception:
+                pass
+            self.append_message(
+                'assistant',
+                ans_text,
+                contributors=turn_contributors,
+                speaker_messages=speaker_msgs if len(getattr(result, 'provider_results', {})) > 1 else [],
+            )
+            self.last_answer = ans_text
+            self.copy_button.setEnabled(True)
+            saved = 'Saved locally' if ctx.pending_history and not getattr(result, 'context_error', None) else 'Not saved (No-History)'
+            if ctx.is_tangent and ctx.pending_history and not getattr(result, 'context_error', None):
+                saved = 'Tangent saved to Palace (clean context)'
+            contrib_badges = '&nbsp;&nbsp;'.join(format_ai_badge_html(c) for c in turn_contributors)
+            applied_ap = getattr(result, 'applied_autopatch_files', None) or []
+            ans_upper = ans_text.upper()
+            ans_lower = ans_text.lower()
+            has_vis = ('[GENERATE_IMAGE' in ans_upper) or ('[WEATHER_MAP' in ans_upper) or ('```svg' in ans_lower)
+            self._sync_voice_avatar_status(
+                state='listening' if (hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked()) else 'idle',
+                caption=ans_text[:135],
+                has_visual_reply=has_vis,
+            )
+            if '[ALL TASKS COMPLETED' in ans_upper:
+                status_badge = '<span style="color:#3fb950; font-weight:700;">✓ All background tasks completed successfully</span>'
+            elif '[PAUSED' in ans_upper or 'WAITING FOR USER INPUT' in ans_upper:
+                status_badge = '<span style="color:#d29922; font-weight:700;">⏸ Paused — Waiting for your input</span>'
+            elif applied_ap or '[AUTOPATCH STAGED' in ans_upper:
+                status_badge = '<span style="color:#58a6ff; font-weight:700;">⚡ Autopatch Staged — Hot-Rebooting…</span>'
+            else:
+                status_badge = '<span style="color:#8b949e; font-weight:600;">✓ Turn Complete · Ready</span>'
+            self.status_label.setTextFormat(Qt.TextFormat.RichText)
+            self.status_label.setText(f'{status_badge} &nbsp;·&nbsp; {saved} &nbsp;·&nbsp; {contrib_badges}')
+            elapsed_s = max(0.0, time.time() - float(ctx.start_time or time.time()))
+            self.trigger_completion_notifications(
+                title='Fairybread — Response Ready',
+                summary=ans_text,
+                elapsed_seconds=elapsed_s,
+                is_idle=False,
+            )
+        else:
+            self._render_chat_items()
+            self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+            self.status_label.setText('No provider returned an answer. Your message has been restored for retry.')
+            self.composer.setPlainText(ctx.pending_prompt)
+
+        failed_notes: list[str] = []
+        for name, enabled in self.provider_states.items():
+            if not enabled:
+                continue
+            if enabled == 'inactive':
+                self.set_provider_status(name, 'Inactive', '#6e7681', 'INACTIVE_IN_PROFILE: Loaded in background.')
+                continue
+            response = result.provider_results.get(name)
+            if response is None:
+                self.set_provider_status(name, 'Enabled', provider_color(name))
+            elif response.succeeded:
+                self.set_provider_status(name, 'Responded', '#90d7c1')
+            else:
+                error = response.error or 'Unknown provider error'
+                chip_status, chip_col = self._classify_provider_error_chip(error)
+                self.set_provider_status(name, chip_status, chip_col, error)
+                short_err = format_inline_provider_error(error, max_len=160)
+                failed_notes.append(f'{provider_display_name(name)} ({short_err})')
+                append_runtime_error_log(f'provider.{name}', error)
+        warnings = [getattr(result, 'context_error', None), getattr(result, 'memory_error', None)]
+        if getattr(result, 'synthesis', None) and not result.synthesis.succeeded:
+            warnings.append(f'Synthesis: {result.synthesis.error}')
+            syn_err_short = format_inline_provider_error(str(result.synthesis.error or "error"), max_len=160)
+            failed_notes.append(f'Synthesizer fallback ({syn_err_short})')
+            append_runtime_error_log('synthesis', str(result.synthesis.error or 'Unknown synthesis error'))
+        if failed_notes:
+            self.append_status_message(
+                'Status: ' + ' · '.join(failed_notes),
+                severity='error',
+                icon_prefix='⚠',
+                force=False,
+                render=True,
+            )
+        if any(warnings):
+            self.show_notice('\n'.join(w for w in warnings if w))
+        pending_acts = list(getattr(result, 'pending_actions', None) or [])
+        self._show_pending_actions_banner(pending_acts)
+        applied_ap = getattr(result, 'applied_autopatch_files', None) or []
+        ap_sum = str(getattr(result, 'autopatch_reboot_summary', '') or '')
+        if applied_ap and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+            self.show_notice(f'⚡ /autopatch Verified & Staged ({", ".join(applied_ap)}): {ap_sum} — Hot-Rebooting in 1.5s…')
+            try:
+                from palace_ouroboros import write_post_reboot_task
+                last_q = ctx.question or ''
+                chain_match = re.search(r'\(Chain:\s*(\d+)/(\d+)\)', last_q)
+                cur_depth = int(chain_match.group(1)) if chain_match else (1 if '[POST-REBOOT CONTINUATION' in last_q else 0)
+                next_depth = cur_depth + 1
+                if next_depth <= 3:
+                    if next_depth < 3:
+                        instructions = [
+                            'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
+                            'Verify that the latest patch is working cleanly.',
+                            'If there are remaining planned improvements in your sequence, proceed autonomously to apply the next planned patch via /autopatch.',
+                            'If all planned improvements are complete, or if you hit any blocker/ambiguity, confirm to the user and report completion.',
+                        ]
+                    else:
+                        instructions = [
+                            'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
+                            'All chained patches in this sequence (up to 3) are complete. Confirm to the user that all updates are live and working.',
+                        ]
+                    write_post_reboot_task(
+                        origin='autopatch_hot_reboot',
+                        chat_session_id=ctx.session_id,
+                        user_request_summary=last_q,
+                        what_was_attempted=ap_sum or f'Modified {", ".join(applied_ap)}',
+                        instructions_for_agents=instructions,
+                        chain_depth=next_depth,
+                    )
+            except Exception:
+                pass
+            def _trigger_autopatch_reboot():
+                if is_frozen_app() or not IS_DEVELOPER_EDITION:
+                    return
+                import subprocess, sys
+                wd_script = Path(__file__).with_name('palace_watchdog.py')
+                if wd_script.exists():
+                    subprocess.Popen(
+                        [sys.executable, str(wd_script), '--skip-tests', '--summary', ap_sum or 'Normal Mode /autopatch'],
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                    )
+            if not is_frozen_app() and IS_DEVELOPER_EDITION:
+                QTimer.singleShot(1500, _trigger_autopatch_reboot)
+        self.refresh_projects()
+        self.refresh_sessions()
+        self._sync_sidebar_working_indicator()
+
+    def _on_turn_failed(self, ctx: TurnContext, error: str):
+        turns = getattr(self, '_session_turns', {})
+        if turns.get(ctx.session_id) is ctx:
+            turns.pop(ctx.session_id, None)
+        getattr(self, '_bg_session_workers', {}).pop(ctx.session_id, None)
+        self._finalize_automation_ctx(ctx, ok=False, error=str(error or 'Request failed'))
+
+        is_fg = ctx.session_id == self.session_id
+        if not is_fg:
+            if hasattr(self.store, 'set_unread'):
+                try:
+                    self.store.set_unread(ctx.session_id, True)
+                except Exception:
+                    pass
+            self.refresh_sessions()
+            self._sync_sidebar_working_indicator()
+            return
+
+        self._clear_primary_telemetry_and_bump_gen()
+        if getattr(self, '_active_working_session_id', None) == ctx.session_id:
+            self._active_working_session_id = None
+        self.pending_status_text = ''
+        self._update_inline_status_banner()
+        self._render_chat_items()
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_label.setText(f'Could not complete the request: {error}')
+        if ctx.pending_prompt and not self.composer.toPlainText():
+            self.composer.setPlainText(ctx.pending_prompt)
+        for name, enabled in self.provider_states.items():
+            if enabled is True:
+                self.set_provider_status(name, 'Unavailable', '#e2b96b', error)
+        self.refresh_sessions()
+        self._sync_sidebar_working_indicator()
+
+    def _on_turn_finished(self, ctx: TurnContext):
+        turns = getattr(self, '_session_turns', {})
+        if turns.get(ctx.session_id) is ctx:
+            turns.pop(ctx.session_id, None)
+        if getattr(self, '_bg_session_workers', {}).get(ctx.session_id) is ctx.worker:
+            self._bg_session_workers.pop(ctx.session_id, None)
+        if ctx.automation_id and ctx.automation_id in getattr(self, '_running_automation_ids', set()):
+            self._finalize_automation_ctx(ctx, ok=False, error='Worker exited without result.')
+
+        is_fg = ctx.session_id == self.session_id
+        if is_fg:
+            self._clear_primary_telemetry_and_bump_gen()
+            if getattr(self, '_active_working_session_id', None) == ctx.session_id:
+                self._active_working_session_id = None
+            self.pending_status_text = ''
+            self._update_inline_status_banner()
+            if self.worker is ctx.worker:
+                self.worker = None
+            self.pending_prompt = ''
+            self.set_busy(False)
+            if self.current_profile == 'Idle' and not self.idle_manager.operator_admitted:
+                self.composer.setEnabled(False)
+                self.send_button.setEnabled(False)
+            self.composer.setFocus()
+            self._check_storage_warnings()
+
+        if ctx.worker is not None:
+            try:
+                ctx.worker.deleteLater()
+            except Exception:
+                pass
+        if not getattr(self, '_session_turns', None) and not getattr(self, '_bg_session_workers', None) and not self._has_running_parallel_jobs():
+            self.pulse_timer.stop()
+        self.refresh_sessions()
+        self._sync_sidebar_working_indicator()
+        self._drain_next_queued_prompt(target_session_id=ctx.session_id)
 
     def set_busy(self, busy):
         # Keep setup controls, Squad selector, Options menu, Tangent, Code, Mic, and Parallel launch unlocked
@@ -22993,15 +25158,27 @@ class PalaceWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent):
         force_quit = bool(getattr(self, '_force_quit', False))
-        if not force_quit and self.worker is not None:
+        if (
+            not force_quit
+            and os.environ.get('QT_QPA_PLATFORM') != 'offscreen'
+            and bool(load_ui_settings(self.config_path).get('close_to_tray', False))
+        ):
+            self._hide_to_system_tray('Fairybread Closed to System Tray')
+            event.ignore()
+            return
+        active_turns = getattr(self, '_session_turns', None) or {}
+        running_autos = getattr(self, '_running_automation_ids', None) or set()
+        has_active_work = bool(self.worker is not None or active_turns or running_autos)
+        if not force_quit and has_active_work:
             if os.environ.get('QT_QPA_PLATFORM') == 'offscreen':
                 self.show_notice('A request is still running. Please let it finish before closing Fairybread.')
                 event.ignore()
                 return
+            total_active = max(len(active_turns), 1 if self.worker is not None else 0) + len(running_autos)
             ans = QMessageBox.question(
                 self,
                 'AI Request Running',
-                'An AI request is still running.\n\nStop the active request and exit Fairybread now?',
+                f'{total_active} AI request(s) / automation(s) are still running.\n\nStop all active requests and exit Fairybread now?',
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Yes,
             )
@@ -23011,14 +25188,6 @@ class PalaceWindow(QMainWindow):
             force_quit = True
             self._force_quit = True
         if not force_quit and not self.confirm_switch():
-            event.ignore()
-            return
-        if (
-            not force_quit
-            and os.environ.get('QT_QPA_PLATFORM') != 'offscreen'
-            and bool(load_ui_settings(self.config_path).get('close_to_tray', False))
-        ):
-            self._hide_to_system_tray('Fairybread Closed to System Tray')
             event.ignore()
             return
         if (
@@ -23050,6 +25219,27 @@ class PalaceWindow(QMainWindow):
                 self.stop_parallel_job(jid)
             except Exception:
                 pass
+        for ctx in list(active_turns.values()):
+            try:
+                if getattr(ctx, 'cancel_event', None) is not None:
+                    ctx.cancel_event.set()
+                w = getattr(ctx, 'worker', None)
+                if w is not None:
+                    for sig_name in ('succeeded', 'failed', 'progress', 'finished'):
+                        sig = getattr(w, sig_name, None)
+                        if sig is not None and hasattr(sig, 'disconnect'):
+                            try:
+                                sig.disconnect()
+                            except Exception:
+                                pass
+                    if force_quit and hasattr(w, 'terminate'):
+                        w.terminate()
+                    if hasattr(w, 'wait'):
+                        w.wait(500)
+            except Exception:
+                pass
+        if isinstance(getattr(self, '_session_turns', None), dict):
+            self._session_turns.clear()
         if force_quit and self.worker is not None:
             try:
                 self.worker.succeeded.disconnect()
@@ -23082,7 +25272,7 @@ class PalaceWindow(QMainWindow):
                     vw.wait(1200)
             except Exception:
                 pass
-        for tmr_attr in ('idle_timer', 'idle_auto_timer', 'pulse_timer', 'external_sync_timer'):
+        for tmr_attr in ('idle_timer', 'idle_auto_timer', 'pulse_timer', 'external_sync_timer', '_automation_timer'):
             tmr = getattr(self, tmr_attr, None)
             if tmr is not None:
                 try:

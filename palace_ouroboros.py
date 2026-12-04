@@ -106,6 +106,8 @@ EDITABLE_PALACE_FILES: frozenset[str] = frozenset({
     "local_cli_provider.py",
     "backup_service.py",
     "catalog_sync.py",
+    "automations_service.py",
+    "mcp_client.py",
     "streaming/attempt.py",
     "streaming/capability_matrix.py",
     "streaming/continuation.py",
@@ -408,7 +410,7 @@ def stage_palace_replace(
         tree = _ast.parse(updated, filename=clean_name)
         defined_attrs: set[str] = set()
         for node in _ast.walk(tree):
-            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
                 defined_attrs.add(node.name)
             elif isinstance(node, _ast.Assign):
                 for tgt in node.targets:
@@ -430,19 +432,74 @@ def stage_palace_replace(
                     f"AST Method Resolution Error in '{clean_name}' (reverted automatically): Patch calls undefined method(s) "
                     f"{', '.join('self.' + m + '()' for m in missing_methods)}. Define the helper method(s) in the same patch!",
                 )
-            called_mod_helpers = set(_re.findall(r"(?<![.\w])(_[a-zA-Z0-9_]+)\s*\(", norm_repl))
+
+            def _collect_scope_bindings(stmts: list[_ast.stmt]) -> set[str]:
+                names: set[str] = set()
+                for st in stmts:
+                    if isinstance(st, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                        names.add(st.name)
+                    elif isinstance(st, (_ast.Import, _ast.ImportFrom)):
+                        for alias in st.names:
+                            names.add(alias.asname or alias.name.split(".", 1)[0])
+                    elif isinstance(st, _ast.Assign):
+                        for tgt in st.targets:
+                            if isinstance(tgt, _ast.Name):
+                                names.add(tgt.id)
+                    elif isinstance(st, _ast.AnnAssign):
+                        if isinstance(st.target, _ast.Name) and st.value is not None:
+                            names.add(st.target.id)
+                    elif isinstance(st, (_ast.If, _ast.Try, _ast.With, _ast.AsyncWith)):
+                        for child_list_name in ("body", "orelse", "finalbody"):
+                            sub = getattr(st, child_list_name, None)
+                            if isinstance(sub, list):
+                                names.update(_collect_scope_bindings(sub))
+                        handlers = getattr(st, "handlers", None)
+                        if isinstance(handlers, list):
+                            for h in handlers:
+                                if getattr(h, "name", None):
+                                    names.add(h.name)
+                                names.update(_collect_scope_bindings(getattr(h, "body", []) or []))
+                return names
+
+            mod_bindings = _collect_scope_bindings(tree.body)
             prev_mod_helpers = set(_re.findall(r"(?<![.\w])(_[a-zA-Z0-9_]+)\s*\(", content))
+            called_mod_helpers = set(_re.findall(r"(?<![.\w])(_[a-zA-Z0-9_]+)\s*\(", norm_repl))
             newly_called_mod = called_mod_helpers - prev_mod_helpers
-            defined_mod_names = set(defined_attrs)
-            for node in _ast.walk(tree):
-                if isinstance(node, (_ast.Import, _ast.ImportFrom)):
-                    for alias in node.names:
-                        defined_mod_names.add(alias.asname or alias.name)
-                elif isinstance(node, _ast.Assign):
-                    for tgt in node.targets:
-                        if isinstance(tgt, _ast.Name):
-                            defined_mod_names.add(tgt.id)
-            missing_mod_helpers = sorted(m for m in newly_called_mod if m not in defined_mod_names)
+
+            missing_set: set[str] = set()
+
+            def _check_block_calls(stmts: list[_ast.stmt], visible: set[str]) -> None:
+                local_vis = set(visible) | _collect_scope_bindings(stmts)
+                for st in stmts:
+                    if isinstance(st, _ast.ClassDef):
+                        local_vis.add(st.name)
+                for st in stmts:
+                    if isinstance(st, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                        fn_vis = set(local_vis) | {a.arg for a in getattr(st.args, "posonlyargs", []) + getattr(st.args, "args", []) + getattr(st.args, "kwonlyargs", [])}
+                        if st.args.vararg:
+                            fn_vis.add(st.args.vararg.arg)
+                        if st.args.kwarg:
+                            fn_vis.add(st.args.kwarg.arg)
+                        _check_block_calls(st.body, fn_vis)
+                    elif isinstance(st, _ast.ClassDef):
+                        class_vis = set(local_vis)
+                        for cst in st.body:
+                            if isinstance(cst, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                                fn_vis = set(class_vis) | {a.arg for a in getattr(cst.args, "posonlyargs", []) + getattr(cst.args, "args", []) + getattr(cst.args, "kwonlyargs", [])}
+                                _check_block_calls(cst.body, fn_vis)
+                            else:
+                                for subn in _ast.walk(cst):
+                                    if isinstance(subn, _ast.Call) and isinstance(subn.func, _ast.Name):
+                                        if subn.func.id in newly_called_mod and subn.func.id not in class_vis:
+                                            missing_set.add(subn.func.id)
+                    else:
+                        for subn in _ast.walk(st):
+                            if isinstance(subn, _ast.Call) and isinstance(subn.func, _ast.Name):
+                                if subn.func.id in newly_called_mod and subn.func.id not in local_vis:
+                                    missing_set.add(subn.func.id)
+
+            _check_block_calls(tree.body, mod_bindings)
+            missing_mod_helpers = sorted(missing_set)
             if missing_mod_helpers:
                 staged_file.write_text(content, encoding="utf-8")
                 return (

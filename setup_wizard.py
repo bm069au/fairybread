@@ -7,10 +7,16 @@ from pathlib import Path
 from typing import Any
 import webbrowser
 
-from PySide6.QtCore import Qt
+import ctypes
+import json
+import subprocess
+import urllib.request
+
+from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFileDialog,
     QFrame,
@@ -191,7 +197,7 @@ def recommend_setup_plan(
             )
             _add_provider_item(
                 "mistral",
-                subtitle="Codestral specialist for crisp refactors and syntax review (Free Experiment tier available).",
+                subtitle="Codestral specialist for crisp refactors and syntax review (Pro/Teams monthly API allowance or prepaid pay-as-you-go credits; Free API ends Jan 1, 2027).",
                 optional=("complex_code" not in norm_needs and "everything" not in norm_needs),
             )
         if "everything" in norm_needs:
@@ -336,8 +342,9 @@ class GuidedSetupWizardDialog(QDialog):
         self._build_page1_questionnaire()
         self._build_page2_checklist()
         self._build_page3_restore()
+        self._build_page4_local_ai()
 
-        eff_page = max(0, min(3, int(initial_page or 0)))
+        eff_page = max(0, min(4, int(initial_page or 0)))
         self.pages_stack.setCurrentIndex(eff_page)
 
     # ------------------------------------------------------------------ Page 0: Welcome
@@ -425,12 +432,19 @@ class GuidedSetupWizardDialog(QDialog):
             "#30363d",
             self._choose_manual_setup,
         ))
+        lay.addWidget(_make_choice_card(
+            "🏠 4. Free Local AI (Ollama — 100% Free & Offline, No API Key)",
+            "Auto-detect your GPU/RAM, connect to local Ollama (or install it), pull fast local models like Gemma 3 4B or Qwen 3 8B, and start chatting 100% free & offline.",
+            "Open Free Local AI (Ollama) setup",
+            "#7c3aed",
+            lambda: self.pages_stack.setCurrentIndex(4),
+        ))
 
         lay.addStretch(1)
         foot = QHBoxLayout()
         foot.addStretch(1)
         later_btn = QPushButton("Close / Skip for Now")
-        later_btn.setToolTip("Close the wizard (you can re-open it anytime from Fairybread -> Guided Setup Wizard)")
+        later_btn.setToolTip("Close the wizard (you can re-open it anytime from Tools → Guided Setup & Key Wizard… (or Settings → General))")
         later_btn.clicked.connect(self.reject)
         foot.addWidget(later_btn)
         lay.addLayout(foot)
@@ -1129,6 +1143,379 @@ class GuidedSetupWizardDialog(QDialog):
                         fn()
                     except Exception:
                         pass
+
+    # ------------------------------------------------------------------ Page 4: Free Local AI (Ollama)
+    def _build_page4_local_ai(self):
+        scroll, _, lay = _make_scrolled_page()
+
+        title = QLabel("Free Local AI (Ollama — Offline, No API Key)")
+        title.setStyleSheet("font-size:20px; font-weight:700; color:#f0f6fc;")
+        lay.addWidget(title)
+
+        sub = QLabel(
+            "Run models locally on your PC 100% free and offline — no API keys, subscriptions, or cloud meters. "
+            "Install or detect Ollama below, pull a local model, and connect in one click."
+        )
+        sub.setWordWrap(True)
+        sub.setStyleSheet("color:#8b949e; font-size:12.5px;")
+        lay.addWidget(sub)
+
+        # Hardware summary card
+        hw_card = QFrame()
+        hw_lay = QVBoxLayout(hw_card)
+        _style_wizard_card(hw_card, "wizardLocalAIHardwareCard", hw_lay)
+
+        hw_heading = QLabel("💻 System Hardware Summary")
+        hw_heading.setStyleSheet("font-size:13px; font-weight:700; color:#58a6ff;")
+        hw_lay.addWidget(hw_heading)
+
+        ram_gb = get_system_ram_gb()
+        gpu_summary = "Standard CPU / Integrated Graphics"
+        try:
+            import palace_config
+
+            detect_fn = getattr(palace_config, "detect_system_gpu_and_power", None)
+            if callable(detect_fn):
+                detected = detect_fn()
+                if isinstance(detected, dict):
+                    g_name = detected.get("gpu_name") or detected.get("name") or detected.get("gpu")
+                    g_vram = detected.get("gpu_vram_gb") or detected.get("vram_gb") or detected.get("vram")
+                    if g_name:
+                        gpu_summary = f"{g_name} ({g_vram} GB VRAM)" if g_vram else str(g_name)
+                    elif detected.get("summary"):
+                        gpu_summary = str(detected["summary"])
+                elif detected:
+                    gpu_summary = str(detected)
+        except Exception:
+            pass
+
+        ram_text = f"{ram_gb:.1f} GB" if ram_gb > 0 else "Unavailable"
+        rec_text = (
+            "qwen3:14b or gemma3:12b run great on 12–16GB+ GPU/RAM systems."
+            if ram_gb >= 15.5
+            else "gemma3:4b or qwen3:8b are ideal for CPU / 8GB systems."
+        )
+        hw_summary = QLabel(
+            f"• GPU: {gpu_summary}\n"
+            f"• System RAM: {ram_text}\n"
+            f"• Suggested fit: {rec_text}"
+        )
+        hw_summary.setWordWrap(True)
+        hw_summary.setStyleSheet("color:#c9d1d9; font-size:12px;")
+        hw_lay.addWidget(hw_summary)
+        lay.addWidget(hw_card)
+
+        # Ollama status & model pull card
+        ollama_card = QFrame()
+        ollama_lay = QVBoxLayout(ollama_card)
+        _style_wizard_card(ollama_card, "wizardLocalAIOllamaCard", ollama_lay)
+        ollama_lay.setSpacing(8)
+
+        ollama_heading = QLabel("🦙 Local Ollama Status & Models")
+        ollama_heading.setStyleSheet("font-size:13px; font-weight:700; color:#a78bfa;")
+        ollama_lay.addWidget(ollama_heading)
+
+        self.ollama_status_label = QLabel("Click '🔍 Detect Local Ollama' to check whether Ollama is running.")
+        self.ollama_status_label.setWordWrap(True)
+        self.ollama_status_label.setStyleSheet("color:#c9d1d9; font-size:12px;")
+        ollama_lay.addWidget(self.ollama_status_label)
+
+        status_row = QHBoxLayout()
+        detect_btn = QPushButton("🔍 Detect Local Ollama")
+        detect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        detect_btn.setToolTip("Query http://127.0.0.1:11434/api/tags for running Ollama and installed models")
+
+        download_btn = QPushButton("⬇ Download Ollama ↗")
+        download_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        download_btn.setToolTip("Open https://ollama.com/download in your browser")
+        download_btn.clicked.connect(lambda: webbrowser.open("https://ollama.com/download"))
+
+        status_row.addWidget(detect_btn)
+        status_row.addWidget(download_btn)
+        status_row.addStretch(1)
+        ollama_lay.addLayout(status_row)
+
+        model_row = QHBoxLayout()
+        model_lbl = QLabel("Model:")
+        model_lbl.setStyleSheet("color:#c9d1d9; font-weight:600; font-size:12px;")
+        self.ollama_model_combo = QComboBox()
+        self.ollama_model_combo.addItems([
+            "gemma3:4b",
+            "qwen3:8b",
+            "gemma3:12b",
+            "qwen3:14b",
+            "devstral",
+        ])
+        model_row.addWidget(model_lbl)
+        model_row.addWidget(self.ollama_model_combo, 1)
+        ollama_lay.addLayout(model_row)
+
+        tier_note = QLabel(
+            "Recommended tiers: gemma3:4b / qwen3:8b for CPU or 8GB RAM; "
+            "qwen3:14b / gemma3:12b for 12–16GB+ GPU/RAM; devstral for local coding."
+        )
+        tier_note.setWordWrap(True)
+        tier_note.setStyleSheet("color:#8b949e; font-size:12px;")
+        ollama_lay.addWidget(tier_note)
+
+        action_row = QHBoxLayout()
+        pull_btn = QPushButton("⬇ Pull Selected Model")
+        pull_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        pull_btn.setToolTip("Download the selected model via 'ollama pull' in the background")
+
+        connect_btn = QPushButton("✓ Connect & Enable Local AI")
+        connect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        connect_btn.setStyleSheet(
+            "QPushButton { background:#238636; color:#ffffff; border:none; "
+            "padding:8px 14px; border-radius:6px; font-weight:700; }"
+        )
+        action_row.addWidget(pull_btn)
+        action_row.addWidget(connect_btn)
+        action_row.addStretch(1)
+        ollama_lay.addLayout(action_row)
+
+        self.ollama_pull_status = QLabel("")
+        self.ollama_pull_status.setWordWrap(True)
+        self.ollama_pull_status.setStyleSheet("color:#8b949e; font-size:11.5px;")
+        ollama_lay.addWidget(self.ollama_pull_status)
+
+        lay.addWidget(ollama_card)
+        lay.addStretch(1)
+
+        footer = QHBoxLayout()
+        back_btn = QPushButton("← Back")
+        back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        back_btn.clicked.connect(lambda: self.pages_stack.setCurrentIndex(0))
+        footer.addWidget(back_btn)
+        footer.addStretch(1)
+        lay.addLayout(footer)
+
+        def detect_ollama():
+            try:
+                req = urllib.request.Request(
+                    "http://127.0.0.1:11434/api/tags",
+                    headers={"User-Agent": "Fairybread"},
+                )
+                with urllib.request.urlopen(req, timeout=2.5) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                models = payload.get("models", []) if isinstance(payload, dict) else []
+                names = [
+                    str(item.get("name") or item.get("model") or "")
+                    for item in models
+                    if isinstance(item, dict)
+                ]
+                names = [n for n in names if n]
+                self.ollama_status_label.setStyleSheet("color:#86efac; font-size:12px;")
+                self.ollama_status_label.setText(
+                    "✓ Ollama is running. Installed models: "
+                    + (", ".join(names) if names else "none yet — select a model below and click Pull.")
+                )
+            except Exception as exc:
+                self.ollama_status_label.setStyleSheet("color:#f0b37e; font-size:12px;")
+                self.ollama_status_label.setText(
+                    f"Ollama is not responding at http://127.0.0.1:11434 ({exc}). "
+                    "Install or start Ollama, then click Detect Local Ollama again."
+                )
+
+        detect_btn.clicked.connect(detect_ollama)
+
+        def on_pull_finished(success: bool, message: str):
+            pull_btn.setEnabled(True)
+            if success:
+                self.ollama_pull_status.setStyleSheet("color:#86efac; font-size:12px;")
+                self.ollama_pull_status.setText(message or "✓ Model pull completed.")
+                detect_ollama()
+            else:
+                self.ollama_pull_status.setStyleSheet("color:#f85149; font-size:12px;")
+                self.ollama_pull_status.setText(f"Model pull failed: {message}")
+
+        def start_pull():
+            selected_model = self.ollama_model_combo.currentText().strip()
+            if not selected_model:
+                return
+            pull_btn.setEnabled(False)
+            self.ollama_pull_status.setStyleSheet("color:#58a6ff; font-size:12px;")
+            self.ollama_pull_status.setText(
+                f"Pulling '{selected_model}' in the background… This may take a few minutes."
+            )
+            worker = OllamaPullWorker(selected_model, self)
+            self.ollama_pull_worker = worker
+            worker.pull_finished.connect(on_pull_finished)
+            worker.start()
+
+        pull_btn.clicked.connect(start_pull)
+
+        def connect_local_ai():
+            selected_model = self.ollama_model_combo.currentText().strip() or "gemma3:4b"
+            try:
+                save_provider_config(
+                    "ollama",
+                    enabled=True,
+                    model=selected_model,
+                    base_url="http://localhost:11434/v1",
+                    config_path=self.config_path,
+                )
+                ensure_ollama_light_chat_profile(self.config_path)
+                save_ui_settings(
+                    {"setup_wizard_completed": True},
+                    config_path=self.config_path,
+                )
+            except Exception as exc:
+                QMessageBox.warning(self, "Could Not Enable Local AI", str(exc))
+                return
+
+            parent = self.parent()
+            reload_fn = getattr(parent, "reload_providers_from_config", None)
+            if callable(reload_fn):
+                try:
+                    reload_fn()
+                except Exception:
+                    pass
+
+            QMessageBox.information(
+                self,
+                "Local AI Enabled",
+                f"Ollama is now connected and enabled with model '{selected_model}'.",
+            )
+            self.accept()
+
+        connect_btn.clicked.connect(connect_local_ai)
+        self.pages_stack.addWidget(scroll)
+
+
+class MemoryStatusEx(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_ulong),
+        ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+def get_system_ram_gb() -> float:
+    """Return total system RAM in GiB via Windows GlobalMemoryStatusEx with POSIX fallback."""
+    try:
+        status = MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(MemoryStatusEx)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return round(float(status.ullTotalPhys) / (1024 ** 3), 1)
+    except Exception:
+        pass
+    try:
+        return round(float(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / (1024 ** 3), 1)
+    except Exception:
+        return 8.0
+
+
+class OllamaPullWorker(QThread):
+    pull_finished = Signal(bool, str)
+
+    def __init__(self, model: str, parent=None):
+        super().__init__(parent)
+        self.model = model
+
+    def run(self):
+        try:
+            proc = subprocess.run(
+                ["ollama", "pull", self.model],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=900,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            output = (proc.stdout or proc.stderr or "").strip()
+            if output:
+                output = output[-800:]
+            if proc.returncode == 0:
+                self.pull_finished.emit(True, output or f"✓ Pulled '{self.model}' successfully.")
+            else:
+                self.pull_finished.emit(
+                    False,
+                    output or f"ollama pull exited with code {proc.returncode}",
+                )
+        except Exception as exc:
+            self.pull_finished.emit(False, str(exc))
+
+
+def ensure_ollama_light_chat_profile(config_path) -> None:
+    """Ensure 'ollama' is included in light_chat profile inside palace_config.json safely."""
+    path = Path(config_path or CONFIG_PATH)
+    try:
+        if not path.is_file():
+            return
+        config_data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if not isinstance(config_data, dict):
+        return
+
+    changed = False
+
+    def add_to_profile(profile):
+        nonlocal changed
+        if isinstance(profile, list):
+            if "ollama" not in profile:
+                profile.append("ollama")
+                changed = True
+        elif isinstance(profile, dict):
+            for list_key in ("providers", "squad", "members"):
+                if isinstance(profile.get(list_key), list):
+                    if "ollama" not in profile[list_key]:
+                        profile[list_key].append("ollama")
+                        changed = True
+                    return
+            providers = profile.get("providers")
+            if isinstance(providers, str):
+                vals = [v.strip() for v in providers.split(",") if v.strip()]
+                if "ollama" not in vals:
+                    vals.append("ollama")
+                    profile["providers"] = vals
+                    changed = True
+            elif isinstance(providers, dict):
+                if "ollama" not in providers:
+                    providers["ollama"] = True
+                    changed = True
+            elif "primary" in profile and not profile.get("primary"):
+                profile["primary"] = "ollama"
+                changed = True
+            elif providers is None and "primary" not in profile:
+                profile["providers"] = ["ollama"]
+                changed = True
+
+    def visit(node):
+        if isinstance(node, dict):
+            for k, v in list(node.items()):
+                if str(k).lower() == "light_chat":
+                    add_to_profile(v)
+                elif isinstance(v, (dict, list)):
+                    visit(v)
+        elif isinstance(node, list):
+            for item in node:
+                if isinstance(item, dict) and str(item.get("name", "")).lower() == "light_chat":
+                    add_to_profile(item)
+                elif isinstance(item, (dict, list)):
+                    visit(item)
+
+    visit(config_data)
+    if not changed:
+        return
+
+    tmp_path = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path.write_text(json.dumps(config_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 class SpendBillingDialog(QDialog):
