@@ -1157,8 +1157,16 @@ def _parse_generate_image_attrs(attr_str: str) -> dict[str, str]:
     return attrs
 
 
-def _fit_and_save_target_png(raw_bytes: bytes, out_path: Path, target_w: int, target_h: int) -> bool:
-    """Decode generated image bytes, perform aspect-preserving center crop + smooth Lanczos/bilinear scale
+def _fit_and_save_target_png(
+    raw_bytes: bytes,
+    out_path: Path,
+    target_w: int,
+    target_h: int,
+    *,
+    crop_offset_x: float = 0.0,
+    crop_offset_y: float = 0.0,
+) -> bool:
+    """Decode generated image bytes, perform aspect-preserving crop + smooth Lanczos/bilinear scale
     to exact (target_w, target_h), stamp 300 DPI print metadata (11811 dots/meter), and save PNG.
     """
     qimg = QImage()
@@ -1171,14 +1179,18 @@ def _fit_and_save_target_png(raw_bytes: bytes, out_path: Path, target_w: int, ta
     if (src_w, src_h) != (target_w, target_h):
         target_ratio = target_w / float(target_h)
         src_ratio = src_w / float(src_h)
+        ox = max(-1.0, min(1.0, float(crop_offset_x or 0.0)))
+        oy = max(-1.0, min(1.0, float(crop_offset_y or 0.0)))
         if abs(src_ratio - target_ratio) > 0.02:
             if src_ratio > target_ratio:
                 crop_w = int(round(src_h * target_ratio))
-                crop_x = max(0, (src_w - crop_w) // 2)
+                max_x = max(0, src_w - crop_w)
+                crop_x = max(0, min(max_x, int(round((max_x / 2.0) * (1.0 + ox)))))
                 qimg = qimg.copy(crop_x, 0, crop_w, src_h)
             else:
                 crop_h = int(round(src_w / target_ratio))
-                crop_y = max(0, (src_h - crop_h) // 2)
+                max_y = max(0, src_h - crop_h)
+                crop_y = max(0, min(max_y, int(round((max_y / 2.0) * (1.0 + oy)))))
                 qimg = qimg.copy(0, crop_y, src_w, crop_h)
         qimg = qimg.scaled(
             target_w,
@@ -1455,6 +1467,12 @@ def extract_rendered_image_paths_from_text(
     entries: list[tuple[str, Path]] = []
     for m in _GENERATE_IMAGE_TAG_PATTERN.finditer(scannable):
         attrs = _parse_generate_image_attrs(m.group(1))
+        explicit_p_str = (attrs.get("path") or "").strip()
+        if explicit_p_str:
+            explicit_p = Path(explicit_p_str)
+            if explicit_p.is_file():
+                entries.append(((attrs.get("title") or explicit_p.stem).strip(), explicit_p))
+                continue
         img_prompt = (attrs.get("prompt") or "").strip()
         if not img_prompt:
             continue
@@ -1604,6 +1622,239 @@ def _sleep_cancellable(seconds: float, cancel_event: Any = None) -> bool:
             time.sleep(slice_sec)
 
 
+_TEXT_OR_BANNER_PROMPT_RE = re.compile(
+    r'\b(?:text|title|headline|tagline|slogan|banner|cover|poster|logo|flyer|header|slide|deck|pitch|investor|label|caption|typography|wording|words?|letters?|signage|badge|card|thumbnail|watermark|subheading|subtitle)\b|["\u201c\u201d\'][^"\u201c\u201d\']{2,60}["\u201c\u201d\']',
+    re.IGNORECASE,
+)
+
+
+def _prompt_needs_text_or_banner_framing(prompt: str, target_w: int, target_h: int) -> bool:
+    aspect = target_w / float(max(1, target_h))
+    if aspect >= 1.55 or aspect <= 0.72:
+        return True
+    return bool(_TEXT_OR_BANNER_PROMPT_RE.search(prompt or ""))
+
+
+def _compute_crop_bleed_pct(native_ratio: float, target_ratio: float) -> tuple[str, int]:
+    if native_ratio <= 0 or target_ratio <= 0 or abs(native_ratio - target_ratio) <= 0.02:
+        return "", 0
+    if native_ratio < target_ratio:
+        per_edge = int(round((1.0 - (native_ratio / target_ratio)) * 50.0))
+        return "vertical", max(1, per_edge)
+    per_edge = int(round((1.0 - (target_ratio / native_ratio)) * 50.0))
+    return "horizontal", max(1, per_edge)
+
+
+def _build_framing_safe_prompt(base_prompt: str, target_w: int, target_h: int, native_ratio: float) -> str:
+    target_ratio = target_w / float(max(1, target_h))
+    cut_axis, cut_pct = _compute_crop_bleed_pct(native_ratio, target_ratio)
+    if not _prompt_needs_text_or_banner_framing(base_prompt, target_w, target_h) and cut_pct < 4:
+        return base_prompt
+    parts = [
+        base_prompt,
+        (
+            "FRAMING & SAFE ZONE: Keep all text, typography, logos, faces, and primary subjects "
+            "comfortably inside the central safe area with generous clean background margin on all four edges; "
+            "never let letters, words, or subjects touch or get clipped by the frame edges."
+        ),
+    ]
+    if cut_axis == "vertical" and cut_pct >= 4:
+        pad = min(35, cut_pct + 8)
+        parts.append(
+            f"Final output crops to {target_w}x{target_h}: leave at least {pad}% clean empty background bleed "
+            "at the TOP and BOTTOM edges with zero text or essential details near the top or bottom."
+        )
+    elif cut_axis == "horizontal" and cut_pct >= 4:
+        pad = min(35, cut_pct + 8)
+        parts.append(
+            f"Final output crops to {target_w}x{target_h}: leave at least {pad}% clean empty background bleed "
+            "at the LEFT and RIGHT edges with zero text or essential details near the sides."
+        )
+    return "\n\n".join(parts)
+
+
+def _should_run_image_framing_qc(
+    prompt: str,
+    target_w: int,
+    target_h: int,
+    is_low_quality: bool,
+    g_cfg: dict[str, Any] | None,
+) -> bool:
+    mode = str((g_cfg or {}).get("image_framing_qc") or "auto").strip().lower()
+    if mode == "off" or is_low_quality:
+        return False
+    if mode == "always":
+        return True
+    return max(target_w, target_h) >= 720 and _prompt_needs_text_or_banner_framing(prompt, target_w, target_h)
+
+
+def _parse_qc_json_response(raw_text: str) -> dict[str, Any] | None:
+    txt = (raw_text or "").strip()
+    if not txt:
+        return None
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\s*```$", "", txt)
+    try:
+        obj = json.loads(txt)
+    except Exception:
+        m = re.search(r"\{.*\}", txt, re.DOTALL)
+        if not m:
+            return None
+        try:
+            obj = json.loads(m.group(0))
+        except Exception:
+            return None
+    if not isinstance(obj, dict):
+        return None
+    ok_val = bool(obj.get("ok", True))
+    raw_edges = obj.get("clipped_edges") or []
+    if isinstance(raw_edges, str):
+        raw_edges = [raw_edges]
+    clipped_edges = [str(e).strip().lower() for e in raw_edges if str(e).strip()]
+    try:
+        sx = max(-1.0, min(1.0, float(obj.get("crop_shift_x", 0.0) or 0.0)))
+    except (TypeError, ValueError):
+        sx = 0.0
+    try:
+        sy = max(-1.0, min(1.0, float(obj.get("crop_shift_y", 0.0) or 0.0)))
+    except (TypeError, ValueError):
+        sy = 0.0
+    return {
+        "ok": ok_val,
+        "clipped_edges": clipped_edges,
+        "text_issue": str(obj.get("text_issue") or "").strip(),
+        "crop_shift_x": sx,
+        "crop_shift_y": sy,
+        "fix_directive": str(obj.get("fix_directive") or "").strip(),
+    }
+
+
+def _inspect_rendered_image_framing(
+    img_path: Path,
+    original_prompt: str,
+    target_w: int,
+    target_h: int,
+    *,
+    gemini_key: str | None = None,
+    openai_key: str | None = None,
+    openrouter_key: str | None = None,
+) -> dict[str, Any] | None:
+    try:
+        if not img_path.is_file():
+            return None
+        fsize = img_path.stat().st_size
+        if fsize <= 0 or fsize > 12 * 1024 * 1024:
+            return None
+        img_b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+    except OSError:
+        return None
+
+    rubric = (
+        f"You are a strict visual framing and typography QC inspector for a {target_w}x{target_h} graphic.\n"
+        f"Original request: {original_prompt[:1000]}\n\n"
+        "Inspect the attached image carefully and return JSON ONLY with these exact keys:\n"
+        '{"ok": true/false, "clipped_edges": ["top"|"bottom"|"left"|"right"], '
+        '"text_issue": "", "crop_shift_x": 0.0, "crop_shift_y": 0.0, "fix_directive": ""}\n\n'
+        "Rules:\n"
+        '- Set "ok": false if ANY text, letters, headline, tagline, logo, face, or primary subject is cut off at an edge, '
+        "touching or cramped within 2% of an edge, or if requested text is truncated or garbled.\n"
+        '- List affected edges in "clipped_edges" (empty list if ok).\n'
+        '- "crop_shift_x" (-1.0 left to +1.0 right) and "crop_shift_y" (-1.0 top to +1.0 bottom) indicate which way a crop '
+        "window should shift to rescue clipped content near an edge (0.0 if unknown or centered).\n"
+        '- If "ok": false, write a concise actionable "fix_directive" explaining what to zoom out, shrink, or recenter.\n'
+        "- Return raw JSON only with no markdown fences."
+    )
+
+    if gemini_key:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}"
+            payload = json.dumps({
+                "contents": [{"parts": [
+                    {"inlineData": {"mimeType": "image/png", "data": img_b64}},
+                    {"text": rubric},
+                ]}],
+                "generationConfig": {
+                    "temperature": 0.0,
+                    "responseMimeType": "application/json",
+                },
+            }).encode("utf-8")
+            req = urllib_request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+            with urllib_request.urlopen(req, timeout=25) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                parts = ((body.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+                txt = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
+                parsed = _parse_qc_json_response(txt)
+                if parsed is not None:
+                    return parsed
+        except Exception:
+            pass
+
+    if openai_key:
+        try:
+            payload = json.dumps({
+                "model": "gpt-4.1-mini",
+                "temperature": 0.0,
+                "response_format": {"type": "json_object"},
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": rubric},
+                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img_b64}"}},
+                    ],
+                }],
+            }).encode("utf-8")
+            req = urllib_request.Request(
+                "https://api.openai.com/v1/chat/completions",
+                data=payload,
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {openai_key}"},
+                method="POST",
+            )
+            with urllib_request.urlopen(req, timeout=25) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                txt = str((((body.get("choices") or [{}])[0]).get("message") or {}).get("content") or "")
+                parsed = _parse_qc_json_response(txt)
+                if parsed is not None:
+                    return parsed
+        except Exception:
+            pass
+
+    if openrouter_key:
+        try:
+            payload = json.dumps({
+                "model": "google/gemini-2.5-flash",
+                "temperature": 0.0,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": rubric},
+                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img_b64}"}},
+                    ],
+                }],
+            }).encode("utf-8")
+            req = urllib_request.Request(
+                "https://openrouter.ai/api/v1/chat/completions",
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {openrouter_key}",
+                    "HTTP-Referer": "https://fairybread.me",
+                    "X-Title": "Fairybread",
+                },
+                method="POST",
+            )
+            with urllib_request.urlopen(req, timeout=25) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                txt = str((((body.get("choices") or [{}])[0]).get("message") or {}).get("content") or "")
+                parsed = _parse_qc_json_response(txt)
+                if parsed is not None:
+                    return parsed
+        except Exception:
+            pass
+
+    return None
+
+
 def generate_ai_image_to_png(
     prompt: str,
     title: str = "ai_image",
@@ -1620,6 +1871,7 @@ def generate_ai_image_to_png(
     primary_retry_delays: tuple[float, ...] | None = None,
     cancel_event: Any = None,
     on_status: Callable[[str], None] | None = None,
+    error_out: list[str] | None = None,
 ) -> Path | None:
     """Return cached image or generate using configurable primary graphic AI + explicit fallback chain
     with optional native reference-image byte threading and 300 DPI atomic PNG save.
@@ -1679,7 +1931,7 @@ def generate_ai_image_to_png(
         if recent is not None:
             return recent
 
-    cache_key = f"{base_key}|{ref_hash}|v4"
+    cache_key = f"{base_key}|{ref_hash}|v5"
     digest = hashlib.sha1(cache_key.encode("utf-8", errors="replace")).hexdigest()[:10]
     safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", (title or "image").strip())[:24] or "image"
     out_path = get_generated_images_dir() / f"{safe_slug}_{target_w}x{target_h}_{digest}.png"
@@ -1689,26 +1941,55 @@ def generate_ai_image_to_png(
         return None
 
     aspect = target_w / float(max(1, target_h))
-    if aspect >= 1.55:
-        gemini_aspect = "16:9"
+    if aspect >= 2.05:
+        gemini_aspect = "21:9"
+        gemini_native_ratio = 21.0 / 9.0
         gpt_img_size = "1536x1024"
+        openai_native_ratio = 1536.0 / 1024.0
+        flux_w, flux_h = 1536, 640
+    elif aspect >= 1.55:
+        gemini_aspect = "16:9"
+        gemini_native_ratio = 16.0 / 9.0
+        gpt_img_size = "1536x1024"
+        openai_native_ratio = 1536.0 / 1024.0
         flux_w, flux_h = 1344, 768
     elif aspect >= 1.15:
         gemini_aspect = "4:3"
+        gemini_native_ratio = 4.0 / 3.0
         gpt_img_size = "1536x1024"
+        openai_native_ratio = 1536.0 / 1024.0
         flux_w, flux_h = 1344, 768
     elif aspect <= 0.65:
         gemini_aspect = "9:16"
+        gemini_native_ratio = 9.0 / 16.0
         gpt_img_size = "1024x1536"
+        openai_native_ratio = 1024.0 / 1536.0
         flux_w, flux_h = 768, 1344
     elif aspect <= 0.88:
         gemini_aspect = "3:4"
+        gemini_native_ratio = 3.0 / 4.0
         gpt_img_size = "1024x1536"
+        openai_native_ratio = 1024.0 / 1536.0
         flux_w, flux_h = 768, 1344
     else:
         gemini_aspect = "1:1"
+        gemini_native_ratio = 1.0
         gpt_img_size = "1024x1024"
+        openai_native_ratio = 1.0
         flux_w, flux_h = 1024, 1024
+
+    prompt_state: dict[str, str] = {"text": clean_prompt}
+    last_raw_capture: dict[str, Any] = {"bytes": None, "src_ratio": None}
+
+    def _save_captured(raw_bytes: bytes) -> bool:
+        q_probe = QImage()
+        if q_probe.loadFromData(raw_bytes) and q_probe.width() > 0 and q_probe.height() > 0:
+            last_raw_capture["bytes"] = raw_bytes
+            last_raw_capture["src_ratio"] = q_probe.width() / float(q_probe.height())
+        else:
+            last_raw_capture["bytes"] = None
+            last_raw_capture["src_ratio"] = None
+        return _fit_and_save_target_png(raw_bytes, out_path, target_w, target_h)
 
     cs = CredentialStore()
     gem_key = cs.get_api_key("gemini")
@@ -1764,7 +2045,7 @@ def generate_ai_image_to_png(
                 used_ref = True
             except OSError:
                 pass
-        parts.append({"text": clean_prompt})
+        parts.append({"text": _build_framing_safe_prompt(prompt_state["text"], target_w, target_h, gemini_native_ratio)})
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{gem_model}:generateContent?key={gem_key}"
             payload = json.dumps({
@@ -1787,7 +2068,7 @@ def generate_ai_image_to_png(
                         inline = part.get("inlineData") or part.get("inline_data")
                         if inline and inline.get("data"):
                             raw_bytes = base64.b64decode(inline["data"])
-                            if _fit_and_save_target_png(raw_bytes, out_path, target_w, target_h):
+                            if _save_captured(raw_bytes):
                                 return out_path, used_ref
             attempted_errors.append(f"{gem_model}: response contained no image bytes")
         except Exception as exc:
@@ -1803,11 +2084,12 @@ def generate_ai_image_to_png(
             return None, False
         oai_q = "low" if q_norm in {"low", "draft", "fast"} else ("medium" if q_norm in {"medium", "standard"} else "high")
         is_v26 = "2.6" in m_id
+        oai_prompt = _build_framing_safe_prompt(prompt_state["text"], target_w, target_h, openai_native_ratio)
         if valid_refs:
             try:
                 edit_fields: dict[str, str] = {
                     "model": m_id,
-                    "prompt": clean_prompt,
+                    "prompt": oai_prompt,
                     "n": "1",
                     "size": gpt_img_size,
                     "quality": oai_q,
@@ -1838,14 +2120,14 @@ def generate_ai_image_to_png(
                     b64_data = item0.get("b64_json")
                     if b64_data:
                         raw_bytes = base64.b64decode(b64_data)
-                        if _fit_and_save_target_png(raw_bytes, out_path, target_w, target_h):
+                        if _save_captured(raw_bytes):
                             return out_path, True
             except Exception as exc:
                 attempted_errors.append(f"{m_id}(edits): {_format_image_http_error(exc)}")
         try:
             gen_payload: dict[str, Any] = {
                 "model": m_id,
-                "prompt": clean_prompt,
+                "prompt": oai_prompt,
                 "n": 1,
                 "size": gpt_img_size,
                 "quality": oai_q,
@@ -1868,7 +2150,7 @@ def generate_ai_image_to_png(
                 b64_data = item0.get("b64_json")
                 if b64_data:
                     raw_bytes = base64.b64decode(b64_data)
-                    if _fit_and_save_target_png(raw_bytes, out_path, target_w, target_h):
+                    if _save_captured(raw_bytes):
                         return out_path, False
             attempted_errors.append(f"{m_id}: empty image payload")
         except Exception as exc:
@@ -1883,8 +2165,9 @@ def generate_ai_image_to_png(
         try:
             use_schnell = ("schnell" in flux_eng) or (is_low_quality and "dev" not in flux_eng)
             flux_model = "black-forest-labs/FLUX-1-schnell" if use_schnell else "black-forest-labs/FLUX-1-dev"
+            flux_prompt = _build_framing_safe_prompt(prompt_state["text"], target_w, target_h, flux_w / float(max(1, flux_h)))
             payload = json.dumps({
-                "prompt": clean_prompt,
+                "prompt": flux_prompt,
                 "width": flux_w,
                 "height": flux_h,
                 "num_inference_steps": 4 if use_schnell else 28,
@@ -1906,7 +2189,7 @@ def generate_ai_image_to_png(
                     if "," in b64_str:
                         b64_str = b64_str.split(",", 1)[1]
                     raw_bytes = base64.b64decode(b64_str)
-                    if _fit_and_save_target_png(raw_bytes, out_path, target_w, target_h):
+                    if _save_captured(raw_bytes):
                         return out_path, False
             attempted_errors.append(f"{flux_model}: empty images list")
         except Exception as exc:
@@ -1929,10 +2212,12 @@ def generate_ai_image_to_png(
             else:
                 clean_or_m = f"google/{clean_or_m}" if clean_or_m.startswith("gemini") else "google/gemini-3.1-flash-image"
         try:
-            content_parts: Any = clean_prompt
+            or_native_ratio = gemini_native_ratio if "gemini" in clean_or_m else openai_native_ratio
+            or_prompt = _build_framing_safe_prompt(prompt_state["text"], target_w, target_h, or_native_ratio)
+            content_parts: Any = or_prompt
             used_ref = False
             if valid_refs:
-                blocks: list[dict[str, Any]] = [{"type": "text", "text": clean_prompt}]
+                blocks: list[dict[str, Any]] = [{"type": "text", "text": or_prompt}]
                 for rp in valid_refs:
                     try:
                         b64_r = base64.b64encode(rp.read_bytes()).decode("ascii")
@@ -1948,6 +2233,7 @@ def generate_ai_image_to_png(
                 "model": clean_or_m,
                 "messages": [{"role": "user", "content": content_parts}],
                 "modalities": ["image", "text"],
+                "image_config": {"aspect_ratio": gemini_aspect},
             }).encode("utf-8")
             req = urllib_request.Request(
                 "https://openrouter.ai/api/v1/chat/completions",
@@ -1985,7 +2271,7 @@ def generate_ai_image_to_png(
                         raw_bytes = ir.read(15_000_000)
                 else:
                     continue
-                if _fit_and_save_target_png(raw_bytes, out_path, target_w, target_h):
+                if _save_captured(raw_bytes):
                     return out_path, used_ref
             attempted_errors.append(f"openrouter({clean_or_m}): empty images response")
         except Exception as exc:
@@ -2033,7 +2319,7 @@ def generate_ai_image_to_png(
             w_sd -= w_sd % 8
             h_sd -= h_sd % 8
             payload = {
-                "prompt": clean_prompt,
+                "prompt": _build_framing_safe_prompt(prompt_state["text"], target_w, target_h, w_sd / float(max(1, h_sd))),
                 "width": w_sd,
                 "height": h_sd,
                 "steps": 14 if is_low_quality else 24,
@@ -2060,7 +2346,7 @@ def generate_ai_image_to_png(
                 attempted_errors.append(f"sdwebui({base_url}): empty image payload")
                 return None, False
             raw_bytes = base64.b64decode(first)
-            if _fit_and_save_target_png(raw_bytes, out_path, target_w, target_h):
+            if _save_captured(raw_bytes):
                 return out_path, False
             attempted_errors.append(f"sdwebui({base_url}): could not decode returned PNG")
             return None, False
@@ -2098,9 +2384,10 @@ def generate_ai_image_to_png(
             h_lat = int(min(max(target_h, 64), 1344))
             w_lat -= w_lat % 8
             h_lat -= h_lat % 8
+            comfy_prompt = _build_framing_safe_prompt(prompt_state["text"], target_w, target_h, w_lat / float(max(1, h_lat)))
             workflow = {
                 "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": local_ckpt}},
-                "2": {"class_type": "CLIPTextEncode", "inputs": {"text": clean_prompt, "clip": ["1", 1]}},
+                "2": {"class_type": "CLIPTextEncode", "inputs": {"text": comfy_prompt, "clip": ["1", 1]}},
                 "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "text, watermark, logo, signature, blurry, low quality, deformed", "clip": ["1", 1]}},
                 "4": {"class_type": "EmptyLatentImage", "inputs": {"width": w_lat, "height": h_lat, "batch_size": 1}},
                 "5": {"class_type": "KSampler", "inputs": {
@@ -2108,7 +2395,7 @@ def generate_ai_image_to_png(
                     "positive": ["2", 0],
                     "negative": ["3", 0],
                     "latent_image": ["4", 0],
-                    "seed": abs(hash(clean_prompt)) % (2 ** 31),
+                    "seed": abs(hash(comfy_prompt)) % (2 ** 31),
                     "steps": 14 if is_low_quality else 24,
                     "cfg": 7.0,
                     "sampler_name": "euler",
@@ -2196,7 +2483,7 @@ def generate_ai_image_to_png(
                 timeout=120,
             ) as vr:
                 raw_bytes = vr.read(60_000_000)
-            if raw_bytes and _fit_and_save_target_png(raw_bytes, out_path, target_w, target_h):
+            if raw_bytes and _save_captured(raw_bytes):
                 return out_path, False
             attempted_errors.append(f"comfyui({base_url}): could not decode returned image")
             return None, False
@@ -2335,11 +2622,146 @@ def generate_ai_image_to_png(
                 img_cost_usd = emit_image_cost(billed_eng)
             except Exception:
                 pass
+
+            qc_badge_suffix = ""
+            if _should_run_image_framing_qc(clean_prompt, target_w, target_h, is_low_quality, g_cfg):
+                try:
+                    max_qc_retries = max(0, min(2, int(g_cfg.get("image_framing_qc_max_retries", 1))))
+                except (TypeError, ValueError):
+                    max_qc_retries = 1
+                is_cancelled = bool(
+                    cancel_event is not None
+                    and callable(getattr(cancel_event, "is_set", None))
+                    and cancel_event.is_set()
+                )
+                if max_qc_retries > 0 and not is_cancelled:
+                    if on_status is not None:
+                        try:
+                            on_status("Checking image framing & text safe-zone…")
+                        except Exception:
+                            pass
+                    or_key_qc = cs.get_api_key("openrouter")
+                    qc = _inspect_rendered_image_framing(
+                        out_path,
+                        clean_prompt,
+                        target_w,
+                        target_h,
+                        gemini_key=gem_key,
+                        openai_key=openai_key,
+                        openrouter_key=or_key_qc,
+                    )
+                    if qc and qc.get("ok") is False:
+                        salvaged_by_crop = False
+                        raw_cap = last_raw_capture.get("bytes")
+                        src_r = last_raw_capture.get("src_ratio")
+                        if raw_cap and src_r and abs(float(src_r) - aspect) > 0.02:
+                            sx = float(qc.get("crop_shift_x") or 0.0)
+                            sy = float(qc.get("crop_shift_y") or 0.0)
+                            edges = set(qc.get("clipped_edges") or [])
+                            if abs(sx) < 0.15:
+                                if "left" in edges and "right" not in edges:
+                                    sx = -0.85
+                                elif "right" in edges and "left" not in edges:
+                                    sx = 0.85
+                            if abs(sy) < 0.15:
+                                if "top" in edges and "bottom" not in edges:
+                                    sy = -0.85
+                                elif "bottom" in edges and "top" not in edges:
+                                    sy = 0.85
+                            if abs(sx) >= 0.15 or abs(sy) >= 0.15:
+                                prev_bytes = out_path.read_bytes()
+                                if _fit_and_save_target_png(
+                                    raw_cap,
+                                    out_path,
+                                    target_w,
+                                    target_h,
+                                    crop_offset_x=sx,
+                                    crop_offset_y=sy,
+                                ):
+                                    qc_crop = _inspect_rendered_image_framing(
+                                        out_path,
+                                        clean_prompt,
+                                        target_w,
+                                        target_h,
+                                        gemini_key=gem_key,
+                                        openai_key=openai_key,
+                                        openrouter_key=or_key_qc,
+                                    )
+                                    if qc_crop and qc_crop.get("ok") is True:
+                                        salvaged_by_crop = True
+                                        qc_badge_suffix = " +qc-crop"
+                                    else:
+                                        out_path.write_bytes(prev_bytes)
+
+                        if not salvaged_by_crop:
+                            prev_bytes = out_path.read_bytes()
+                            cur_qc = qc
+                            for retry_i in range(1, max_qc_retries + 1):
+                                if (
+                                    cancel_event is not None
+                                    and callable(getattr(cancel_event, "is_set", None))
+                                    and cancel_event.is_set()
+                                ):
+                                    break
+                                if on_status is not None:
+                                    try:
+                                        on_status(f"Visual QC caught clipped text/framing — auto-refining ({retry_i}/{max_qc_retries})…")
+                                    except Exception:
+                                        pass
+                                corr_parts = [
+                                    str(cur_qc.get("fix_directive") or "").strip(),
+                                    (f"Clipped edges: {', '.join(cur_qc['clipped_edges'])}." if cur_qc.get("clipped_edges") else ""),
+                                    (f"Text issue: {cur_qc['text_issue']}." if cur_qc.get("text_issue") else ""),
+                                ]
+                                correction = " ".join(p for p in corr_parts if p) or "Text or subject was clipped at the edges."
+                                prompt_state["text"] = (
+                                    f"{clean_prompt}\n\n"
+                                    f"CRITICAL FRAMING CORRECTION (PREVIOUS RENDER HAD CLIPPED EDGES/TEXT): {correction} "
+                                    "Zoom out noticeably, slightly reduce text size, and place ALL text, letters, logos, "
+                                    "and subjects strictly inside the central 70% safe box with generous empty margin on every edge."
+                                )
+                                retry_path, _retry_ref, retry_lbl = _run_engine(eng)
+                                if retry_path is not None:
+                                    try:
+                                        from cost_service import emit_image_cost
+                                        extra_qc_cost = emit_image_cost(retry_lbl)
+                                        if extra_qc_cost is not None:
+                                            img_cost_usd = (img_cost_usd or 0.0) + float(extra_qc_cost)
+                                    except Exception:
+                                        pass
+                                    qc_badge_suffix = " +qc-fixed"
+                                    prev_bytes = out_path.read_bytes()
+                                    if retry_i < max_qc_retries:
+                                        next_qc = _inspect_rendered_image_framing(
+                                            out_path,
+                                            clean_prompt,
+                                            target_w,
+                                            target_h,
+                                            gemini_key=gem_key,
+                                            openai_key=openai_key,
+                                            openrouter_key=or_key_qc,
+                                        )
+                                        if next_qc is None or next_qc.get("ok") is True:
+                                            break
+                                        cur_qc = next_qc
+                                    else:
+                                        break
+                                else:
+                                    out_path.write_bytes(prev_bytes)
+                                    break
+
+            if qc_badge_suffix:
+                badge_label += qc_badge_suffix
             _save_engine_badge(out_path, badge_label, cost_usd=img_cost_usd)
             _record_recent_render(base_key, out_path)
             return res_path
 
     _log_image_errors("all-engines-failed")
+    if error_out is not None:
+        if attempted_errors:
+            error_out.extend(attempted_errors)
+        else:
+            error_out.append("No image engine succeeded (check API keys or local server).")
     return None
 
 
@@ -2594,15 +3016,17 @@ def neutralize_intermediate_image_tags(text: str) -> str:
     return _GENERATE_VIDEO_TAG_PATTERN.sub(_neutralize, text)
 
 
-def prewarm_generated_images(
+def prewarm_generated_images_with_receipts(
     content: str,
     *,
     reference_image_paths: list[Path | str] | None = None,
+    per_tag_refs: dict[str, list[Path | str]] | None = None,
     cancel_event: Any = None,
     on_status: Callable[[str], None] | None = None,
-) -> list[Path]:
+) -> tuple[list[Path], list[dict[str, Any]]]:
     """Run on background worker thread before UI render: pre-generates real (non-backticked)
-    [GENERATE_IMAGE ...] tags and ```svg / [DRAW_SVG] blocks concurrently so UI rendering is instant.
+    [GENERATE_IMAGE ...] tags and ```svg / [DRAW_SVG] blocks concurrently and returns
+    (rendered_paths, structured_media_receipts).
     """
     unwrapped_text = _unwrap_real_image_tags(content or "")
     svg_results: list[Path] = []
@@ -2632,45 +3056,148 @@ def prewarm_generated_images(
         if v_path is not None and v_path.exists():
             svg_results.append(v_path)
 
-    specs: list[tuple[str, str, str, str, str, str]] = []
+    specs: list[tuple[str, str, str, str, str, str, str, str, str]] = []
     for match in _GENERATE_IMAGE_TAG_PATTERN.finditer(scannable):
         attrs = _parse_generate_image_attrs(match.group(1))
         img_prompt = attrs.get("prompt", "")
-        if not img_prompt:
+        explicit_path_str = (attrs.get("path") or "").strip()
+        if not img_prompt and not explicit_path_str:
             continue
         specs.append((
+            match.group(0),
             img_prompt,
-            attrs.get("title") or img_prompt[:40],
+            attrs.get("title") or (img_prompt[:40] if img_prompt else Path(explicit_path_str).stem),
             attrs.get("size") or attrs.get("preset") or "",
             attrs.get("quality") or "high",
             attrs.get("style") or "",
             attrs.get("model") or "",
+            explicit_path_str,
+            (attrs.get("ref") or "").strip(),
         ))
     if not specs:
-        return svg_results
+        return svg_results, []
 
-    def _run_one(sp: tuple[str, str, str, str, str, str]) -> Path | None:
-        img_prompt, img_title, img_size, img_quality, img_style, img_model = sp
-        return generate_ai_image_to_png(
-            img_prompt,
-            title=img_title,
-            size=img_size,
-            quality=img_quality,
-            style=img_style,
-            model=img_model,
-            allow_network=True,
-            reference_image_paths=reference_image_paths,
-            cancel_event=cancel_event,
-            on_status=on_status,
+    def _run_one(sp: tuple[str, str, str, str, str, str, str, str, str]) -> dict[str, Any]:
+        raw_tag, img_prompt, img_title, img_size, img_quality, img_style, img_model, explicit_p, ref_attr = sp
+        tag_refs = (
+            list(per_tag_refs[raw_tag])
+            if (per_tag_refs is not None and raw_tag in per_tag_refs)
+            else list(reference_image_paths or [])
         )
+        rec: dict[str, Any] = {
+            "tag": raw_tag,
+            "title": img_title,
+            "prompt": img_prompt,
+            "size": img_size,
+            "quality": img_quality,
+            "engine": img_model or "auto",
+            "ref_attr": ref_attr,
+            "bound_ref_paths": [str(p) for p in tag_refs if p],
+            "status": "failed",
+            "file_path": "",
+            "error_reason": "",
+        }
+        if explicit_p:
+            ep = Path(explicit_p)
+            if ep.is_file() and ep.stat().st_size > 0:
+                rec["status"] = "rendered"
+                rec["file_path"] = str(ep)
+                rec["engine"] = get_image_engine_badge(ep) or rec["engine"]
+                return rec
+        errs: list[str] = []
+        try:
+            out = generate_ai_image_to_png(
+                img_prompt,
+                title=img_title,
+                size=img_size,
+                quality=img_quality,
+                style=img_style,
+                model=img_model,
+                allow_network=True,
+                reference_image_paths=tag_refs or None,
+                cancel_event=cancel_event,
+                on_status=on_status,
+                error_out=errs,
+            )
+            if out is not None and Path(out).is_file() and Path(out).stat().st_size > 0:
+                p_obj = Path(out)
+                rec["status"] = "rendered"
+                rec["file_path"] = str(p_obj)
+                rec["engine"] = get_image_engine_badge(p_obj) or rec["engine"]
+            else:
+                rec["error_reason"] = "; ".join(errs[:2]) if errs else "Image engine returned no valid PNG file."
+        except Exception as exc:
+            rec["error_reason"] = f"{type(exc).__name__}: {str(exc) or 'unknown error'}"
+        return rec
 
     if len(specs) == 1:
-        res = _run_one(specs[0])
-        return svg_results + ([res] if res is not None else [])
+        receipts = [_run_one(specs[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(3, len(specs))) as pool:
+            receipts = list(pool.map(_run_one, specs))
 
-    with ThreadPoolExecutor(max_workers=min(3, len(specs))) as pool:
-        results = list(pool.map(_run_one, specs))
-    return svg_results + [p for p in results if p is not None]
+    rendered_imgs = [Path(r["file_path"]) for r in receipts if r.get("status") == "rendered" and r.get("file_path")]
+    return svg_results + rendered_imgs, receipts
+
+
+def stamp_verified_media_paths_in_text(text: str, receipts: list[dict[str, Any]]) -> str:
+    """Stamp verified on-disk `path="..."` into matching [GENERATE_IMAGE ...] tags so UI rendering
+    loads the exact generated PNG directly with zero cache-key drift.
+    """
+    if not text or not receipts:
+        return text or ""
+    by_tag: dict[str, str] = {}
+    by_prompt: dict[str, str] = {}
+    for rec in receipts:
+        if rec.get("status") != "rendered" or not rec.get("file_path"):
+            continue
+        fp = str(rec["file_path"])
+        if rec.get("tag"):
+            by_tag[str(rec["tag"])] = fp
+        pr = str(rec.get("prompt") or "").strip()
+        if pr and pr not in by_prompt:
+            by_prompt[pr] = fp
+    if not by_tag and not by_prompt:
+        return text
+
+    unwrapped = _unwrap_real_image_tags(text)
+
+    def _stamp(match: re.Match) -> str:
+        raw_m = match.group(0)
+        attrs = _parse_generate_image_attrs(match.group(1))
+        if attrs.get("path") and Path(attrs["path"]).is_file():
+            return raw_m
+        verified = by_tag.get(raw_m) or by_prompt.get((attrs.get("prompt") or "").strip())
+        if not verified or not Path(verified).is_file():
+            return raw_m
+        attrs["path"] = Path(verified).as_posix()
+        return _format_canonical_media_tag("GENERATE_IMAGE", attrs) or raw_m
+
+    return _GENERATE_IMAGE_TAG_PATTERN.sub(_stamp, unwrapped)
+
+
+def prewarm_generated_images(
+    content: str,
+    *,
+    reference_image_paths: list[Path | str] | None = None,
+    per_tag_refs: dict[str, list[Path | str]] | None = None,
+    cancel_event: Any = None,
+    on_status: Callable[[str], None] | None = None,
+    receipts_out: list[dict[str, Any]] | None = None,
+) -> list[Path]:
+    """Run on background worker thread before UI render: pre-generates real (non-backticked)
+    [GENERATE_IMAGE ...] tags and ```svg / [DRAW_SVG] blocks concurrently so UI rendering is instant.
+    """
+    paths, receipts = prewarm_generated_images_with_receipts(
+        content,
+        reference_image_paths=reference_image_paths,
+        per_tag_refs=per_tag_refs,
+        cancel_event=cancel_event,
+        on_status=on_status,
+    )
+    if receipts_out is not None:
+        receipts_out.extend(receipts)
+    return paths
 
 
 def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
@@ -2748,6 +3275,7 @@ def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
                 f'<div style="color:{txt_muted}; font-size:11.5px; font-weight:600; margin-bottom:6px;">'
                 f'🖼 {esc_title} &nbsp;·&nbsp; '
                 f'<a href="open-img:{esc_path}" style="color:#0969da; text-decoration:none;">🔍 View Full Size</a> &nbsp;·&nbsp; '
+                f'<a href="tweak-img:{esc_path}" style="color:#a855f7; text-decoration:none;">[ ✎ Tweak ]</a> &nbsp;·&nbsp; '
                 f'<a href="save-file:{esc_path}" style="color:#1a7f37; text-decoration:none;">💾 Download / Save As…</a> &nbsp;·&nbsp; '
                 f'<a href="reveal-file:{esc_path}" style="color:#0969da; text-decoration:none;">📂 Show in Folder</a> &nbsp;·&nbsp; '
                 f'<a href="delete-file:{esc_path}" style="color:#cf222e; text-decoration:none;">🗑 Delete</a>'
@@ -2866,6 +3394,7 @@ def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
                 f'🎨 {esc_title} &nbsp;<span style="color:{txt_muted};">({esc_size})</span> &nbsp;·&nbsp; '
                 f'{promote_link}'
                 f'<a href="open-img:{esc_path}" style="color:#3b82f6; text-decoration:none;">🔍 View Full Size</a> &nbsp;·&nbsp; '
+                f'<a href="tweak-img:{esc_path}" style="color:#a855f7; text-decoration:none;">[ ✎ Tweak ]</a> &nbsp;·&nbsp; '
                 f'<a href="save-file:{esc_path}" style="color:#22c55e; text-decoration:none;">💾 Download / Save As…</a> &nbsp;·&nbsp; '
                 f'<a href="reveal-file:{esc_path}" style="color:#58a6ff; text-decoration:none;">📂 Show in Folder</a> &nbsp;·&nbsp; '
                 f'<a href="delete-file:{esc_path}" style="color:#f85149; text-decoration:none;">🗑 Delete</a>'

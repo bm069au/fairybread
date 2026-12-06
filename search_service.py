@@ -33,8 +33,13 @@ _START_AUTOPATCH_RE = re.compile(
     re.IGNORECASE,
 )
 
-_INLINE_COMMAND_RE = re.compile(
-    r"(?:^|(?<=\s))/(code|tangent|fullrender|single|searchd|deepsearch|searchm|msearch|search)(?=\b|\s|$|[.,!?;:])",
+_LEADING_INLINE_CMD_RE = re.compile(
+    r"^\s*/(code|tangent|fullrender|single|searchd|deepsearch|searchm|msearch|search)(?=\b|\s|$|[.,!?;:])",
+    re.IGNORECASE,
+)
+
+_TRAILING_INLINE_CMD_RE = re.compile(
+    r"\s+/(code|tangent|fullrender|single|searchd|deepsearch|searchm|msearch|search)(?=\b|\s|$|[.,!?;:])(?:\s*[.,!?;:])?\s*$",
     re.IGNORECASE,
 )
 
@@ -309,12 +314,26 @@ def parse_turn_commands(
 
     raw_user_part = user_part
     start_slash_autopatch = bool(_START_AUTOPATCH_RE.search(user_part))
+    start_slash_fullrender = bool(re.match(r"^\s*/(?:fullrender|single)\b", raw_user_part, re.IGNORECASE))
     if start_slash_autopatch:
         found_cmds.add("autopatch")
         user_part = _START_AUTOPATCH_RE.sub("", user_part).lstrip(" :,-")
 
-    cleaned_user = _INLINE_COMMAND_RE.sub(_strip_cmd, user_part).strip()
-    cleaned_user = re.sub(r"[ \t]{2,}", " ", cleaned_user).strip(" ,;:-")
+    cleaned_user = user_part
+    while True:
+        lm = _LEADING_INLINE_CMD_RE.match(cleaned_user)
+        if not lm:
+            break
+        _strip_cmd(lm)
+        cleaned_user = cleaned_user[lm.end():].lstrip(" :,-")
+    while True:
+        tm = _TRAILING_INLINE_CMD_RE.search(cleaned_user)
+        if not tm:
+            break
+        _strip_cmd(tm)
+        cleaned_user = cleaned_user[:tm.start()].rstrip(" ,;:-")
+
+    cleaned_user = re.sub(r"[ \t]{2,}", " ", cleaned_user.strip()).strip(" ,;:-")
     if found_cmds:
         cleaned_user = re.sub(
             r"(?:\s+\b(?:and|then|with|to|please|now))+\s*$",
@@ -334,6 +353,8 @@ def parse_turn_commands(
     include_code = autopatch or ("code" in found_cmds)
     tangent = "tangent" in found_cmds
     full_render = bool(found_cmds & {"fullrender", "single"})
+    if full_render and not start_slash_fullrender and bool(_READ_ONLY_ADVISORY_RE.search(raw_user_part)):
+        full_render = False
 
     if found_cmds & {"searchd", "deepsearch"}:
         resolved_depth = "deep"
@@ -381,11 +402,11 @@ def parse_search_command(
             return "moderate", rest
         return "light", rest
 
-    # Check inline /searchd, /searchm, /search anywhere in the text
-    inline_m = re.search(r"(?:^|(?<=\s))/(searchd|deepsearch|searchm|msearch|search)\b", raw, re.IGNORECASE)
+    # Check trailing /searchd, /searchm, /search at end of text (ignore mid-sentence prose mentions)
+    inline_m = re.search(r"(?:\s+)/(searchd|deepsearch|searchm|msearch|search)(?:\s*[.,!?;:])?\s*$", raw, re.IGNORECASE)
     if inline_m:
         icmd = inline_m.group(1).lower()
-        cleaned = re.sub(r"(?:^|(?<=\s))/(?:searchd|deepsearch|searchm|msearch|search)\b\s*", "", raw, flags=re.IGNORECASE).strip() or raw
+        cleaned = raw[:inline_m.start()].strip() or raw
         if icmd in {"searchd", "deepsearch"}:
             return "deep", cleaned
         if icmd in {"searchm", "msearch"}:

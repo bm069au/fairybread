@@ -5,6 +5,7 @@ from array import array
 from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import json
 import logging
@@ -174,6 +175,34 @@ def _cosine_sim_bytes(blob_a: bytes, blob_b: bytes) -> float:
     aa.frombytes(blob_a)
     ab.frombytes(blob_b)
     return max(0.0, float(sum(x * y for x, y in zip(aa, ab))))
+
+
+def _extract_quoted_visual_text(prompt: str, title: str = "") -> str:
+    """Extract quoted signage, headlines, or labels from visual prompts/titles."""
+    combined = f"{title or ''}\n{prompt or ''}"
+    found: list[str] = []
+    seen: set[str] = set()
+    for m in re.finditer(r"""(?<!\w)(['"])([^\n'"]{2,80})\1""", combined):
+        txt = re.sub(r"\s+", " ", m.group(2)).strip()
+        if not txt or txt.lower() in seen:
+            continue
+        if txt.lower().startswith(("http://", "https://", "c:/", "e:/")):
+            continue
+        seen.add(txt.lower())
+        found.append(txt)
+    return " | ".join(found)[:240]
+
+
+def _infer_draft_index(title: str) -> int:
+    """Extract draft/option number (e.g. 'Draft 2 - ...' -> 2) from an asset title."""
+    m = re.search(r"\b(?:draft|option|concept)\s*#?\s*(\d{1,2})\b", title or "", re.IGNORECASE)
+    if not m:
+        return 0
+    try:
+        val = int(m.group(1))
+        return val if 1 <= val <= 99 else 0
+    except (TypeError, ValueError):
+        return 0
 
 
 def _has_opposite_polarity(text_a: str, text_b: str) -> bool:
@@ -371,6 +400,62 @@ class SQLiteMemoryIndex:
                 );
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS media_assets (
+                    asset_id TEXT PRIMARY KEY,
+                    origin TEXT NOT NULL DEFAULT 'generated',
+                    session_id TEXT NOT NULL DEFAULT '',
+                    message_id TEXT NOT NULL DEFAULT '',
+                    file_path TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    prompt TEXT NOT NULL DEFAULT '',
+                    size TEXT NOT NULL DEFAULT '',
+                    engine TEXT NOT NULL DEFAULT '',
+                    parent_asset_id TEXT NOT NULL DEFAULT '',
+                    parent_asset_ids TEXT NOT NULL DEFAULT '[]',
+                    batch_id TEXT NOT NULL DEFAULT '',
+                    draft_index INTEGER NOT NULL DEFAULT 0,
+                    extracted_text TEXT NOT NULL DEFAULT '',
+                    is_pinned INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            existing_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(media_assets);").fetchall()
+            }
+            for col_name, col_def in (
+                ("parent_asset_ids", "TEXT NOT NULL DEFAULT '[]'"),
+                ("batch_id", "TEXT NOT NULL DEFAULT ''"),
+                ("draft_index", "INTEGER NOT NULL DEFAULT 0"),
+                ("extracted_text", "TEXT NOT NULL DEFAULT ''"),
+                ("is_pinned", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE media_assets ADD COLUMN {col_name} {col_def};")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_media_assets_session ON media_assets(session_id, created_at DESC);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_media_assets_path ON media_assets(file_path, origin);"
+            )
+            try:
+                conn.execute(
+                    """
+                    CREATE VIRTUAL TABLE IF NOT EXISTS media_assets_fts USING fts5(
+                        asset_id UNINDEXED,
+                        title,
+                        extracted_text,
+                        prompt,
+                        origin,
+                        tokenize='porter unicode61'
+                    );
+                    """
+                )
+            except sqlite3.Error:
+                pass
 
     def _ensure_vec_rows(self, conn: sqlite3.Connection, wing: str | None = None, batch_limit: int = 200) -> None:
         if wing:
@@ -644,6 +729,419 @@ class SQLiteMemoryIndex:
                 )
         except Exception:
             pass
+
+    def _upsert_media_fts(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        asset_id: str,
+        title: str,
+        extracted_text: str,
+        prompt: str,
+        origin: str,
+    ) -> None:
+        try:
+            conn.execute("DELETE FROM media_assets_fts WHERE asset_id = ?;", (asset_id,))
+            conn.execute(
+                "INSERT INTO media_assets_fts(asset_id, title, extracted_text, prompt, origin) VALUES (?, ?, ?, ?, ?);",
+                (asset_id, title or "", extracted_text or "", prompt or "", origin or ""),
+            )
+        except sqlite3.Error:
+            pass
+
+    @staticmethod
+    def _hydrate_media_row(row: Any) -> dict[str, Any]:
+        d = dict(row)
+        raw_pids = d.get("parent_asset_ids") or "[]"
+        try:
+            parsed_pids = json.loads(raw_pids) if isinstance(raw_pids, str) else list(raw_pids)
+        except Exception:
+            parsed_pids = []
+        clean_pids = [str(x).strip() for x in parsed_pids if str(x).strip()]
+        if not clean_pids and str(d.get("parent_asset_id") or "").strip():
+            clean_pids = [str(d["parent_asset_id"]).strip()]
+        d["parent_asset_ids"] = clean_pids
+        d["is_pinned"] = bool(int(d.get("is_pinned") or 0))
+        d["draft_index"] = int(d.get("draft_index") or 0)
+        return d
+
+    def register_media_asset(
+        self,
+        file_path: str | Path,
+        *,
+        origin: str = "generated",
+        session_id: str = "",
+        message_id: str = "",
+        title: str = "",
+        prompt: str = "",
+        size: str = "",
+        engine: str = "",
+        parent_asset_id: str = "",
+        parent_asset_ids: list[str] | None = None,
+        batch_id: str = "",
+        draft_index: int = 0,
+        extracted_text: str = "",
+        is_pinned: bool | None = None,
+    ) -> str:
+        raw_p = str(file_path or "").strip()
+        if not raw_p:
+            return ""
+        try:
+            norm_p = str(Path(raw_p).resolve())
+        except OSError:
+            norm_p = raw_p
+        clean_origin = "upload" if str(origin or "").strip().lower() == "upload" else "generated"
+        clean_title = str(title or "")[:160]
+        clean_prompt = str(prompt or "")[:1200]
+        merged_pids = list(
+            dict.fromkeys(
+                [str(x).strip()[:40] for x in ([*(parent_asset_ids or []), parent_asset_id]) if str(x).strip()]
+            )
+        )[:4]
+        primary_parent = merged_pids[0] if merged_pids else ""
+        pids_json = json.dumps(merged_pids)
+        eff_batch = str(batch_id or "")[:40]
+        eff_draft_idx = int(draft_index or _infer_draft_index(clean_title) or 0)
+        eff_extracted = (str(extracted_text or "").strip() or _extract_quoted_visual_text(clean_prompt, clean_title))[:240]
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM media_assets WHERE file_path = ? AND origin = ? LIMIT 1;",
+                (norm_p, clean_origin),
+            ).fetchone()
+            if existing is not None:
+                aid = str(existing["asset_id"])
+                ex_dict = dict(existing)
+                fin_title = clean_title or str(ex_dict.get("title") or "")
+                fin_prompt = clean_prompt or str(ex_dict.get("prompt") or "")
+                fin_extracted = eff_extracted or str(ex_dict.get("extracted_text") or "")
+                fin_draft = eff_draft_idx or int(ex_dict.get("draft_index") or 0)
+                fin_pids_json = pids_json if merged_pids else str(ex_dict.get("parent_asset_ids") or "[]")
+                fin_parent = primary_parent or str(ex_dict.get("parent_asset_id") or "")
+                fin_batch = eff_batch or str(ex_dict.get("batch_id") or "")
+                fin_pinned = (1 if is_pinned else 0) if is_pinned is not None else int(ex_dict.get("is_pinned") or 0)
+                conn.execute(
+                    """
+                    UPDATE media_assets
+                    SET session_id = CASE WHEN session_id = '' THEN ? ELSE session_id END,
+                        message_id = CASE WHEN message_id = '' THEN ? ELSE message_id END,
+                        title = ?,
+                        prompt = ?,
+                        size = CASE WHEN ? != '' THEN ? ELSE size END,
+                        engine = CASE WHEN ? != '' THEN ? ELSE engine END,
+                        parent_asset_id = ?,
+                        parent_asset_ids = ?,
+                        batch_id = ?,
+                        draft_index = ?,
+                        extracted_text = ?,
+                        is_pinned = ?
+                    WHERE asset_id = ?;
+                    """,
+                    (
+                        str(session_id or ""),
+                        str(message_id or ""),
+                        fin_title,
+                        fin_prompt,
+                        str(size or ""), str(size or ""),
+                        str(engine or ""), str(engine or ""),
+                        fin_parent,
+                        fin_pids_json,
+                        fin_batch,
+                        fin_draft,
+                        fin_extracted,
+                        fin_pinned,
+                        aid,
+                    ),
+                )
+                self._upsert_media_fts(
+                    conn,
+                    asset_id=aid,
+                    title=fin_title,
+                    extracted_text=fin_extracted,
+                    prompt=fin_prompt,
+                    origin=clean_origin,
+                )
+                return aid
+            aid = f"img_{uuid4().hex[:8]}"
+            conn.execute(
+                """
+                INSERT INTO media_assets(
+                    asset_id, origin, session_id, message_id, file_path,
+                    title, prompt, size, engine, parent_asset_id,
+                    parent_asset_ids, batch_id, draft_index, extracted_text, is_pinned,
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    aid,
+                    clean_origin,
+                    str(session_id or ""),
+                    str(message_id or ""),
+                    norm_p,
+                    clean_title,
+                    clean_prompt,
+                    str(size or "")[:40],
+                    str(engine or "")[:80],
+                    primary_parent,
+                    pids_json,
+                    eff_batch,
+                    eff_draft_idx,
+                    eff_extracted,
+                    (1 if is_pinned else 0) if is_pinned is not None else 0,
+                    now_iso,
+                ),
+            )
+            self._upsert_media_fts(
+                conn,
+                asset_id=aid,
+                title=clean_title,
+                extracted_text=eff_extracted,
+                prompt=clean_prompt,
+                origin=clean_origin,
+            )
+            return aid
+
+    def set_media_asset_pinned(self, asset_id: str, pinned: bool = True) -> bool:
+        clean_id = str(asset_id or "").strip()
+        if not clean_id:
+            return False
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE media_assets SET is_pinned = ? WHERE asset_id = ?;",
+                (1 if pinned else 0, clean_id),
+            )
+            return cur.rowcount > 0
+
+    def get_media_asset(self, asset_id: str) -> dict[str, Any] | None:
+        clean_id = str(asset_id or "").strip()
+        if not clean_id:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM media_assets WHERE asset_id = ? LIMIT 1;",
+                (clean_id,),
+            ).fetchone()
+            return self._hydrate_media_row(row) if row is not None else None
+
+    def list_recent_media_assets(
+        self,
+        *,
+        session_id: str = "",
+        limit: int = 12,
+        include_other_sessions: bool = False,
+    ) -> list[dict[str, Any]]:
+        lim = max(1, min(50, int(limit or 12)))
+        sid = str(session_id or "").strip()
+        out: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        with self._connect() as conn:
+            if sid:
+                rows = conn.execute(
+                    "SELECT * FROM media_assets WHERE session_id = ? ORDER BY rowid DESC LIMIT ?;",
+                    (sid, lim * 3),
+                ).fetchall()
+                if include_other_sessions and len(rows) < lim:
+                    extra_rows = conn.execute(
+                        "SELECT * FROM media_assets WHERE session_id != ? ORDER BY rowid DESC LIMIT ?;",
+                        (sid, lim * 3),
+                    ).fetchall()
+                    rows = list(rows) + list(extra_rows)
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM media_assets ORDER BY rowid DESC LIMIT ?;",
+                    (lim * 3,),
+                ).fetchall()
+            for r in rows:
+                d = self._hydrate_media_row(r)
+                aid = str(d.get("asset_id") or "")
+                fp = str(d.get("file_path") or "")
+                if not aid or aid in seen_ids or not fp or not Path(fp).is_file():
+                    continue
+                seen_ids.add(aid)
+                out.append(d)
+                if len(out) >= lim:
+                    break
+        return out
+
+    def list_pinned_media_assets(self, *, limit: int = 4) -> list[dict[str, Any]]:
+        lim = max(1, min(20, int(limit or 4)))
+        out: list[dict[str, Any]] = []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM media_assets WHERE is_pinned = 1 ORDER BY rowid DESC LIMIT ?;",
+                (lim * 3,),
+            ).fetchall()
+            for r in rows:
+                d = self._hydrate_media_row(r)
+                fp = str(d.get("file_path") or "")
+                if fp and Path(fp).is_file():
+                    out.append(d)
+                    if len(out) >= lim:
+                        break
+        return out
+
+    def search_past_media_assets(
+        self,
+        query: str,
+        *,
+        exclude_session_id: str = "",
+        limit: int = 4,
+    ) -> list[dict[str, Any]]:
+        lim = max(1, min(20, int(limit or 4)))
+        tokens = [
+            tok.lower()
+            for tok in _WORD_RE.findall(query or "")
+            if len(tok) >= 3 and tok.lower() not in _STOPWORDS
+        ][:8]
+        if not tokens:
+            return []
+        ex_sid = str(exclude_session_id or "").strip()
+        out: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        with self._connect() as conn:
+            # Ensure older rows created before FTS5 upgrade are searchable
+            try:
+                cnt_main = conn.execute("SELECT COUNT(*) FROM media_assets;").fetchone()[0]
+                cnt_fts = conn.execute("SELECT COUNT(*) FROM media_assets_fts;").fetchone()[0]
+                if cnt_main > cnt_fts:
+                    missing = conn.execute(
+                        "SELECT asset_id, title, extracted_text, prompt, origin FROM media_assets "
+                        "WHERE asset_id NOT IN (SELECT asset_id FROM media_assets_fts);"
+                    ).fetchall()
+                    for mr in missing:
+                        self._upsert_media_fts(
+                            conn,
+                            asset_id=str(mr["asset_id"]),
+                            title=str(mr["title"] or ""),
+                            extracted_text=str(mr["extracted_text"] or ""),
+                            prompt=str(mr["prompt"] or ""),
+                            origin=str(mr["origin"] or ""),
+                        )
+            except sqlite3.Error:
+                pass
+
+            rows: list[Any] = []
+            fts_expr = " OR ".join(f'"{tok.replace(chr(34), "")}"' for tok in tokens)
+            try:
+                if ex_sid:
+                    rows = conn.execute(
+                        """
+                        SELECT m.*
+                        FROM media_assets_fts f
+                        JOIN media_assets m ON m.asset_id = f.asset_id
+                        WHERE media_assets_fts MATCH ? AND m.session_id != ?
+                        ORDER BY bm25(media_assets_fts), m.rowid DESC
+                        LIMIT ?;
+                        """,
+                        (fts_expr, ex_sid, lim * 3),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT m.*
+                        FROM media_assets_fts f
+                        JOIN media_assets m ON m.asset_id = f.asset_id
+                        WHERE media_assets_fts MATCH ?
+                        ORDER BY bm25(media_assets_fts), m.rowid DESC
+                        LIMIT ?;
+                        """,
+                        (fts_expr, lim * 3),
+                    ).fetchall()
+            except sqlite3.Error:
+                rows = []
+
+            if not rows:
+                like_clauses = " OR ".join(
+                    "(LOWER(title) LIKE ? OR LOWER(extracted_text) LIKE ? OR LOWER(prompt) LIKE ?)"
+                    for _ in tokens
+                )
+                params: list[Any] = []
+                for tok in tokens:
+                    pat = f"%{tok}%"
+                    params.extend([pat, pat, pat])
+                sql = f"SELECT * FROM media_assets WHERE ({like_clauses})"
+                if ex_sid:
+                    sql += " AND session_id != ?"
+                    params.append(ex_sid)
+                sql += " ORDER BY rowid DESC LIMIT ?;"
+                params.append(lim * 3)
+                rows = conn.execute(sql, params).fetchall()
+
+            for r in rows:
+                d = self._hydrate_media_row(r)
+                aid = str(d.get("asset_id") or "")
+                fp = str(d.get("file_path") or "")
+                if not aid or aid in seen or not fp or not Path(fp).is_file():
+                    continue
+                seen.add(aid)
+                out.append(d)
+                if len(out) >= lim:
+                    break
+        return out
+
+    @staticmethod
+    def _format_manifest_line(it: dict[str, Any], *, rich: bool = True) -> str:
+        aid = it.get("asset_id", "")
+        orig = it.get("origin", "generated")
+        ttl = (it.get("title") or Path(str(it.get("file_path") or "image")).name)[:64]
+        sz = it.get("size") or ""
+        d_idx = int(it.get("draft_index") or 0)
+        d_tag = f", draft#{d_idx}" if d_idx > 0 else ""
+        meta = f"{orig}{', ' + sz if sz else ''}{d_tag}"
+        ext = str(it.get("extracted_text") or "").strip()
+        ext_bit = f' text="{ext}"' if ext else ""
+        pr = re.sub(r"\s+", " ", str(it.get("prompt") or "")).strip()[:180] if rich else ""
+        pr_bit = f" — {pr}" if pr else ""
+        return f"- {aid} [{meta}]: {ttl}{ext_bit}{pr_bit}"
+
+    def format_media_assets_manifest(
+        self,
+        *,
+        session_id: str = "",
+        limit: int = 10,
+        past_query: str = "",
+        include_past_matches: bool = False,
+        include_pinned: bool = True,
+    ) -> str:
+        cur_items = self.list_recent_media_assets(
+            session_id=session_id,
+            limit=limit,
+            include_other_sessions=False,
+        )
+        seen_ids: set[str] = {str(it.get("asset_id") or "") for it in cur_items if it.get("asset_id")}
+        sections: list[str] = []
+        if cur_items:
+            cur_lines = [
+                self._format_manifest_line(it, rich=(idx < 4))
+                for idx, it in enumerate(cur_items)
+            ]
+            sections.append("[CURRENT CHAT MEDIA ASSETS]:\n" + "\n".join(cur_lines))
+
+        if include_pinned:
+            pinned_items = [
+                it for it in self.list_pinned_media_assets(limit=4)
+                if str(it.get("asset_id") or "") not in seen_ids
+            ]
+            if pinned_items:
+                for it in pinned_items:
+                    seen_ids.add(str(it.get("asset_id") or ""))
+                sections.append(
+                    "[PINNED BRAND / FAVORITE ASSETS]:\n"
+                    + "\n".join(self._format_manifest_line(it, rich=True) for it in pinned_items)
+                )
+
+        if include_past_matches and (past_query or "").strip():
+            past_items = [
+                it for it in self.search_past_media_assets(past_query, exclude_session_id=session_id, limit=4)
+                if str(it.get("asset_id") or "") not in seen_ids
+            ]
+            if past_items:
+                sections.append(
+                    "[MATCHED PAST PALACE ASSETS (OTHER CHATS)]:\n"
+                    + "\n".join(self._format_manifest_line(it, rich=True) for it in past_items)
+                )
+
+        return "\n\n".join(sections)
 
     def search(
         self,
@@ -1363,6 +1861,93 @@ class MemoryService:
             except Exception:
                 continue
         return added
+
+    def register_media_asset(
+        self,
+        file_path: str | Path,
+        *,
+        origin: str = "generated",
+        session_id: str = "",
+        message_id: str = "",
+        title: str = "",
+        prompt: str = "",
+        size: str = "",
+        engine: str = "",
+        parent_asset_id: str = "",
+        parent_asset_ids: list[str] | None = None,
+        batch_id: str = "",
+        draft_index: int = 0,
+        extracted_text: str = "",
+        is_pinned: bool | None = None,
+    ) -> str:
+        return self.index.register_media_asset(
+            file_path,
+            origin=origin,
+            session_id=session_id,
+            message_id=message_id,
+            title=title,
+            prompt=prompt,
+            size=size,
+            engine=engine,
+            parent_asset_id=parent_asset_id,
+            parent_asset_ids=parent_asset_ids,
+            batch_id=batch_id,
+            draft_index=draft_index,
+            extracted_text=extracted_text,
+            is_pinned=is_pinned,
+        )
+
+    def set_media_asset_pinned(self, asset_id: str, pinned: bool = True) -> bool:
+        return self.index.set_media_asset_pinned(asset_id, pinned=pinned)
+
+    def get_media_asset(self, asset_id: str) -> dict[str, Any] | None:
+        return self.index.get_media_asset(asset_id)
+
+    def list_recent_media_assets(
+        self,
+        *,
+        session_id: str = "",
+        limit: int = 12,
+        include_other_sessions: bool = False,
+    ) -> list[dict[str, Any]]:
+        return self.index.list_recent_media_assets(
+            session_id=session_id,
+            limit=limit,
+            include_other_sessions=include_other_sessions,
+        )
+
+    def list_pinned_media_assets(self, *, limit: int = 4) -> list[dict[str, Any]]:
+        return self.index.list_pinned_media_assets(limit=limit)
+
+    def search_past_media_assets(
+        self,
+        query: str,
+        *,
+        exclude_session_id: str = "",
+        limit: int = 4,
+    ) -> list[dict[str, Any]]:
+        return self.index.search_past_media_assets(
+            query,
+            exclude_session_id=exclude_session_id,
+            limit=limit,
+        )
+
+    def format_media_assets_manifest(
+        self,
+        *,
+        session_id: str = "",
+        limit: int = 10,
+        past_query: str = "",
+        include_past_matches: bool = False,
+        include_pinned: bool = True,
+    ) -> str:
+        return self.index.format_media_assets_manifest(
+            session_id=session_id,
+            limit=limit,
+            past_query=past_query,
+            include_past_matches=include_past_matches,
+            include_pinned=include_pinned,
+        )
 
     def search(self, query: str, *, project: str | None = None) -> MemorySearchResult:
         # Preserve direct subprocess path ONLY when unit tests explicitly mock subprocess.run

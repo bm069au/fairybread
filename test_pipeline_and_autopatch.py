@@ -4177,7 +4177,7 @@ class V092fConformanceWeatherAndIntegrityTests(unittest.TestCase):
         self.assertEqual(version_to_windows_4part("0.95"), "0.95.0.0")
         self.assertEqual(version_to_windows_4part("0.95a"), "0.95.1.0")
         self.assertEqual(version_to_windows_4part("0.95b"), "0.95.2.0")
-        self.assertEqual(FAIRYBREAD_WINDOWS_VERSION, "0.96.4.0")
+        self.assertEqual(FAIRYBREAD_WINDOWS_VERSION, "0.96.5.0")
         self.assertEqual(version_to_windows_4part("0.9.1a"), "0.9.1.1")
         self.assertFalse(DEFAULT_UI_SETTINGS["close_to_tray"])
         self.assertTrue((Path(__file__).with_name("PRIVACY.md")).is_file())
@@ -4760,8 +4760,8 @@ class V093ReleaseFeaturesTests(unittest.TestCase):
 
     def test_7_installer_iss_v093_and_update_only(self):
         iss = (Path(__file__).with_name("fairybread_setup.iss")).read_text(encoding="utf-8")
-        self.assertIn('AppDispVer "0.96d"', iss)
-        self.assertIn('AppWinVer "0.96.4.0"', iss)
+        self.assertIn('AppDispVer "0.96e"', iss)
+        self.assertIn('AppWinVer "0.96.5.0"', iss)
         self.assertIn("1. Update only (Recommended", iss)
         self.assertIn("/UPDATEONLY", iss)
         self.assertIn("ShouldAutoRelaunchUpdateOnly", iss)
@@ -5832,6 +5832,794 @@ class GraphicsOpenAIAndDeepChatProfileTests(unittest.TestCase):
             self.assertIsNotNone(out)
             self.assertEqual(attempts["n"], 3)
             self.assertEqual(len(statuses), 2)
+
+    def test_image_framing_bleed_crop_offset_and_vision_qc(self):
+        from PySide6.QtGui import QColor, QPainter
+        from palace_theme import (
+            _build_framing_safe_prompt,
+            _compute_crop_bleed_pct,
+            _fit_and_save_target_png,
+            _should_run_image_framing_qc,
+        )
+
+        # 1. Crop bleed & safe-zone prompt construction
+        axis, pct = _compute_crop_bleed_pct(1.5, 820.0 / 312.0)
+        self.assertEqual(axis, "vertical")
+        self.assertGreaterEqual(pct, 20)
+
+        banner_p = _build_framing_safe_prompt(
+            'Investor banner reading "FAIRYBREAD AI"',
+            820,
+            312,
+            1.5,
+        )
+        self.assertIn("FRAMING & SAFE ZONE", banner_p)
+        self.assertIn("TOP and BOTTOM edges", banner_p)
+
+        plain_sq = _build_framing_safe_prompt("A calm misty pine forest at dawn", 1024, 1024, 1.0)
+        self.assertEqual(plain_sq, "A calm misty pine forest at dawn")
+
+        # 2. _should_run_image_framing_qc gating (high-res banners/text yes; drafts or small plain art no)
+        self.assertTrue(_should_run_image_framing_qc("Investor banner with title", 1640, 856, False, {"image_framing_qc": "auto"}))
+        self.assertFalse(_should_run_image_framing_qc("Investor banner with title", 1640, 856, True, {"image_framing_qc": "auto"}))
+        self.assertFalse(_should_run_image_framing_qc("A red apple", 256, 256, False, {"image_framing_qc": "auto"}))
+        self.assertFalse(_should_run_image_framing_qc("Investor banner with title", 1640, 856, False, {"image_framing_qc": "off"}))
+
+        # 3. _fit_and_save_target_png crop_offset_y shifts window cleanly
+        tall = QImage(300, 200, QImage.Format.Format_ARGB32)
+        tall.fill(QColor(0, 0, 0))
+        painter = QPainter(tall)
+        painter.fillRect(0, 0, 300, 100, QColor(255, 0, 0))
+        painter.fillRect(0, 100, 300, 100, QColor(0, 0, 255))
+        painter.end()
+        from PySide6.QtCore import QBuffer, QIODevice
+        buf = QBuffer()
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        tall.save(buf, "PNG")
+        split_png = bytes(buf.data())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            top_out = root / "top_crop.png"
+            bot_out = root / "bot_crop.png"
+            self.assertTrue(_fit_and_save_target_png(split_png, top_out, 300, 100, crop_offset_y=-1.0))
+            self.assertTrue(_fit_and_save_target_png(split_png, bot_out, 300, 100, crop_offset_y=1.0))
+            top_img = QImage(str(top_out))
+            bot_img = QImage(str(bot_out))
+            self.assertGreater(top_img.pixelColor(150, 50).red(), 200)
+            self.assertGreater(bot_img.pixelColor(150, 50).blue(), 200)
+
+        # 4. Vision QC: (a) $0 crop-shift salvage (+qc-crop) and (b) bounded 1-retry auto-refine (+qc-fixed)
+        class _FakeResp:
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+            def read(self):
+                return self._raw
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        wide_sample = _make_sample_png_bytes(1536, 1024, 0xFF224466)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gen_dir = root / "generated_images"
+            gen_dir.mkdir()
+            cfg_path = root / "palace_config.json"
+            save_graphics_settings({"image_framing_qc": "auto", "image_framing_qc_max_retries": 1}, cfg_path)
+            loaded_g = load_graphics_settings(cfg_path)
+            self.assertEqual(loaded_g["image_framing_qc"], "auto")
+            self.assertEqual(loaded_g["image_framing_qc_max_retries"], 1)
+
+            # Case A: $0 crop-shift salvage without paying for a second image render
+            img_calls_a = {"n": 0}
+            qc_calls_a = {"n": 0}
+
+            def _urlopen_crop_salvage(req, timeout=75):
+                url = req.full_url
+                if "/v1/images/generations" in url:
+                    img_calls_a["n"] += 1
+                    return _FakeResp({"data": [{"b64_json": base64.b64encode(wide_sample).decode("ascii")}]})
+                if "generateContent" in url:
+                    qc_calls_a["n"] += 1
+                    verdict = (
+                        {"ok": False, "clipped_edges": ["top"], "text_issue": "Top line clipped", "crop_shift_x": 0.0, "crop_shift_y": -0.8, "fix_directive": "Shift crop up"}
+                        if qc_calls_a["n"] == 1
+                        else {"ok": True, "clipped_edges": [], "text_issue": "", "crop_shift_x": 0.0, "crop_shift_y": 0.0, "fix_directive": ""}
+                    )
+                    return _FakeResp({"candidates": [{"content": {"parts": [{"text": json.dumps(verdict)}]}}]})
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            with patch("palace_theme.get_generated_images_dir", return_value=gen_dir), \
+                 patch("palace_theme.CredentialStore", return_value=SimpleNamespace(get_api_key=lambda n: "k" if n in {"openai", "gemini"} else "")), \
+                 patch("palace_theme.urllib_request.urlopen", side_effect=_urlopen_crop_salvage), \
+                 patch("palace_config.load_graphics_settings", return_value=loaded_g):
+                out_a = generate_ai_image_to_png(
+                    'Investor banner with "FAIRYBREAD"',
+                    title="InvestorBannerSalvage",
+                    size="1640x856",
+                    quality="high",
+                    allow_network=True,
+                    primary_engine="gpt-image-2.6-sunburst",
+                )
+            self.assertIsNotNone(out_a)
+            self.assertEqual(img_calls_a["n"], 1)
+            self.assertEqual(qc_calls_a["n"], 2)
+            self.assertIn("+qc-crop", get_image_engine_badge(out_a))
+
+            # Case B: Bounded 1-retry auto-refine when crop shift does not resolve clipping
+            img_prompts_b: list[str] = []
+
+            def _urlopen_auto_refine(req, timeout=75):
+                url = req.full_url
+                if "/v1/images/generations" in url:
+                    body = json.loads(req.data.decode("utf-8"))
+                    img_prompts_b.append(body["prompt"])
+                    return _FakeResp({"data": [{"b64_json": base64.b64encode(wide_sample).decode("ascii")}]})
+                if "generateContent" in url:
+                    return _FakeResp({"candidates": [{"content": {"parts": [{"text": json.dumps({
+                        "ok": False,
+                        "clipped_edges": ["left", "right"],
+                        "text_issue": "Headline touches both sides",
+                        "crop_shift_x": 0.0,
+                        "crop_shift_y": 0.0,
+                        "fix_directive": "Zoom out 20% and reduce headline font size",
+                    })}]}}]})
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            with patch("palace_theme.get_generated_images_dir", return_value=gen_dir), \
+                 patch("palace_theme.CredentialStore", return_value=SimpleNamespace(get_api_key=lambda n: "k" if n in {"openai", "gemini"} else "")), \
+                 patch("palace_theme.urllib_request.urlopen", side_effect=_urlopen_auto_refine), \
+                 patch("palace_config.load_graphics_settings", return_value=loaded_g):
+                out_b = generate_ai_image_to_png(
+                    'Investor pitch deck cover banner "FAIRYBREAD AI"',
+                    title="InvestorBannerRefine",
+                    size="1024x1024",
+                    quality="high",
+                    allow_network=True,
+                    primary_engine="gpt-image-2.6-sunburst",
+                )
+            self.assertIsNotNone(out_b)
+            self.assertEqual(len(img_prompts_b), 2)
+            self.assertIn("CRITICAL FRAMING CORRECTION", img_prompts_b[1])
+            self.assertIn("Zoom out 20%", img_prompts_b[1])
+            self.assertIn("+qc-fixed", get_image_engine_badge(out_b))
+
+    def test_voice_avatar_always_on_top_is_optional_and_live_toggleable(self):
+        from PySide6.QtCore import Qt
+        from voice_service import DEFAULT_VOICE_SETTINGS, load_voice_settings
+        from voice_visualizer import VoiceAvatarStageWindow
+
+        app = QApplication.instance() or QApplication([])
+        self.assertFalse(DEFAULT_VOICE_SETTINGS["voice_avatar_always_on_top"])
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = load_voice_settings(Path(tmp) / "missing_cfg.json")
+            self.assertFalse(cfg["voice_avatar_always_on_top"])
+
+        win = VoiceAvatarStageWindow(None)
+        try:
+            self.assertFalse(win._always_on_top)
+            self.assertTrue(hasattr(win, "top_pin_btn"))
+            self.assertFalse(win.top_pin_btn.isChecked())
+            self.assertFalse(bool(win.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+
+            win.resize(600, 440)
+            win.move(120, 90)
+            win.show()
+            geom_before = win.geometry()
+
+            emitted: list[dict] = []
+            win.settings_changed.connect(emitted.append)
+
+            win.top_pin_btn.click()
+            app.processEvents()
+            self.assertTrue(win._always_on_top)
+            self.assertTrue(win.top_pin_btn.isChecked())
+            self.assertTrue(bool(win.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+            self.assertEqual(emitted[-1], {"voice_avatar_always_on_top": True})
+            self.assertEqual(win.geometry().size(), geom_before.size())
+
+            # Updating via apply_settings must immediately clear WindowStaysOnTopHint without geometry jump
+            win.apply_settings(always_on_top=False)
+            app.processEvents()
+            self.assertFalse(win._always_on_top)
+            self.assertFalse(win.top_pin_btn.isChecked())
+            self.assertFalse(bool(win.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+            self.assertEqual(win.geometry().size(), geom_before.size())
+        finally:
+            win.close_programmatically()
+            win.deleteLater()
+
+    def test_chat_highlight_copy_and_text_first_paste(self):
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QColor
+        from palace_gui import ChatBrowser, Composer
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            sample_png = Path(tmp) / "sample_attach.png"
+            sample_png.write_bytes(_make_sample_png_bytes(48, 32, 0xFF3388FF))
+
+            # 1. Highlighting a user bubble containing both an attached image and prompt text copies clean plain text
+            browser = ChatBrowser()
+            try:
+                img_url = sample_png.as_uri()
+                browser.setHtml(
+                    f'<table><tr><td><img src="{img_url}" width="160" /></td></tr>'
+                    f'<tr><td>My investor banner prompt<br>Keep text centered</td></tr></table>'
+                )
+                browser.selectAll()
+                md = browser.createMimeDataFromSelection()
+                self.assertIsNotNone(md)
+                self.assertTrue(md.hasText())
+                self.assertFalse(md.hasHtml())
+                self.assertNotIn("\ufffc", md.text())
+                self.assertEqual(md.text(), "My investor banner prompt\nKeep text centered")
+            finally:
+                browser.deleteLater()
+
+            # 2. Pasting mixed HTML (containing <img src="file:///...">) + plain text inserts text rather than hijacking as attachment
+            comp = Composer()
+            try:
+                pasted_imgs: list[bytes] = []
+                comp.image_pasted.connect(pasted_imgs.append)
+                mixed = QMimeData()
+                mixed.setText("My investor banner prompt")
+                mixed.setHtml(f'<img src="{sample_png.as_uri()}"><p>My investor banner prompt</p>')
+                comp.insertFromMimeData(mixed)
+                self.assertEqual(comp.toPlainText(), "My investor banner prompt")
+                self.assertEqual(pasted_imgs, [])
+
+                # 3. Direct binary image paste (screenshot / Copy Image) still attaches as an image
+                qimg = QImage(12, 12, QImage.Format.Format_ARGB32)
+                qimg.fill(QColor(255, 80, 140))
+                direct_img = QMimeData()
+                direct_img.setImageData(qimg)
+                comp.insertFromMimeData(direct_img)
+                self.assertEqual(len(pasted_imgs), 1)
+                self.assertGreater(len(pasted_imgs[0]), 20)
+            finally:
+                comp.deleteLater()
+
+    def test_media_assets_2ai_router_anti_phantom_and_draft_choice_ui(self):
+        from memory_service import MemoryService
+        from orchestrator import _classify_turn_visual_intent_ai
+        from palace_theme import stamp_verified_media_paths_in_text
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_p = root / "memory.db"
+            mem = MemoryService(db_path=db_p)
+
+            png1 = root / "bakery_draft1.png"
+            png1.write_bytes(_make_sample_png_bytes(64, 36, 0xFFDDAA44))
+            png2 = root / "logo_upload.png"
+            png2.write_bytes(_make_sample_png_bytes(32, 32, 0xFF2288EE))
+
+            # 1. Permanent media_assets CRUD + deduplication + manifest
+            aid1 = mem.register_media_asset(
+                png1,
+                origin="generated",
+                session_id="sess_test_1",
+                title="Sunburnt Crust Header",
+                prompt="Warm bakery banner",
+                size="1640x856",
+                engine="gpt-image-2.6-sunburst",
+            )
+            aid1_dup = mem.register_media_asset(png1, origin="generated", session_id="sess_test_1")
+            self.assertTrue(aid1.startswith("img_"))
+            self.assertEqual(aid1, aid1_dup)
+            aid2 = mem.register_media_asset(png2, origin="upload", session_id="sess_test_1", title="logo_upload.png")
+            self.assertNotEqual(aid1, aid2)
+            got1 = mem.get_media_asset(aid1)
+            self.assertIsNotNone(got1)
+            self.assertEqual(got1["title"], "Sunburnt Crust Header")
+            manifest = mem.format_media_assets_manifest(session_id="sess_test_1")
+            self.assertIn(aid1, manifest)
+            self.assertIn(aid2, manifest)
+
+            # 2. 2-AI fast semantic intent router (agreement, negative guard, disagreement)
+            reg = ProviderRegistry()
+            reg.register(
+                "gemini",
+                _StubProvider(
+                    "gemini",
+                    lambda _p: json.dumps({
+                        "mode": "edit_image",
+                        "source_asset_ids": [aid1],
+                        "draft_preference": "final",
+                        "target_size": "1640x856",
+                    }),
+                ),
+            )
+            reg.register(
+                "openai",
+                _StubProvider(
+                    "openai",
+                    lambda _p: json.dumps({
+                        "mode": "edit_image",
+                        "source_asset_ids": [aid1],
+                        "draft_preference": "final",
+                        "target_size": "",
+                    }),
+                ),
+            )
+            disp = ProviderDispatcher(reg)
+            res_agree = _classify_turn_visual_intent_ai(
+                "nah chuck a cheeky kookaburra peeking in from the corner",
+                session_context="ASSISTANT: [GENERATE_IMAGE prompt='bakery']",
+                media_manifest=manifest,
+                dispatcher=disp,
+                pool=["gemini", "openai"],
+                force_router=True,
+            )
+            self.assertIsNotNone(res_agree)
+            self.assertTrue(res_agree["agreed"])
+            self.assertEqual(res_agree["mode"], "edit_image")
+            self.assertEqual(res_agree["source_asset_ids"], [aid1])
+
+            # Negative guard skips network calls and forces chat
+            res_neg = _classify_turn_visual_intent_ai(
+                "hey what colors are in this? dont make a new one just tell me",
+                dispatcher=disp,
+                pool=["gemini", "openai"],
+                force_router=True,
+            )
+            self.assertEqual(res_neg["mode"], "chat")
+            self.assertTrue(res_neg["agreed"])
+
+            # 3. Verified path stamping + blocklist-only anti-phantom protection in orchestrator
+            stamped = stamp_verified_media_paths_in_text(
+                'Here you go!\n\n[GENERATE_IMAGE prompt="Warm bakery banner" title="Bakery" size="1640x856" quality="high"]',
+                [{"tag": '[GENERATE_IMAGE prompt="Warm bakery banner" title="Bakery" size="1640x856" quality="high"]', "prompt": "Warm bakery banner", "status": "rendered", "file_path": str(png1)}],
+            )
+            self.assertIn(f'path="{png1.as_posix()}"', stamped)
+
+            # Even when user phrasing has zero drawing keywords, a valid synthesized [GENERATE_IMAGE] tag is NOT stripped,
+            # and if render fails, an honest failure block is appended instead of bare phantom prose.
+            reg2 = ProviderRegistry()
+            reg2.register(
+                "gemini",
+                _StubProvider(
+                    "gemini",
+                    lambda _p: 'Here is the updated banner!\n\n[GENERATE_IMAGE prompt="Tidy fairy pixie cut" title="Fairy" size="1600x900" quality="high"]',
+                ),
+            )
+            orch = PalaceOrchestrator(mem, ProviderDispatcher(reg2), synthesizer=None)
+            with patch("palace_theme.generate_ai_image_to_png", return_value=None), \
+                 patch("palace_config.load_graphics_settings", return_value={"pipeline_mode": "single_vision", "prompt_duo": ["gemini"], "prompt_duo_fallback": [], "image_draft_behavior": "ask"}):
+                fail_res = orch.run(
+                    "I think you can tidy up her hair. Lets impress",
+                    provider_names=["gemini"],
+                    include_context=False,
+                    save_to_context=False,
+                )
+            self.assertIn("[GENERATE_IMAGE", fail_res.final_answer or "")
+            self.assertIn("Image Render Failed", fail_res.final_answer or "")
+
+            # 4. GUI: pre-clear Drafts-vs-Final choice bar + Settings image_draft_behavior
+            from palace_gui import ManageAIsDialog, PalaceWindow
+            cfg_p = root / "palace_config.json"
+            save_graphics_settings({"image_draft_behavior": "ask"}, cfg_p)
+            app = QApplication.instance() or QApplication([])
+            dlg = ManageAIsDialog(config_path=cfg_p, initial_page="Agent Defaults")
+            try:
+                self.assertTrue(hasattr(dlg, "ad_draft_behavior_combo"))
+                self.assertEqual(dlg.ad_draft_behavior_combo.currentData(), "ask")
+            finally:
+                dlg.deleteLater()
+
+            from session_store import SessionStore
+            win = PalaceWindow(
+                store=SessionStore(root / "sessions"),
+                palace_factory=lambda _ctx: PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(ProviderRegistry())),
+                provider_states={"gemini": True, "deepseek": True},
+                config_path=cfg_p,
+            )
+            try:
+                self.assertTrue(hasattr(win, "draft_mode_btn"))
+                self.assertTrue(hasattr(win, "_draft_choice_bar"))
+                win.composer.setPlainText("whip up a cool bakery header for facebook")
+                win.send_message()
+                app.processEvents()
+                # Must pause safely BEFORE clearing composer and show the 2-button choice bar!
+                self.assertFalse(win._draft_choice_bar.isHidden())
+                self.assertEqual(win.composer.toPlainText(), "whip up a cool bakery header for facebook")
+                self.assertIsNotNone(win._pending_visual_choice)
+                win._cancel_pending_draft_choice()
+                self.assertTrue(win._draft_choice_bar.isHidden())
+            finally:
+                win._force_quit = True
+                win.close()
+                app.processEvents()
+                win.deleteLater()
+
+    def test_unified_1ai_router_vision_relay_partitioned_assets_and_slash_guard(self):
+        from memory_service import MemoryService
+        from orchestrator import (
+            _extract_positive_draft_numbers,
+            _extract_selected_draft_number,
+            _route_turn_with_ai,
+        )
+
+        # 1. Slash-command start/end guard (ignore mid-sentence prose mentions of /fullrender)
+        c_mid = parse_turn_commands(
+            "ARCHITECTURAL REVIEW ONLY — note that the /fullrender override at the bottom conflicts.",
+            "default",
+        )
+        self.assertFalse(c_mid["full_render"])
+        c_lead = parse_turn_commands("/fullrender draw a cozy bakery", "default")
+        self.assertTrue(c_lead["full_render"])
+        self.assertEqual(c_lead["cleaned_question"], "draw a cozy bakery")
+        c_trail = parse_turn_commands("draw a cozy bakery /fullrender", "default")
+        self.assertTrue(c_trail["full_render"])
+        self.assertEqual(c_trail["cleaned_question"], "draw a cozy bakery")
+        from orchestrator import classify_drawing_request
+        self.assertEqual(
+            classify_drawing_request("analyze this UI mockup and recommend CSS improvements; do not draw a new image"),
+            "none",
+        )
+
+        # 2. Negated draft selection & positive extraction
+        self.assertEqual(_extract_positive_draft_numbers("No, not Draft 1 — use Draft 2"), [2])
+        self.assertEqual(_extract_selected_draft_number("No, not Draft 1 — use Draft 2"), 2)
+        self.assertEqual(_extract_positive_draft_numbers("Mix Draft 1 and Draft 2"), [1, 2])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mem = MemoryService(db_path=root / "memory.db")
+            p_d1 = root / "draft1.png"
+            p_d2 = root / "draft2.png"
+            p_d3 = root / "draft3.png"
+            p_up = root / "brand_logo.png"
+            for pp, col in ((p_d1, 0xFFAA4422), (p_d2, 0xFF44AA22), (p_d3, 0xFF2244AA), (p_up, 0xFFEEAA11)):
+                pp.write_bytes(_make_sample_png_bytes(48, 32, col))
+
+            id_d1 = mem.register_media_asset(
+                p_d1,
+                origin="generated",
+                session_id="sess_bakery",
+                title="Draft 1 - Rustic Spread",
+                prompt="Bakery display with sourdough loaves",
+                batch_id="batch_1",
+            )
+            id_d2 = mem.register_media_asset(
+                p_d2,
+                origin="generated",
+                session_id="sess_bakery",
+                title="Draft 2 - Timber Counter",
+                prompt="Chalkboard sign reads 'Sunburnt Crust' on honey timber counter",
+                batch_id="batch_1",
+            )
+            id_d3 = mem.register_media_asset(
+                p_d3,
+                origin="generated",
+                session_id="sess_bakery",
+                title="Draft 3 - Coastal Sourdough",
+                prompt="Ocean cliff bakery view",
+                batch_id="batch_1",
+            )
+            id_pin = mem.register_media_asset(
+                p_up,
+                origin="upload",
+                session_id="sess_brand",
+                title="Fairybread Mascot",
+                prompt="Iconic winged fairy mascot 'FAIRYBREAD AI'",
+                is_pinned=True,
+            )
+
+            # 3. Partitioned manifest: investor session has ZERO bakery bleed unless explicitly searched
+            d2_row = mem.get_media_asset(id_d2)
+            self.assertIn("Sunburnt Crust", d2_row["extracted_text"])
+            self.assertEqual(d2_row["draft_index"], 2)
+            self.assertEqual(mem.list_recent_media_assets(session_id="sess_investor", limit=8), [])
+            inv_manifest = mem.format_media_assets_manifest(session_id="sess_investor", limit=8)
+            self.assertNotIn("Sunburnt Crust", inv_manifest)
+            self.assertIn(id_pin, inv_manifest)
+            self.assertIn("[PINNED BRAND / FAVORITE ASSETS]", inv_manifest)
+
+            past_hits = mem.search_past_media_assets("Sunburnt Crust chalkboard", exclude_session_id="sess_investor", limit=4)
+            self.assertTrue(any(h["asset_id"] == id_d2 for h in past_hits))
+            inv_past_manifest = mem.format_media_assets_manifest(
+                session_id="sess_investor",
+                past_query="Sunburnt Crust chalkboard",
+                include_past_matches=True,
+            )
+            self.assertIn("[MATCHED PAST PALACE ASSETS (OTHER CHATS)]", inv_past_manifest)
+            self.assertIn(id_d2, inv_past_manifest)
+
+            # 4. 1-AI router: single call on success, sequential failover, confidence step-up
+            calls_1: list[str] = []
+            reg_r = ProviderRegistry()
+            reg_r.register(
+                "cerebras",
+                _StubProvider(
+                    "cerebras",
+                    lambda _p: (calls_1.append("cerebras") or json.dumps({
+                        "task_type": "quick_qa",
+                        "execution_tier": "single_fast",
+                        "rounds": 1,
+                        "confidence": 0.92,
+                    })),
+                ),
+            )
+            reg_r.register(
+                "groq",
+                _StubProvider("groq", lambda _p: (calls_1.append("groq") or "{}")),
+            )
+            r_ok = _route_turn_with_ai(
+                "what time is it in Adelaide?",
+                dispatcher=ProviderDispatcher(reg_r),
+                pool=["cerebras", "groq"],
+                force_router=True,
+            )
+            self.assertEqual(calls_1, ["cerebras"])  # Only 1 AI called!
+            self.assertEqual(r_ok["execution_tier"], "single_fast")
+            self.assertTrue(r_ok["agreed"])
+
+            # Failover + low confidence step-up
+            class _BoomProvider(AIProvider):
+                name = "cerebras"
+                def generate(self, prompt: str) -> ProviderResponse:
+                    raise RuntimeError("429")
+
+            calls_2: list[str] = []
+            reg_f = ProviderRegistry()
+            reg_f.register("cerebras", _BoomProvider())
+            reg_f.register(
+                "groq",
+                _StubProvider(
+                    "groq",
+                    lambda _p: (calls_2.append("groq") or json.dumps({
+                        "task_type": "quick_qa",
+                        "execution_tier": "single_fast",
+                        "rounds": 1,
+                        "confidence": 0.45,
+                    })),
+                ),
+            )
+            r_failover = _route_turn_with_ai(
+                "ambiguous tricky question",
+                dispatcher=ProviderDispatcher(reg_f),
+                pool=["cerebras", "groq"],
+                force_router=True,
+            )
+            self.assertEqual(calls_2, ["groq"])
+            self.assertEqual(r_failover["execution_tier"], "specialist_squad")
+            self.assertTrue(r_failover["stepped_up"])
+
+            # 5. Vision-Aware Smart Routing: vision_duo drops blind models; vision_relay_squad feeds transcript to specialists
+            seen_provs_duo: list[str] = []
+            reg_vis = ProviderRegistry()
+            for pn in ("gemini", "openai", "deepseek", "cerebras", "ollama"):
+                reg_vis.register(
+                    pn,
+                    _StubProvider(
+                        pn,
+                        lambda _p, name=pn: (seen_provs_duo.append(name) or f"Visual check from {name}: indigo & gold."),
+                    ),
+                )
+            from attachment_service import compose_question, extract_attachment
+            up_dir = root / "uploads"
+            up_dir.mkdir()
+            with patch("attachment_service.get_uploaded_files_dir", return_value=up_dir):
+                att_up = extract_attachment(str(p_up))
+                q_duo = compose_question("What colors are mostly in this thing? dont make a new one", [att_up], allow_unlimited=True)
+                q_relay = compose_question("Fix the bug in this screenshot, dont draw anything", [att_up], allow_unlimited=True)
+                with patch(
+                    "orchestrator._route_turn_with_ai",
+                    return_value={
+                        "task_type": "vision_inspect",
+                        "mode": "chat",
+                        "execution_tier": "vision_duo",
+                        "rounds": 1,
+                        "needs_vision": True,
+                        "needs_past_assets": False,
+                        "is_tangent": False,
+                        "source_asset_ids": [],
+                        "draft_pick": None,
+                        "draft_preference": "ask",
+                        "target_size": "",
+                        "confidence": 1.0,
+                        "agreed": True,
+                        "router_provider": "",
+                    },
+                ):
+                    orch_duo = PalaceOrchestrator(mem, ProviderDispatcher(reg_vis), synthesizer=None)
+                    res_duo = orch_duo.run(
+                        q_duo,
+                        provider_names=["gemini", "openai", "deepseek", "cerebras", "ollama"],
+                        include_context=False,
+                        save_to_context=False,
+                        max_rounds=2,
+                    )
+                self.assertEqual(set(res_duo.provider_results.keys()), {"gemini", "openai"})
+                self.assertEqual(res_duo.peer_rounds, [])
+                self.assertNotIn("ollama", seen_provs_duo)
+                self.assertNotIn("deepseek", seen_provs_duo)
+
+                # Vision-Caption Relay Squad test
+                relay_calls: list[tuple[str, bool, str]] = []
+                reg_relay = ProviderRegistry()
+                for pn in ("gemini", "openai", "deepseek", "qwen", "ollama"):
+                    def _mk_relay(name=pn):
+                        class _RelayProv(AIProvider):
+                            def generate(self, prompt: str, **kw) -> ProviderResponse:
+                                has_imgs = bool(kw.get("images"))
+                                relay_calls.append((name, has_imgs, prompt[:120]))
+                                if "Extract EVERY detail visible in the attached image" in prompt:
+                                    return ProviderResponse(text="VISIBLE ERROR: TypeError at line 42", model="m", provider=name)
+                                return ProviderResponse(text=f"Specialist {name} fix for TypeError line 42", model="m", provider=name)
+                        return _RelayProv()
+                    reg_relay.register(pn, _mk_relay())
+
+                with patch(
+                    "orchestrator._route_turn_with_ai",
+                    return_value={
+                        "task_type": "vision_specialist",
+                        "mode": "chat",
+                        "execution_tier": "vision_relay_squad",
+                        "rounds": 1,
+                        "needs_vision": True,
+                        "needs_past_assets": False,
+                        "is_tangent": False,
+                        "source_asset_ids": [],
+                        "draft_pick": None,
+                        "draft_preference": "ask",
+                        "target_size": "",
+                        "confidence": 0.95,
+                        "agreed": True,
+                        "router_provider": "gemini",
+                    },
+                ):
+                    orch_relay = PalaceOrchestrator(mem, ProviderDispatcher(reg_relay), synthesizer=None)
+                    res_relay = orch_relay.run(
+                        q_relay,
+                        provider_names=["gemini", "openai", "deepseek", "qwen", "ollama"],
+                        include_context=False,
+                        save_to_context=False,
+                        max_rounds=1,
+                    )
+                self.assertIn("VISION TRANSCRIPT", res_relay.prompt)
+                self.assertIn("TypeError at line 42", res_relay.prompt)
+                self.assertIn("deepseek", res_relay.provider_results)
+                self.assertNotIn("ollama", res_relay.provider_results)
+                # DeepSeek must NEVER receive raw images!
+                ds_calls = [c for c in relay_calls if c[0] == "deepseek"]
+                self.assertTrue(ds_calls and all(not c[1] for c in ds_calls))
+
+            # 6. Exact per-tag parent_asset_ids lineage:
+            #    - Router guessed Draft 3, optimizer explicitly chose Draft 2 -> binds Draft 2!
+            #    - Fresh new_image does NOT inherit Draft 3 from prior chat!
+            #    - Multi-parent Mix Draft 1 + Draft 2 stores both parents!
+            class _BakeryCtx:
+                session_id = "sess_bakery"
+                def load_recent(self, max_chars: int = 12000):
+                    return (
+                        "USER: whip up 3 bakery drafts\n\n"
+                        f'ASSISTANT: [GENERATE_IMAGE prompt="Rustic" title="Draft 1" size="640x360" quality="low" path="{p_d1.as_posix()}"]\n'
+                        f'[GENERATE_IMAGE prompt="Chalkboard Sunburnt Crust" title="Draft 2" size="640x360" quality="low" path="{p_d2.as_posix()}"]\n'
+                        f'[GENERATE_IMAGE prompt="Coastal" title="Draft 3" size="640x360" quality="low" path="{p_d3.as_posix()}"]'
+                    )
+                def append_exchange(self, *args, **kwargs):
+                    return ("q", "a")
+
+            captured_refs: list[list[Path]] = []
+            def _fake_gen(prompt: str, **kw) -> Path:
+                captured_refs.append(list(kw.get("reference_image_paths") or []))
+                out = root / f"gen_{len(captured_refs)}.png"
+                out.write_bytes(_make_sample_png_bytes(64, 36, 0xFF339944))
+                return out
+
+            reg_g = ProviderRegistry()
+            reg_g.register(
+                "gemini",
+                _StubProvider(
+                    "gemini",
+                    lambda _p: 'Keeping Draft 2 timber counter from Draft 2:\n[GENERATE_IMAGE prompt="Updated counter" title="Updated Master" size="1920x1080" quality="high"]',
+                ),
+            )
+            orch_g = PalaceOrchestrator(mem, ProviderDispatcher(reg_g), synthesizer=None, context_service=_BakeryCtx())
+            with patch(
+                "orchestrator._route_turn_with_ai",
+                return_value={
+                    "task_type": "edit_image",
+                    "mode": "edit_image",
+                    "execution_tier": "single_fast",
+                    "rounds": 1,
+                    "needs_vision": False,
+                    "needs_past_assets": False,
+                    "is_tangent": False,
+                    "source_asset_ids": [id_d3],
+                    "draft_pick": None,
+                    "draft_preference": "final",
+                    "target_size": "",
+                    "confidence": 0.9,
+                    "agreed": True,
+                    "router_provider": "gemini",
+                },
+            ), patch("palace_theme.generate_ai_image_to_png", side_effect=_fake_gen), patch(
+                "palace_config.load_graphics_settings",
+                return_value={"pipeline_mode": "single_vision", "prompt_duo": ["gemini"], "prompt_duo_fallback": []},
+            ):
+                orch_g.run(
+                    "nah spice up the wording a bit",
+                    provider_names=["gemini"],
+                    include_context=True,
+                    save_to_context=False,
+                )
+            gen1_rec = mem.list_recent_media_assets(session_id="sess_bakery", limit=1)[0]
+            self.assertEqual(gen1_rec["parent_asset_id"], id_d2)
+            self.assertEqual(Path(captured_refs[0][0]).resolve(), p_d2.resolve())
+
+            # Multi-parent Mix Draft 1 and Draft 2
+            reg_mix = ProviderRegistry()
+            reg_mix.register(
+                "gemini",
+                _StubProvider(
+                    "gemini",
+                    lambda _p: f'[GENERATE_IMAGE prompt="Blended" title="Blended Master" size="1024x1024" quality="high" ref="{id_d1},{id_d2},img_99999999"]',
+                ),
+            )
+            orch_mix = PalaceOrchestrator(mem, ProviderDispatcher(reg_mix), synthesizer=None, context_service=_BakeryCtx())
+            with patch("orchestrator._route_turn_with_ai", return_value=None), patch(
+                "palace_theme.generate_ai_image_to_png", side_effect=_fake_gen
+            ), patch(
+                "palace_config.load_graphics_settings",
+                return_value={"pipeline_mode": "single_vision", "prompt_duo": ["gemini"], "prompt_duo_fallback": []},
+            ):
+                orch_mix.run(
+                    "Mix Draft 1 and Draft 2 together",
+                    provider_names=["gemini"],
+                    include_context=True,
+                    save_to_context=False,
+                )
+            mix_rec = mem.list_recent_media_assets(session_id="sess_bakery", limit=1)[0]
+            self.assertEqual(mix_rec["parent_asset_ids"], [id_d1, id_d2])
+
+            # Fresh new_image ("draw me a cat on a surfboard") must NOT inherit prior bakery asset!
+            reg_cat = ProviderRegistry()
+            reg_cat.register(
+                "gemini",
+                _StubProvider(
+                    "gemini",
+                    lambda _p: '[GENERATE_IMAGE prompt="Cat surfing a wave" title="Surfing Cat" size="1024x1024" quality="high"]',
+                ),
+            )
+            orch_cat = PalaceOrchestrator(mem, ProviderDispatcher(reg_cat), synthesizer=None, context_service=_BakeryCtx())
+            with patch(
+                "orchestrator._route_turn_with_ai",
+                return_value={
+                    "task_type": "new_image",
+                    "mode": "new_image",
+                    "execution_tier": "single_fast",
+                    "rounds": 1,
+                    "needs_vision": False,
+                    "needs_past_assets": False,
+                    "is_tangent": True,
+                    "source_asset_ids": [],
+                    "draft_pick": None,
+                    "draft_preference": "final",
+                    "target_size": "",
+                    "confidence": 0.95,
+                    "agreed": True,
+                    "router_provider": "gemini",
+                },
+            ), patch("palace_theme.generate_ai_image_to_png", side_effect=_fake_gen), patch(
+                "palace_config.load_graphics_settings",
+                return_value={"pipeline_mode": "single_vision", "prompt_duo": ["gemini"], "prompt_duo_fallback": []},
+            ):
+                orch_cat.run(
+                    "draw me a cat on a surfboard",
+                    provider_names=["gemini"],
+                    include_context=True,
+                    save_to_context=False,
+                )
+            cat_rec = mem.list_recent_media_assets(session_id="sess_bakery", limit=1)[0]
+            self.assertEqual(cat_rec["parent_asset_id"], "")
+            self.assertEqual(cat_rec["parent_asset_ids"], [])
+            self.assertEqual(captured_refs[-1], [])
 
 
 if __name__ == "__main__":

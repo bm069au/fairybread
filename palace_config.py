@@ -135,7 +135,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.96d"
+FAIRYBREAD_VERSION = "0.96e"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -2493,6 +2493,9 @@ DEFAULT_GRAPHICS_SETTINGS: dict[str, Any] = {
     "local_video_server_url": "http://127.0.0.1:8188",
     "local_video_model": "",
     "local_video_workflow_path": "",
+    "image_framing_qc": "auto",
+    "image_framing_qc_max_retries": 1,
+    "image_draft_behavior": "ask",
 }
 
 
@@ -2504,6 +2507,17 @@ def load_graphics_settings(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
     p_mode = str(raw.get("pipeline_mode") or DEFAULT_GRAPHICS_SETTINGS["pipeline_mode"]).strip().lower()
     if p_mode not in {"single_vision", "direct", "prompt_duo"}:
         p_mode = "single_vision"
+    qc_mode = str(raw.get("image_framing_qc") or DEFAULT_GRAPHICS_SETTINGS["image_framing_qc"]).strip().lower()
+    if qc_mode not in {"auto", "always", "off"}:
+        qc_mode = "auto"
+    try:
+        qc_retries = int(raw.get("image_framing_qc_max_retries", DEFAULT_GRAPHICS_SETTINGS["image_framing_qc_max_retries"]))
+    except (TypeError, ValueError):
+        qc_retries = int(DEFAULT_GRAPHICS_SETTINGS["image_framing_qc_max_retries"])
+    qc_retries = max(0, min(2, qc_retries))
+    draft_behavior = str(raw.get("image_draft_behavior") or DEFAULT_GRAPHICS_SETTINGS.get("image_draft_behavior", "ask")).strip().lower()
+    if draft_behavior not in {"ask", "drafts", "final"}:
+        draft_behavior = "ask"
     out = {
         "prompt_duo": [str(p).strip().lower() for p in (raw.get("prompt_duo") or DEFAULT_GRAPHICS_SETTINGS["prompt_duo"]) if str(p).strip()],
         "prompt_duo_fallback": [str(p).strip().lower() for p in (raw.get("prompt_duo_fallback") or DEFAULT_GRAPHICS_SETTINGS["prompt_duo_fallback"]) if str(p).strip()],
@@ -2517,6 +2531,9 @@ def load_graphics_settings(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
         "local_video_server_url": str(raw.get("local_video_server_url") or DEFAULT_GRAPHICS_SETTINGS["local_video_server_url"]).strip(),
         "local_video_model": str(raw.get("local_video_model") or DEFAULT_GRAPHICS_SETTINGS["local_video_model"]).strip(),
         "local_video_workflow_path": str(raw.get("local_video_workflow_path") or DEFAULT_GRAPHICS_SETTINGS["local_video_workflow_path"]).strip(),
+        "image_framing_qc": qc_mode,
+        "image_framing_qc_max_retries": qc_retries,
+        "image_draft_behavior": draft_behavior,
     }
     if not out["prompt_duo"]:
         out["prompt_duo"] = list(DEFAULT_GRAPHICS_SETTINGS["prompt_duo"])
@@ -2545,6 +2562,20 @@ def save_graphics_settings(
         pm = str(settings.get("pipeline_mode") or "").strip().lower()
         if pm in {"single_vision", "direct", "prompt_duo"}:
             merged["pipeline_mode"] = pm
+    if "image_framing_qc" in settings:
+        qm = str(settings.get("image_framing_qc") or "").strip().lower()
+        if qm in {"auto", "always", "off"}:
+            merged["image_framing_qc"] = qm
+    if "image_framing_qc_max_retries" in settings:
+        try:
+            qr = int(settings.get("image_framing_qc_max_retries"))
+            merged["image_framing_qc_max_retries"] = max(0, min(2, qr))
+        except (TypeError, ValueError):
+            pass
+    if "image_draft_behavior" in settings:
+        db = str(settings.get("image_draft_behavior") or "").strip().lower()
+        if db in {"ask", "drafts", "final"}:
+            merged["image_draft_behavior"] = db
     for k in ("local_image_server_url", "local_image_model", "local_video_server_url", "local_video_model", "local_video_workflow_path"):
         if k in settings:
             merged[k] = str(settings.get(k) or "").strip()

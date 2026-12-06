@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 import inspect
+import json
 from pathlib import Path
 import re
 from typing import Any, Callable, Optional
@@ -44,14 +45,45 @@ _DIRECT_DRAW_VERB_RE = re.compile(
 
 _VISUAL_TOPIC_RE = re.compile(
     r"\b(?:"
-    r"images?|pictures?|photos?|photographs?|portraits?|drawings?|paintings?|illustrations?|"
-    r"wallpapers?|banners?|covers?|thumbnails?|posters?|logos?|graphics?|backgrounds?|"
-    r"mock[- ]?ups?|diagrams?|wireframes?|"
+    r"images?|pictures?|pics?|photos?|photographs?|portraits?|drawings?|paintings?|illustrations?|"
+    r"wallpapers?|banners?|headers?|covers?|thumbnails?|posters?|logos?|graphics?|backgrounds?|"
+    r"mock[- ]?ups?|diagrams?|wireframes?|artwork|art|badges?|emblems?|mascots?|flyers?|stickers?|"
     r"drafts?|options?|variants?|render(?:s|ing)?|fullrender|avatar|avatars?|pfp|profile\s*pic(?:ture)?|"
     r"draw(?:s|ing)?|paint(?:s|ing)?|sketch(?:es|ing)?"
     r")\b",
     re.IGNORECASE,
 )
+
+_VISUAL_HINT_EXTENDED_RE = re.compile(
+    r"\b(?:"
+    r"whip\s+up|mock\s+up|chuck\s+(?:a|an|in|some)|peek(?:ing)?|tidy\s+up|clean\s+up|"
+    r"cartoon|character|fairy|pitch\s+card|social\s+(?:post|card|banner)|"
+    r"header\s+thing|background\s+for|look\s+(?:warm|sleek|slick|appetizing|professional|cleaner|sharper)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_NO_MEDIA_RE = re.compile(
+    r"(?:\bdo\s+not\s+emit\s+\[generate_image\b"
+    r"|\b(?:text[- ]?only|words?\s+only|reply\s+in\s+text)\b"
+    r"|\bjust\s+(?:tell|explain|answer|describe)\s+(?:me|it)\b"
+    r"|\b(?:don'?t|do\s+not|no\s+need\s+to)\s+(?:make|draw|generate|render|create)\s+(?:a\s+|an\s+|any\s+)?(?:new\s+one|new\s+image|new\s+picture|image|picture)\b)",
+    re.IGNORECASE,
+)
+
+_REAL_ROUTER_PROVIDER_CLASSES = frozenset({
+    "GeminiProvider",
+    "OpenAIProvider",
+    "DeepSeekProvider",
+    "GroqProvider",
+    "CerebrasProvider",
+    "QwenProvider",
+    "OpenRouterProvider",
+    "MistralProvider",
+    "CohereProvider",
+    "XAIProvider",
+    "AnthropicProvider",
+})
 
 _COUNCIL_COLLAB_RE = re.compile(
     r"\b(?:"
@@ -152,15 +184,60 @@ _DRAFT_MIX_RE = re.compile(
 )
 
 
+_DRAFT_NEGATION_PREFIX_RE = re.compile(
+    r"\b(?:not|no|except|skip|drop|instead\s+of|rather\s+than|don'?t\s+use|avoid|ignore)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_positive_draft_numbers(text: str) -> list[int]:
+    """Return deduplicated positive draft/option numbers (e.g. 'No, not Draft 1 - use Draft 2' -> [2])."""
+    q = (text or "").strip()
+    if not q:
+        return []
+    out: list[int] = []
+    seen: set[int] = set()
+    for m in re.finditer(
+        r"\b(?:draft|option|choice|concept)\s*#?\s*([1-9]|first|1st|second|2nd|third|3rd|fourth|4th)\b",
+        q,
+        re.IGNORECASE,
+    ):
+        raw_prefix = q[max(0, m.start() - 24) : m.start()]
+        clause_prefix = re.split(
+            r"(?:[,;:\-—–]|\b(?:use|pick|choose|prefer|go\s+with|but)\b)",
+            raw_prefix,
+            flags=re.IGNORECASE,
+        )[-1]
+        if _DRAFT_NEGATION_PREFIX_RE.search(clause_prefix):
+            continue
+        raw_tok = (m.group(1) or "").strip().lower()
+        val = int(raw_tok) if raw_tok.isdigit() else (_ORDINAL_TO_DRAFT_NUM.get(raw_tok) or 0)
+        if 1 <= val <= 9 and val not in seen:
+            seen.add(val)
+            out.append(val)
+    return out
+
+
 def _extract_selected_draft_number(question: str) -> int | None:
     q = (question or "").strip()
     if not q or len(q) > 220:
         return None
     if _DRAFT_MIX_RE.search(q):
         return None
+    pos_nums = _extract_positive_draft_numbers(q)
+    if len(pos_nums) == 1:
+        return pos_nums[0]
     m = _SINGLE_DRAFT_PICK_RE.search(q)
     if not m:
-        return None
+        return pos_nums[-1] if pos_nums else None
+    raw_prefix = q[max(0, m.start() - 24) : m.start()]
+    clause_prefix = re.split(
+        r"(?:[,;:\-—–]|\b(?:use|pick|choose|prefer|go\s+with|but)\b)",
+        raw_prefix,
+        flags=re.IGNORECASE,
+    )[-1]
+    if _DRAFT_NEGATION_PREFIX_RE.search(clause_prefix):
+        return pos_nums[-1] if pos_nums else None
     raw_tok = m.group(1) or (m.group(2) if m.lastindex and m.lastindex >= 2 else "")
     tok = (raw_tok or "").strip().lower()
     if tok.isdigit():
@@ -396,10 +473,17 @@ def _last_turn_has_image_context(session_context: str) -> bool:
     if not last_ex and not tail_ctx:
         return False
     up = (last_ex + "\n" + tail_ctx).upper()
+    try:
+        from palace_theme import _may_contain_media_tag
+        if _may_contain_media_tag(last_ex + "\n" + tail_ctx, "GENERATE_IMAGE"):
+            return True
+    except Exception:
+        pass
     return any(
         tok in up
         for tok in (
             "[GENERATE_IMAGE",
+            "〔GENERATE_IMAGE",
             "DRAFT 1",
             "DRAFT #1",
             "MASTER RENDER",
@@ -504,7 +588,7 @@ def classify_drawing_request(question: str) -> str:
     q = raw.split(att_marker, 1)[0].strip()
     if not q:
         return "none"
-    if _NEGATED_DRAW_INTENT_RE.search(q):
+    if _NEGATED_DRAW_INTENT_RE.search(q) or _EXPLICIT_NO_MEDIA_RE.search(q):
         return "none"
     try:
         from search_service import parse_turn_commands
@@ -549,6 +633,320 @@ _INTERNAL_EMAIL_TAG_RE = re.compile(
     r"\[(EMAIL_TEST|EMAIL_SEARCH|EMAIL_DRAFT|EMAIL_SEND)\b([^\]]*)\]",
     re.IGNORECASE | re.DOTALL,
 )
+
+
+_VISION_CAPABLE_PROVIDERS = frozenset({"gemini", "openai", "anthropic", "claude", "xai", "openrouter"})
+
+_VALID_TASK_TYPES = frozenset({
+    "casual_chat",
+    "quick_qa",
+    "vision_inspect",
+    "vision_specialist",
+    "code_debug",
+    "deep_deliberation",
+    "new_image",
+    "edit_image",
+    "retry_image",
+})
+
+_VALID_EXECUTION_TIERS = frozenset({
+    "single_fast",
+    "vision_duo",
+    "vision_relay_squad",
+    "specialist_squad",
+    "full_council",
+})
+
+
+def _default_tier_for_task(task_type: str, has_images: bool) -> tuple[str, int]:
+    if task_type == "casual_chat":
+        return ("single_fast", 1)
+    if task_type == "quick_qa":
+        return ("vision_duo" if has_images else "single_fast", 1)
+    if task_type == "vision_inspect":
+        return ("vision_duo", 1)
+    if task_type == "vision_specialist":
+        return ("vision_relay_squad", 1)
+    if task_type == "code_debug":
+        return ("vision_relay_squad" if has_images else "specialist_squad", 2)
+    if task_type == "deep_deliberation":
+        return ("full_council", 2)
+    return ("vision_duo" if has_images else "single_fast", 1)
+
+
+def _step_up_execution_tier(tier: str) -> str:
+    step_map = {
+        "single_fast": "specialist_squad",
+        "vision_duo": "vision_relay_squad",
+        "specialist_squad": "full_council",
+        "vision_relay_squad": "full_council",
+    }
+    return step_map.get(tier, tier or "full_council")
+
+
+def _parse_turn_router_json(raw_text: str) -> dict[str, Any] | None:
+    txt = (raw_text or "").strip()
+    if not txt:
+        return None
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\s*```$", "", txt)
+    try:
+        obj = json.loads(txt)
+    except Exception:
+        m = re.search(r"\{.*\}", txt, re.DOTALL)
+        if not m:
+            return None
+        try:
+            obj = json.loads(m.group(0))
+        except Exception:
+            return None
+    if not isinstance(obj, dict):
+        return None
+
+    raw_task = str(obj.get("task_type") or "").strip().lower()
+    raw_mode = str(obj.get("mode") or "").strip().lower()
+    if raw_task not in _VALID_TASK_TYPES:
+        if raw_mode in {"new_image", "edit_image", "retry_image"}:
+            raw_task = raw_mode
+        else:
+            raw_task = "quick_qa"
+
+    if raw_mode in {"chat", "new_image", "edit_image", "retry_image"}:
+        mode = raw_mode
+    elif raw_task in {"new_image", "edit_image", "retry_image"}:
+        mode = raw_task
+    else:
+        mode = "chat"
+
+    raw_tier = str(obj.get("execution_tier") or "").strip().lower()
+    if raw_tier not in _VALID_EXECUTION_TIERS:
+        raw_tier, def_rounds = _default_tier_for_task(raw_task, bool(obj.get("needs_vision", False)))
+    else:
+        _, def_rounds = _default_tier_for_task(raw_task, bool(obj.get("needs_vision", False)))
+
+    try:
+        rounds = int(obj.get("rounds") or def_rounds)
+    except (TypeError, ValueError):
+        rounds = def_rounds
+    rounds = max(1, min(2, rounds))
+
+    raw_ids = obj.get("source_asset_ids") or []
+    if isinstance(raw_ids, str):
+        raw_ids = [raw_ids]
+    source_ids = [str(x).strip() for x in raw_ids if str(x).strip()][:3]
+
+    dp = str(obj.get("draft_preference") or "ask").strip().lower()
+    if dp not in {"ask", "drafts", "final"}:
+        dp = "ask"
+
+    raw_pick = obj.get("draft_pick")
+    draft_pick: int | str | None = None
+    if isinstance(raw_pick, int) and 1 <= raw_pick <= 9:
+        draft_pick = raw_pick
+    elif isinstance(raw_pick, str):
+        rp = raw_pick.strip().lower()
+        if rp == "mix":
+            draft_pick = "mix"
+        elif rp.isdigit() and 1 <= int(rp) <= 9:
+            draft_pick = int(rp)
+
+    try:
+        conf = float(obj.get("confidence") if obj.get("confidence") is not None else 0.85)
+    except (TypeError, ValueError):
+        conf = 0.85
+    conf = max(0.0, min(1.0, conf))
+
+    return {
+        "task_type": raw_task,
+        "mode": mode,
+        "execution_tier": raw_tier,
+        "rounds": rounds,
+        "needs_vision": bool(obj.get("needs_vision", raw_task in {"vision_inspect", "vision_specialist", "edit_image"})),
+        "needs_past_assets": bool(obj.get("needs_past_assets", False)),
+        "is_tangent": bool(obj.get("is_tangent", False)),
+        "source_asset_ids": source_ids,
+        "draft_pick": draft_pick,
+        "draft_preference": dp,
+        "target_size": str(obj.get("target_size") or "").strip()[:32],
+        "confidence": conf,
+    }
+
+
+def _parse_visual_router_json(raw_text: str) -> dict[str, Any] | None:
+    return _parse_turn_router_json(raw_text)
+
+
+def _route_turn_with_ai(
+    question: str,
+    *,
+    session_context: str = "",
+    attached_images: list[Any] | None = None,
+    media_manifest: str = "",
+    dispatcher: Any = None,
+    pool: list[str] | None = None,
+    force_router: bool = False,
+) -> dict[str, Any] | None:
+    """Unified 1-AI fast semantic turn & visual intent router with sequential failover and confidence step-up."""
+    q_clean = (question or "").split("\n\nATTACHED FILE EXCERPTS (user-provided reference material):", 1)[0].strip()
+    if not q_clean:
+        return None
+    has_imgs = bool(attached_images)
+    if _NEGATED_DRAW_INTENT_RE.search(q_clean) or _EXPLICIT_NO_MEDIA_RE.search(q_clean):
+        if has_imgs:
+            is_tech = bool(_CODE_OR_ARCH_EXCLUSION_RE.search(q_clean) or _TECHNICAL_USER_REQUEST_RE.search(q_clean))
+            task_t = "vision_specialist" if is_tech else "vision_inspect"
+            tier_t = "vision_relay_squad" if is_tech else "vision_duo"
+            rounds_t = 1
+        elif _CODE_OR_ARCH_EXCLUSION_RE.search(q_clean) or _TECHNICAL_USER_REQUEST_RE.search(q_clean):
+            task_t, tier_t, rounds_t = "code_debug", "specialist_squad", 2
+        else:
+            task_t = "quick_qa" if len(q_clean) <= 140 else "deep_deliberation"
+            tier_t = "single_fast" if len(q_clean) <= 140 else "full_council"
+            rounds_t = 1 if tier_t == "single_fast" else 2
+        return {
+            "task_type": task_t,
+            "mode": "chat",
+            "execution_tier": tier_t,
+            "rounds": rounds_t,
+            "needs_vision": has_imgs,
+            "needs_past_assets": False,
+            "is_tangent": False,
+            "source_asset_ids": [],
+            "draft_pick": None,
+            "draft_preference": "ask",
+            "target_size": "",
+            "confidence": 1.0,
+            "agreed": True,
+            "router_provider": "",
+        }
+    if dispatcher is None or not pool:
+        return None
+
+    reg = getattr(dispatcher, "registry", None)
+    preferred_order = (
+        ("gemini", "openai", "anthropic", "claude", "xai", "openrouter")
+        if has_imgs
+        else ("cerebras", "groq", "gemini", "openai", "deepseek", "mistral", "qwen")
+    )
+    ordered_pool = [p for p in preferred_order if p in pool]
+    if force_router and not has_imgs:
+        for p in pool:
+            if p not in ordered_pool:
+                ordered_pool.append(p)
+    router_candidates: list[str] = []
+    for p_name in ordered_pool:
+        p_obj = reg.get(p_name) if (reg is not None and hasattr(reg, "get")) else None
+        if not force_router and p_obj is not None and type(p_obj).__name__ not in _REAL_ROUTER_PROVIDER_CLASSES:
+            continue
+        router_candidates.append(p_name)
+        if len(router_candidates) >= 2:
+            break
+    if not router_candidates:
+        return None
+
+    router_prompt = (
+        "You are Fairybread's ultra-fast turn router. Understand natural speech, slang, implied requests, "
+        "and attached images.\n"
+        "Return JSON ONLY with exact keys:\n"
+        '{"task_type": "casual_chat|quick_qa|vision_inspect|vision_specialist|code_debug|deep_deliberation|new_image|edit_image|retry_image", '
+        '"execution_tier": "single_fast|vision_duo|vision_relay_squad|specialist_squad|full_council", '
+        '"rounds": 1, "needs_vision": false, "needs_past_assets": false, "is_tangent": false, '
+        '"source_asset_ids": ["img_..."], "draft_pick": null, "draft_preference": "ask|drafts|final", '
+        '"target_size": "", "confidence": 0.9}\n\n'
+        "Rules:\n"
+        '- casual_chat/quick_qa -> single_fast (1 round): greetings, banter, brief facts, no image creation.\n'
+        '- vision_inspect -> vision_duo (1 round, needs_vision=true): quick look/color/brightness/critique of an attached photo/graphic.\n'
+        '- vision_specialist -> vision_relay_squad (2 rounds, needs_vision=true): debugging a code/UI screenshot, SQL/architecture diagram, financial table, or deep visual+technical analysis.\n'
+        '- code_debug -> specialist_squad (2 rounds): software coding, debugging, refactoring, config fixes.\n'
+        '- deep_deliberation -> full_council (2 rounds): multi-angle strategy, investor pitch review, architecture tradeoffs, complex research.\n'
+        '- new_image: user wants a NEW picture/banner/header/logo/pitch card created (even with a reference image attached).\n'
+        '- edit_image: user wants to modify, tidy up, tweak, or add/remove something from a previously shown/rendered image.\n'
+        '- retry_image: user says a prior image failed to appear ("you didnt give me anything yet", "where is the image?").\n'
+        '- source_asset_ids: pick matching img_... IDs from [CURRENT CHAT MEDIA ASSETS] (prefer the draft matching signage/content the user refers to).\n'
+        '- needs_past_assets: true ONLY if the user explicitly refers to an image from an older/earlier conversation not in the current chat.\n'
+        '- is_tangent: true if user pivoted to a completely unrelated new subject vs recent conversation.\n'
+        '- draft_pick: integer 1..9 or "mix" if selecting/blending drafts, else null.\n'
+        '- draft_preference: "drafts" if user wants options/ideas, "final" if final/high-res/fullrender, else "ask".\n'
+        '- target_size: exact WxH or preset like "1600x900" / "facebook_cover" if stated, else "".\n\n'
+        f"USER MESSAGE (attached_images={len(attached_images or [])}):\n{q_clean[:1000]}\n\n"
+        + (f"MEDIA ASSETS:\n{media_manifest[:1400]}\n\n" if media_manifest else "")
+        + (f"RECENT CONVERSATION TAIL:\n{session_context[-1200:]}\n" if session_context else "")
+    )
+
+    try:
+        dispatch_fn = dispatcher.dispatch
+        sig = inspect.signature(dispatch_fn)
+        params = dict(sig.parameters)
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except Exception:
+        return None
+
+    timeout_sec = 4.5 if has_imgs else 3.5
+    chosen_parsed: dict[str, Any] | None = None
+    chosen_prov = ""
+    for cand in router_candidates:
+        kw: dict[str, Any] = {"provider_names": [cand]}
+        if has_varkw or "images" in params:
+            kw["images"] = list(attached_images[:2]) if attached_images else None
+        if has_varkw or "per_provider_timeout" in params:
+            kw["per_provider_timeout"] = timeout_sec
+        if has_varkw or "heartbeat_enabled" in params:
+            kw["heartbeat_enabled"] = False
+        if has_varkw or "target_tick" in params:
+            kw["target_tick"] = 1
+        if has_varkw or "hard_floor_tick" in params:
+            kw["hard_floor_tick"] = 1
+        try:
+            res_map = dispatch_fn(router_prompt, **kw)
+        except Exception:
+            continue
+        pr = (res_map or {}).get(cand)
+        if pr is not None and getattr(pr, "succeeded", False) and getattr(pr, "response", None) is not None:
+            parsed = _parse_turn_router_json(getattr(pr.response, "text", "") or "")
+            if parsed is not None:
+                chosen_parsed = parsed
+                chosen_prov = cand
+                break
+
+    if chosen_parsed is None:
+        return None
+
+    out = dict(chosen_parsed)
+    stepped_up = False
+    if out["confidence"] < 0.65 and out["mode"] == "chat":
+        new_tier = _step_up_execution_tier(out["execution_tier"])
+        if new_tier != out["execution_tier"]:
+            out["execution_tier"] = new_tier
+            stepped_up = True
+            if new_tier in {"vision_relay_squad", "specialist_squad", "full_council"}:
+                out["rounds"] = max(2, out["rounds"])
+    out["stepped_up"] = stepped_up
+    out["agreed"] = bool(out["confidence"] >= 0.65)
+    out["router_provider"] = chosen_prov
+    return out
+
+
+def _classify_turn_visual_intent_ai(
+    question: str,
+    *,
+    session_context: str = "",
+    attached_images: list[Any] | None = None,
+    media_manifest: str = "",
+    dispatcher: Any = None,
+    pool: list[str] | None = None,
+    force_router: bool = False,
+) -> dict[str, Any] | None:
+    """Backward-compatible entry point delegating to unified 1-AI fast turn router."""
+    return _route_turn_with_ai(
+        question,
+        session_context=session_context,
+        attached_images=attached_images,
+        media_manifest=media_manifest,
+        dispatcher=dispatcher,
+        pool=pool,
+        force_router=force_router,
+    )
 _INTERNAL_SERVICE_TAG_RE = re.compile(
     r"\[(JELLYFIN_STATUS|JELLYFIN_SEARCH|JELLYFIN_REFRESH|SERVICE_API|MCP_CALL|SET_VOICE_SENSITIVITY|ADD_IGNORED_NOISE|ALWAYS_INCLUDE_WORD|ADD_VOICE_SUBMIT_PHRASE)\b([^\]]*)\]",
     re.IGNORECASE | re.DOTALL,
@@ -1010,7 +1408,7 @@ class PalaceOrchestrator:
                     "When humans talk about pictures, they expect to SEE visual pictures! "
                     "DEFAULT BEHAVIOR: Unless the user explicitly passed `/fullrender`, chose a specific draft (`option 2`, `draft 1`), or asked for the final/finished full-resolution render, emit THREE (3) distinct smaller draft sample tags (`size=\"512x512\" quality=\"low\"` for square/general or `size=\"640x360\" quality=\"low\"` for banners/widescreen) representing 3 creative compositional/lighting variations (`title=\"Draft 1 - ...\"`, `title=\"Draft 2 - ...\"`, `title=\"Draft 3 - ...\"`). "
                     "Then briefly ask the user which draft they like best (or what modifications they want) and what final size they need so you can hand over the finished high-resolution master! "
-                    "If the user IS choosing a draft or requested `/fullrender`, emit the finished full-size `[GENERATE_IMAGE prompt=\"...\" title=\"...\" size=\"...\" quality=\"high\"]` tag directly. "
+                    "If the user IS choosing a draft or requested `/fullrender`, emit the finished full-size `[GENERATE_IMAGE prompt=\"...\" title=\"...\" size=\"...\" quality=\"high\"]` tag directly (if refining/selecting an asset from `[CURRENT CHAT MEDIA ASSETS]`, include `ref=\"img_xxxxxxxx\"`). "
                     "NEVER wrap `[GENERATE_IMAGE ...]` inside markdown code fences (` ``` `) or inline backticks."
                     + pixel_anchor_note
                 )
@@ -1068,6 +1466,7 @@ class PalaceOrchestrator:
                 "     `[GENERATE_IMAGE prompt=\"Rich visual description (include lighting, composition, textures, background details, and style such as photorealistic/hyperrealistic when appropriate)\" title=\"Short title\" size=\"1024x1024\" quality=\"high\"]`\n"
                 f"     - Default quality is ALWAYS `quality=\"high\"` (primary `{_prim_eng}`, fast draft `{_draft_eng}`) unless draft/low quality (`quality=\"low\"`) is requested.\n"
                 "     - Default size is `\"1024x1024\"`, or pass a named preset or exact dimension in `size=\"...\"`: `\"youtube_banner\"` (2560x1440), `\"youtube_thumbnail\"` (1280x720), `\"facebook_cover\"` / `\"facebook_page\"` (1920x1080), `\"facebook_pc_banner\"` (820x312), `\"facebook_group\"` (1640x856), `\"desktop_wallpaper\"` (1920x1080), `\"wallpaper_1440p\"` (2560x1440), `\"wallpaper_4k\"` (3840x2160), `\"phone_wallpaper\"` / `\"story\"` (1080x1920), `\"print_8x10\"` (2400x3000 @ 300 DPI), `\"print_a4\"` (2480x3508 @ 300 DPI), any `\"WxH\"` pixel size, or any `\"WxHin\"` print size.\n"
+                "     - FRAMING & SAFE-ZONE RULE: Whenever the image includes text, headlines, slogans, logos, banners, or human subjects, explicitly instruct wide clean background margins on all four sides, keep all text and focal elements strictly inside the central 75% safe area (never touching or near edges), keep text short and verbatim in quotes, and for wide banners (e.g. 1640x856, 1920x1080, 820x312) leave extra clean top/bottom bleed so nothing is clipped.\n"
                 "  2. For technical architecture diagrams, flowcharts, or simple vector icons ONLY, use a self-contained ` ```svg ... ``` ` block (never use raw hand-coded SVG for realistic pictures or illustrations).\n"
                 "  3. To inspect how the live Fairybread window looks on screen (strictly scoped to the application window buffer), emit `[PALACE_UI_SNAPSHOT title=\"Live UI Inspection\"]`.\n"
                 "  4. When the user asks to generate or animate a video clip, emit `[GENERATE_VIDEO prompt=\"...\" title=\"...\" size=\"832x480\" frames=\"49\"]` for local ComfyUI video or animation generation."
@@ -1493,7 +1892,7 @@ Instructions:
                 )
 
         effective_question = cleaned_q or question
-        if is_full_render:
+        if is_full_render and not (_NEGATED_DRAW_INTENT_RE.search(cleaned_q or "") or _EXPLICIT_NO_MEDIA_RE.search(cleaned_q or "")):
             effective_question += "\n[IMAGE RENDER OVERRIDE: /fullrender requested — emit 1 finished full-resolution quality=\"high\" image instead of 3 small drafts.]"
         if is_autopatch:
             max_rounds = max(2, max_rounds)
@@ -1881,11 +2280,13 @@ Instructions:
         )
         architect_order: list[str] = []
 
+        direct_user_refs: list[Any] = []
         user_refs: list[Any] = []
         prior_rendered: list[Any] = []
         try:
             from palace_theme import extract_reference_image_paths, extract_rendered_image_paths_from_text
-            user_refs = list(extract_reference_image_paths(question) or [])
+            direct_user_refs = list(extract_reference_image_paths(question) or [])
+            user_refs = list(direct_user_refs)
             if not user_refs and (
                 drawing_mode != "none"
                 or (
@@ -1931,11 +2332,183 @@ Instructions:
         if has_pixel_anchored_edit and is_visual_refinement is False and selected_draft_num is None and not is_draft_mix:
             is_visual_refinement = True
 
+        # Register uploaded user references into Memory Palace permanent media_assets table
+        _mem_session_id = str(getattr(write_context or read_context, "session_id", "") or "")
+        if self.memory_service is not None and hasattr(self.memory_service, "register_media_asset"):
+            for _up_p in user_refs:
+                try:
+                    if Path(_up_p).is_file():
+                        self.memory_service.register_media_asset(
+                            _up_p,
+                            origin="upload",
+                            session_id=_mem_session_id,
+                            title=Path(_up_p).name,
+                        )
+                except Exception:
+                    pass
+
         smart_routing_enabled = (
             agent_defaults.get("smart_routing", True)
             if smart_routing_override is None
             else bool(smart_routing_override)
         )
+        recent_media_assets: list[dict[str, Any]] = []
+        media_manifest = ""
+        if self.memory_service is not None and hasattr(self.memory_service, "list_recent_media_assets"):
+            try:
+                _lrm_params = inspect.signature(self.memory_service.list_recent_media_assets).parameters
+                _lrm_kw: dict[str, Any] = {"session_id": _mem_session_id, "limit": 10}
+                if "include_other_sessions" in _lrm_params:
+                    _lrm_kw["include_other_sessions"] = False
+                recent_media_assets = self.memory_service.list_recent_media_assets(**_lrm_kw)
+                if hasattr(self.memory_service, "format_media_assets_manifest"):
+                    _fm_params = inspect.signature(self.memory_service.format_media_assets_manifest).parameters
+                    _fm_kw: dict[str, Any] = {"session_id": _mem_session_id, "limit": 10}
+                    if "include_past_matches" in _fm_params:
+                        _fm_kw["include_past_matches"] = False
+                    if "include_pinned" in _fm_params:
+                        _fm_kw["include_pinned"] = True
+                    media_manifest = self.memory_service.format_media_assets_manifest(**_fm_kw)
+            except Exception:
+                recent_media_assets = []
+                media_manifest = ""
+
+        # Unified 1-AI Fast Semantic Turn & Visual Intent Router
+        ai_intent: dict[str, Any] | None = None
+        _is_negated_media = bool(_NEGATED_DRAW_INTENT_RE.search(q_no_att) or _EXPLICIT_NO_MEDIA_RE.search(q_no_att))
+        _has_any_visual_signal = bool(
+            attached_images
+            or has_prior_image_context
+            or recent_media_assets
+            or drawing_mode != "none"
+            or _VISUAL_TOPIC_RE.search(q_no_att)
+            or _VISUAL_HINT_EXTENDED_RE.search(q_no_att)
+            or _CONTEXTUAL_VISUAL_FOLLOWUP_RE.search(q_no_att)
+            or _MISSED_RENDER_FOLLOWUP_RE.search(q_no_att)
+        )
+        _pure_tech_no_att = bool(_TECHNICAL_USER_REQUEST_RE.search(q_no_att)) and not attached_images and drawing_mode == "none"
+        _should_run_unified_router = bool(
+            not is_autopatch
+            and (
+                _is_negated_media
+                or _has_any_visual_signal
+                or (smart_routing_enabled and len(pool) >= 2 and not _EXPLICIT_ALL_AGENTS_RE.search(q_no_att))
+            )
+            and not (_pure_tech_no_att and not smart_routing_enabled)
+        )
+        if _should_run_unified_router:
+            ai_intent = _route_turn_with_ai(
+                effective_question,
+                session_context=session_context,
+                attached_images=attached_images,
+                media_manifest=media_manifest,
+                dispatcher=self.dispatcher,
+                pool=pool,
+            )
+
+        if (
+            ai_intent is not None
+            and ai_intent.get("needs_past_assets")
+            and self.memory_service is not None
+            and hasattr(self.memory_service, "format_media_assets_manifest")
+        ):
+            try:
+                _fm_params = inspect.signature(self.memory_service.format_media_assets_manifest).parameters
+                if "include_past_matches" in _fm_params:
+                    media_manifest = self.memory_service.format_media_assets_manifest(
+                        session_id=_mem_session_id,
+                        limit=10,
+                        past_query=q_no_att,
+                        include_past_matches=True,
+                        include_pinned=True,
+                    )
+            except Exception:
+                pass
+
+        if ai_intent is not None:
+            ai_mode = ai_intent.get("mode", "chat")
+            if ai_intent.get("draft_pick") == "mix":
+                is_draft_mix = True
+            elif isinstance(ai_intent.get("draft_pick"), int) and selected_draft_num is None:
+                selected_draft_num = int(ai_intent["draft_pick"])
+            if (
+                ai_intent.get("router_provider")
+                and ai_mode == "chat"
+                and session_context
+                and bool(ai_intent.get("is_tangent")) != bool(is_soft_tangent)
+            ):
+                is_soft_tangent = bool(ai_intent.get("is_tangent"))
+                effective_session_context = (
+                    "[EARLIER IN THIS CONVERSATION — BACKGROUND ONLY; THE USER JUST PIVOTED TO A NEW TOPIC/TANGENT. "
+                    "FOLLOW THE NEW TOPIC NATURALLY AND DO NOT DRAG THE REPLY BACK TO EARLIER SUBJECTS UNLESS ASKED]:\n"
+                    + session_context[-1200:]
+                    if is_soft_tangent
+                    else session_context
+                )
+            if ai_mode in {"new_image", "edit_image", "retry_image"} and not _is_negated_media:
+                if ai_mode in {"edit_image", "retry_image"} and is_soft_tangent:
+                    is_soft_tangent = False
+                    effective_session_context = session_context
+                    has_prior_image_context = _last_turn_has_image_context(session_context)
+                # Bind validated source_asset_ids from Memory Palace media_assets
+                if ai_intent.get("source_asset_ids") and self.memory_service is not None and hasattr(self.memory_service, "get_media_asset"):
+                    resolved_assets: list[Any] = []
+                    for _aid in ai_intent["source_asset_ids"]:
+                        try:
+                            _rec_a = self.memory_service.get_media_asset(_aid)
+                            if _rec_a and _rec_a.get("file_path") and Path(_rec_a["file_path"]).is_file():
+                                resolved_assets.append(Path(_rec_a["file_path"]))
+                        except Exception:
+                            pass
+                    if resolved_assets:
+                        merged_imgs: list[Any] = []
+                        _seen_m: set[str] = set()
+                        for _ip in [*resolved_assets, *attached_images]:
+                            try:
+                                _mk = str(_ip.resolve()) if hasattr(_ip, "resolve") else str(_ip)
+                            except Exception:
+                                _mk = str(_ip)
+                            if _mk not in _seen_m:
+                                _seen_m.add(_mk)
+                                merged_imgs.append(_ip)
+                                if len(merged_imgs) >= 2:
+                                    break
+                        attached_images = merged_imgs
+                if drawing_mode == "none":
+                    drawing_mode = "direct_draw"
+                if ai_mode == "edit_image":
+                    is_visual_refinement = True
+                    has_pixel_anchored_edit = bool(attached_images)
+                    if not any("[VISUAL REFINEMENT FOLLOW-UP" in b for b in extra_blocks):
+                        extra_blocks.append(
+                            "[VISUAL REFINEMENT FOLLOW-UP — OPTIMIZE PROMPT & RENDER UPDATED HIGH-RES MASTER NOW]: "
+                            "The user is refining a previously rendered image from this conversation. "
+                            "Your role is PROMPT OPTIMIZATION: rewrite and optimize the visual prompt to incorporate the user's feedback, "
+                            "and emit ONE (1) bare executable `[GENERATE_IMAGE prompt=\"...\" title=\"...\" size=\"1024x1024\" quality=\"high\"]` tag directly "
+                            "(if refining an asset listed in `[CURRENT CHAT MEDIA ASSETS]`, include `ref=\"img_xxxxxxxx\"` so pixel lineage stays locked; "
+                            "honor any requested size or aspect ratio, do NOT revert to 3 small drafts, do NOT wrap the tag in backticks or code fences, and NEVER reply `[PASS]` or hand off to Gemini — "
+                            "Fairybread's Python Image Engine automatically sends your `[GENERATE_IMAGE ...]` tag straight to the configured image renderer)."
+                        )
+                elif ai_mode == "new_image" and selected_draft_num is None and not is_draft_mix and not is_full_render:
+                    is_visual_refinement = False
+                    has_pixel_anchored_edit = False
+                    if not ai_intent.get("source_asset_ids"):
+                        prior_rendered = []
+                        attached_images = list(direct_user_refs[:2])
+                if ai_intent.get("draft_preference") == "final" and not is_full_render and not _is_negated_media:
+                    is_full_render = True
+                    if "[IMAGE RENDER OVERRIDE:" not in effective_question:
+                        effective_question += "\n[IMAGE RENDER OVERRIDE: /fullrender requested — emit 1 finished full-resolution quality=\"high\" image instead of 3 small drafts.]"
+                _ai_sz = str(ai_intent.get("target_size") or "").strip()
+                if _ai_sz and not _extract_requested_image_size(q_no_att):
+                    extra_blocks.append(f"[TARGET IMAGE SIZE: {_ai_sz}]")
+            elif ai_mode == "chat" and (_is_negated_media or (ai_intent.get("agreed") and not _EXPLICIT_CREATE_VISUAL_RE.search(q_no_att))):
+                drawing_mode = "none"
+                is_visual_refinement = False
+                has_pixel_anchored_edit = False
+
+        if media_manifest and (drawing_mode != "none" or bool(attached_images) or has_prior_image_context):
+            extra_blocks.append(f"[MEMORY PALACE MEDIA ASSETS (PERMANENT REFERENCES)]:\n{media_manifest}")
         weather_turn = False
         weather_map_tag = ""
         local_recall_footer = ""
@@ -2004,8 +2577,10 @@ Instructions:
                     )
 
         # Feature #4: Conversational scale classification ("casual" | "balanced" | "deep") & banter fast-path
+        _ai_task_type = str((ai_intent or {}).get("task_type") or "").strip().lower()
         if (
             is_autopatch
+            or _ai_task_type in {"code_debug", "deep_deliberation", "vision_specialist"}
             or _CODE_OR_ARCH_EXCLUSION_RE.search(q_no_att)
             or _DEEP_ANALYSIS_RE.search(q_no_att)
             or resolved_search_depth in {"moderate", "deep"}
@@ -2019,10 +2594,15 @@ Instructions:
             and not weather_turn
             and not local_recall_footer
             and resolved_search_depth == "none"
-            and len(q_no_att.strip()) <= 180
-            and not _EXPLICIT_ALL_AGENTS_RE.search(q_no_att)
-            and not _RESEARCH_OR_FACTUAL_RE.search(q_no_att)
-            and bool(_CASUAL_BANTER_RE.search(q_no_att))
+            and (
+                (_ai_task_type == "casual_chat" and (ai_intent or {}).get("agreed"))
+                or (
+                    len(q_no_att.strip()) <= 180
+                    and not _EXPLICIT_ALL_AGENTS_RE.search(q_no_att)
+                    and not _RESEARCH_OR_FACTUAL_RE.search(q_no_att)
+                    and bool(_CASUAL_BANTER_RE.search(q_no_att))
+                )
+            )
         ):
             conversational_scale = "casual"
         else:
@@ -2076,18 +2656,46 @@ Instructions:
                 clean_dp = re.sub(r"\s+", " ", q_no_att).replace('"', "'").strip()
                 clean_title = (clean_dp[:42] or "Generated Image").replace('"', "'")
                 direct_tag = f'[GENERATE_IMAGE prompt="{clean_dp}" title="{clean_title}" size="{req_sz}" quality="high"]'
+                direct_receipts: list[dict[str, Any]] = []
                 try:
-                    from palace_theme import prewarm_generated_images
-                    prewarm_generated_images(
-                        direct_tag,
-                        reference_image_paths=attached_images or None,
-                        cancel_event=cancel_event,
-                        on_status=(
+                    from palace_theme import prewarm_generated_images, stamp_verified_media_paths_in_text
+                    _pw_kw: dict[str, Any] = {
+                        "reference_image_paths": attached_images or None,
+                        "cancel_event": cancel_event,
+                        "on_status": (
                             (lambda msg: on_phase_status({"event": "phase", "text": msg}))
                             if on_phase_status is not None
                             else None
                         ),
-                    )
+                    }
+                    try:
+                        if "receipts_out" in inspect.signature(prewarm_generated_images).parameters:
+                            _pw_kw["receipts_out"] = direct_receipts
+                    except (TypeError, ValueError):
+                        pass
+                    _dir_paths = prewarm_generated_images(direct_tag, **_pw_kw)
+                    if direct_receipts:
+                        direct_tag = stamp_verified_media_paths_in_text(direct_tag, direct_receipts)
+                        if self.memory_service is not None and hasattr(self.memory_service, "register_media_asset"):
+                            for _dr in direct_receipts:
+                                if _dr.get("status") == "rendered" and _dr.get("file_path"):
+                                    self.memory_service.register_media_asset(
+                                        _dr["file_path"],
+                                        origin="generated",
+                                        session_id=_mem_session_id,
+                                        title=str(_dr.get("title") or ""),
+                                        prompt=str(_dr.get("prompt") or ""),
+                                        size=str(_dr.get("size") or ""),
+                                        engine=str(_dr.get("engine") or ""),
+                                    )
+                        elif not _dir_paths:
+                            _d_errs = [
+                                f"- {_dr.get('title') or 'Image'}: {_dr.get('error_reason') or 'render failed'}"
+                                for _dr in direct_receipts
+                                if _dr.get("status") != "rendered"
+                            ]
+                            if _d_errs:
+                                direct_tag += "\n\n⚠ **Image Render Failed**\n" + "\n".join(_d_errs)
                 except Exception:
                     pass
                 direct_result = PalaceRunResult(
@@ -2164,8 +2772,6 @@ Instructions:
                         and not _EXPLICIT_ALL_AGENTS_RE.search(q_no_att)
                     ):
                         effective_providers = [architect_order[0]]
-                        if attached_images or has_prior_image_context:
-                            is_visual_refinement = True
                     else:
                         effective_providers = architect_order[:2] if len(architect_order) >= 2 else [architect_order[0]]
                     effective_max_rounds = 1
@@ -2181,6 +2787,7 @@ Instructions:
             effective_providers = coding_order[:3]
         elif (
             conversational_scale == "casual"
+            and drawing_mode == "none"
             and smart_routing_enabled
             and not _EXPLICIT_ALL_AGENTS_RE.search(q_no_att)
             and len(pool) >= 2
@@ -2196,25 +2803,110 @@ Instructions:
             smart_routing_enabled
             and drawing_mode == "none"
             and not is_autopatch
-            and len(pool) >= 4
+            and not local_recall_footer
             and not _EXPLICIT_ALL_AGENTS_RE.search(q_no_att)
-            and not attached_images
             and resolved_search_depth != "deep"
         ):
-            # Smart Intent Routing: 2 fast models (1 round) for quick lookups; top 4 specialists for coding/debug
-            if _CODE_OR_ARCH_EXCLUSION_RE.search(q_no_att):
+            _chosen_tier = str((ai_intent or {}).get("execution_tier") or "").strip().lower()
+            if not _chosen_tier:
+                if attached_images and len(pool) >= 4:
+                    _chosen_tier = (
+                        "vision_relay_squad"
+                        if (_CODE_OR_ARCH_EXCLUSION_RE.search(q_no_att) or _TECHNICAL_USER_REQUEST_RE.search(q_no_att))
+                        else ("full_council" if _DEEP_ANALYSIS_RE.search(q_no_att) else "vision_duo")
+                    )
+                elif not attached_images and len(pool) >= 4:
+                    if _CODE_OR_ARCH_EXCLUSION_RE.search(q_no_att):
+                        _chosen_tier = "specialist_squad"
+                    elif len(q_no_att) <= 115 and not _DEEP_ANALYSIS_RE.search(q_no_att):
+                        _chosen_tier = "single_fast"
+                    else:
+                        _chosen_tier = "full_council"
+
+            if _chosen_tier == "vision_duo" and attached_images:
+                vis_pool = [p for p in ("gemini", "openai", "anthropic", "claude", "xai", "openrouter") if p in pool]
+                if vis_pool and (len(pool) > len(vis_pool) or effective_max_rounds > 1):
+                    effective_providers = vis_pool[:2]
+                    effective_max_rounds = 1
+                    if on_phase_status is not None:
+                        try:
+                            on_phase_status({"event": "phase", "text": f"Smart Route → Vision Duo ({len(effective_providers)} AIs · 1 round)"})
+                        except Exception:
+                            pass
+            elif _chosen_tier == "vision_relay_squad" and attached_images:
+                vp = next((p for p in ("gemini", "openai", "anthropic", "claude", "xai", "openrouter") if p in pool), None)
+                if vp is not None:
+                    try:
+                        _relay_sig = inspect.signature(self.dispatcher.dispatch)
+                        _r_params = dict(_relay_sig.parameters)
+                        _r_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _r_params.values())
+                        _relay_prompt = (
+                            "Extract EVERY detail visible in the attached image(s) in at most 12 concise bullet points "
+                            "(no intro or filler): verbatim text, code, error messages, UI labels, tables/numbers, "
+                            "layout hierarchy, and colors so text-only specialists can reason accurately.\n\n"
+                            f"USER QUESTION CONTEXT:\n{q_no_att[:500]}"
+                        )
+                        _relay_kw: dict[str, Any] = {"provider_names": [vp]}
+                        if _r_varkw or "images" in _r_params:
+                            _relay_kw["images"] = list(attached_images[:2])
+                        if _r_varkw or "per_provider_timeout" in _r_params:
+                            _relay_kw["per_provider_timeout"] = 15.0
+                        if _r_varkw or "heartbeat_enabled" in _r_params:
+                            _relay_kw["heartbeat_enabled"] = False
+                        _relay_res = (self.dispatcher.dispatch(_relay_prompt, **_relay_kw) or {}).get(vp)
+                        if (
+                            _relay_res is not None
+                            and getattr(_relay_res, "succeeded", False)
+                            and getattr(_relay_res, "response", None) is not None
+                            and (getattr(_relay_res.response, "text", "") or "").strip()
+                        ):
+                            _transcript = str(_relay_res.response.text).strip()[:4500]
+                            extra_blocks.insert(
+                                0,
+                                f"[VISION TRANSCRIPT — Extracted from attached image(s) by {vp.upper()}; "
+                                f"vision models inspect the raw image directly while text-only specialists reason over this labeled transcript]:\n{_transcript}",
+                            )
+                    except Exception:
+                        pass
+                relay_pref = [p for p in ("deepseek", "gemini", "openai", "mistral", "groq", "qwen") if p in pool]
+                for p_name in pool:
+                    if p_name not in relay_pref and p_name != "ollama":
+                        relay_pref.append(p_name)
+                if not relay_pref:
+                    relay_pref = list(pool)
+                effective_providers = relay_pref[:4]
+                effective_max_rounds = max(1, min(effective_max_rounds, int((ai_intent or {}).get("rounds") or 1)))
+                if on_phase_status is not None:
+                    try:
+                        on_phase_status({"event": "phase", "text": f"Smart Route → Vision Relay Squad ({len(effective_providers)} AIs · {effective_max_rounds} round{'s' if effective_max_rounds != 1 else ''})"})
+                    except Exception:
+                        pass
+            elif _chosen_tier == "specialist_squad" and len(pool) >= 4 and not attached_images:
                 code_pool = [p for p in ("deepseek", "gemini", "openai", "mistral", "qwen") if p in pool]
                 for p_name in pool:
-                    if p_name not in code_pool:
+                    if p_name not in code_pool and p_name != "ollama":
                         code_pool.append(p_name)
+                if not code_pool:
+                    code_pool = list(pool)
                 effective_providers = code_pool[:4]
-            elif len(q_no_att) <= 115 and not _DEEP_ANALYSIS_RE.search(q_no_att):
-                quick_pool = [p for p in ("deepseek", "gemini", "cerebras", "groq", "openai") if p in pool]
+                effective_max_rounds = max(1, min(effective_max_rounds, int((ai_intent or {}).get("rounds") or 2)))
+                if on_phase_status is not None:
+                    try:
+                        on_phase_status({"event": "phase", "text": f"Smart Route → Specialist Squad ({len(effective_providers)} AIs · {effective_max_rounds} rounds)"})
+                    except Exception:
+                        pass
+            elif _chosen_tier == "single_fast" and len(pool) >= 4 and not attached_images:
+                quick_pool = [p for p in ("cerebras", "groq", "deepseek", "gemini", "openai") if p in pool]
                 for p_name in pool:
                     if p_name not in quick_pool:
                         quick_pool.append(p_name)
                 effective_providers = quick_pool[:2]
                 effective_max_rounds = 1
+                if on_phase_status is not None:
+                    try:
+                        on_phase_status({"event": "phase", "text": f"Smart Route → Fast QA ({len(effective_providers)} AIs · 1 round)"})
+                    except Exception:
+                        pass
 
         # Feature #1: Inject native live weather data + stitched radar map PNG automatically when weather/forecast is asked
         try:
@@ -2609,6 +3301,37 @@ Instructions:
                 kw["health_registry"] = _health_reg
             if _supports("stage"):
                 kw["stage"] = "round1"
+
+            # When mixing vision & text-only providers (e.g. vision_relay_squad), strip raw images for blind providers
+            _t_provs = list(target_providers) if target_providers else []
+            if (
+                not strip_images
+                and attached_images
+                and _t_provs
+                and _supports("images")
+            ):
+                _vis_t = [p for p in _t_provs if p in _VISION_CAPABLE_PROVIDERS]
+                _txt_t = [p for p in _t_provs if p not in _VISION_CAPABLE_PROVIDERS]
+                if _vis_t and _txt_t:
+                    from concurrent.futures import ThreadPoolExecutor as _RelayDispatchPool
+
+                    _kw_vis = dict(kw)
+                    _kw_vis["provider_names"] = _vis_t
+                    _kw_txt = dict(kw)
+                    _kw_txt["provider_names"] = _txt_t
+                    _kw_txt["images"] = None
+                    res_map: dict[str, ProviderResult] = {}
+                    with _RelayDispatchPool(max_workers=2) as _rdp:
+                        _fut_v = _rdp.submit(dispatch_fn, prompt_arg, **_kw_vis)
+                        _fut_t = _rdp.submit(dispatch_fn, prompt_arg, **_kw_txt)
+                        res_map.update(_fut_v.result() or {})
+                        res_map.update(_fut_t.result() or {})
+                    if not sent_on_result:
+                        for name, res in res_map.items():
+                            if not hasattr(res, "provider_name"):
+                                res.provider_name = name
+                            _record_initial(res)
+                    return res_map
 
             res_map = dispatch_fn(prompt_arg, **kw)
             if not sent_on_result and isinstance(res_map, dict):
@@ -3172,7 +3895,12 @@ Instructions:
                 return txt[:24000] + "\n...[clipped after 24,000 chars; tail preserved below]...\n" + txt[-8000:]
             if len(txt) <= limit:
                 return txt
-            if "[GENERATE_IMAGE" in upper:
+            try:
+                from palace_theme import _may_contain_media_tag
+                _has_img_m = _may_contain_media_tag(txt, "GENERATE_IMAGE")
+            except Exception:
+                _has_img_m = "[GENERATE_IMAGE" in upper
+            if _has_img_m:
                 return txt[:limit] + "\n...[truncated]...\n" + txt[-2200:] if len(txt) > limit + 2200 else txt
             return txt[:limit] + "\n...[truncated for peer deliberation]"
 
@@ -3697,14 +4425,14 @@ Instructions:
                     )
                 except Exception:
                     pass
-            is_visual_turn = (
-                not is_autopatch
-                and (
-                    drawing_mode != "none"
-                    or (not is_technical_turn and bool(_VISUAL_TOPIC_RE.search(q_no_att)))
-                )
+            _ai_wants_visual = bool(ai_intent and ai_intent.get("mode") in {"new_image", "edit_image", "retry_image"})
+            block_media_tags = bool(
+                is_autopatch
+                or _NEGATED_DRAW_INTENT_RE.search(q_no_att)
+                or _EXPLICIT_NO_MEDIA_RE.search(q_no_att)
+                or (is_technical_turn and drawing_mode == "none" and not _ai_wants_visual)
             )
-            if not is_visual_turn and synthesis and synthesis.text:
+            if block_media_tags and synthesis and synthesis.text:
                 try:
                     from palace_theme import (
                         _GENERATE_IMAGE_TAG_PATTERN,
@@ -3717,13 +4445,22 @@ Instructions:
                 except Exception:
                     if "[GENERATE_IMAGE" in synthesis.text.upper() or "\uff3bGENERATE_IMAGE" in synthesis.text.upper():
                         synthesis.text = re.sub(r'\[GENERATE_IMAGE\s+(?:[^\]"]|"[^"]*")*\]', "", synthesis.text, flags=re.IGNORECASE).strip()
-            elif is_visual_turn and synthesis and synthesis.succeeded and synthesis.text is not None:
+            elif not block_media_tags and synthesis and synthesis.succeeded and synthesis.text is not None:
                 try:
                     from palace_theme import (
                         _GENERATE_IMAGE_TAG_PATTERN,
+                        _may_contain_media_tag,
                         _parse_generate_image_attrs,
                         _unwrap_real_image_tags,
                     )
+                    # Un-neutralize tortoise-shell 〔GENERATE_IMAGE ...〕 if final synthesis echoed a peer tag
+                    if "\u3014GENERATE_IMAGE" in synthesis.text.upper() and not _may_contain_media_tag(synthesis.text, "GENERATE_IMAGE"):
+                        synthesis.text = re.sub(
+                            r"\u3014(GENERATE_IMAGE\b[^\u3015]*)\u3015",
+                            r"[\1]",
+                            synthesis.text,
+                            flags=re.IGNORECASE,
+                        )
                     synthesis.text = _unwrap_real_image_tags(synthesis.text)
 
                     def _extract_valid_image_tags(candidate_txt: str) -> list[str]:
@@ -4218,7 +4955,12 @@ Instructions:
                     if _r.succeeded and _r.response is not None and (_r.response.text or "").strip():
                         cur_final = _r.response.text or ""
                         break
-            if "[GENERATE_IMAGE" not in cur_final.upper():
+            try:
+                from palace_theme import _may_contain_media_tag
+                _cur_has_img_tag = _may_contain_media_tag(cur_final, "GENERATE_IMAGE")
+            except Exception:
+                _cur_has_img_tag = "[GENERATE_IMAGE" in cur_final.upper()
+            if not _cur_has_img_tag:
                 upgraded_tag = _extract_prior_draft_tag_from_context(
                     session_context,
                     selected_draft_num,
@@ -4369,10 +5111,20 @@ Instructions:
             executed_actions=executed_actions,
             pending_actions=pending_actions,
         )
+        _final_block_media = bool(
+            is_autopatch
+            or _NEGATED_DRAW_INTENT_RE.search(q_no_att)
+            or _EXPLICIT_NO_MEDIA_RE.search(q_no_att)
+        )
+        try:
+            from palace_theme import _may_contain_media_tag as _has_media_tag_fn
+            _final_has_media = bool(result.final_answer and _has_media_tag_fn(result.final_answer, "GENERATE_IMAGE", "GENERATE_VIDEO"))
+        except Exception:
+            _final_has_media = bool(result.final_answer and "[GENERATE_IMAGE" in result.final_answer.upper())
+
         if (
-            (drawing_mode != "none" or _VISUAL_TOPIC_RE.search(q_no_att) or has_prior_image_context)
-            and result.final_answer
-            and "[GENERATE_IMAGE" in result.final_answer.upper()
+            not _final_block_media
+            and _final_has_media
             and not (cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set())
         ):
             if on_phase_status is not None:
@@ -4381,20 +5133,226 @@ Instructions:
                 except Exception:
                     pass
             try:
-                from palace_theme import extract_reference_image_paths, prewarm_generated_images
-                ref_imgs = list(attached_images) if attached_images else list(extract_reference_image_paths(question) or [])
-                if not ref_imgs and has_prior_image_context:
-                    ref_imgs = list(extract_reference_image_paths(session_context) or [])
-                prewarm_generated_images(
-                    result.final_answer,
-                    reference_image_paths=ref_imgs or None,
-                    cancel_event=cancel_event,
-                    on_status=(
+                from palace_theme import (
+                    _GENERATE_IMAGE_TAG_PATTERN,
+                    _parse_generate_image_attrs,
+                    _strip_code_spans_for_tag_scan,
+                    extract_reference_image_paths,
+                    extract_rendered_image_paths_from_text,
+                    prewarm_generated_images,
+                    stamp_verified_media_paths_in_text,
+                )
+
+                # Late Reference Bind: per-tag strict priority with SQLite validation & real multi-parent lineage
+                def _norm_ref_key(p_obj: Any) -> str:
+                    try:
+                        p = Path(p_obj)
+                        return str(p.resolve()) if p.is_file() else ""
+                    except OSError:
+                        return ""
+
+                asset_by_path: dict[str, str] = {}
+                asset_by_draft: dict[int, list[dict[str, Any]]] = {}
+                for _sa in recent_media_assets:
+                    _nk = _norm_ref_key(_sa.get("file_path") or "")
+                    if _nk and _sa.get("asset_id"):
+                        asset_by_path[_nk] = str(_sa["asset_id"])
+                    _di = int(_sa.get("draft_index") or 0)
+                    if _di > 0:
+                        asset_by_draft.setdefault(_di, []).append(_sa)
+
+                _is_edit_or_retry_turn = bool(
+                    is_visual_refinement
+                    or selected_draft_num is not None
+                    or is_draft_mix
+                    or (ai_intent and ai_intent.get("mode") in {"edit_image", "retry_image"})
+                )
+
+                final_txt_raw = result.final_answer or ""
+                final_prose_only = _GENERATE_IMAGE_TAG_PATTERN.sub("", final_txt_raw)
+                user_pos_drafts = _extract_positive_draft_numbers(q_no_att)
+                reply_pos_drafts = _extract_positive_draft_numbers(final_prose_only)
+
+                def _resolve_asset_id_strict(aid_raw: str) -> Path | None:
+                    aid_clean = str(aid_raw or "").strip()
+                    if not aid_clean or self.memory_service is None or not hasattr(self.memory_service, "get_media_asset"):
+                        return None
+                    try:
+                        rec_a = self.memory_service.get_media_asset(aid_clean)
+                        if rec_a and rec_a.get("file_path"):
+                            nk = _norm_ref_key(rec_a["file_path"])
+                            if nk:
+                                asset_by_path[nk] = aid_clean
+                                return Path(nk)
+                    except Exception:
+                        return None
+                    return None
+
+                def _resolve_draft_num_paths(d_num: int) -> list[Path]:
+                    found_p: list[Path] = []
+                    for row_d in asset_by_draft.get(d_num, []):
+                        nk = _norm_ref_key(row_d.get("file_path") or "")
+                        if nk:
+                            asset_by_path[nk] = str(row_d["asset_id"])
+                            found_p.append(Path(nk))
+                            break
+                    if not found_p and session_context:
+                        for xp in extract_rendered_image_paths_from_text(session_context, preferred_draft_num=d_num, max_images=1) or []:
+                            nk = _norm_ref_key(xp)
+                            if nk:
+                                found_p.append(Path(nk))
+                    return found_p
+
+                per_tag_refs: dict[str, list[Path]] = {}
+                per_tag_parent_ids: dict[str, list[str]] = {}
+                default_ref_imgs: list[Path] = []
+
+                try:
+                    _scan_final = _strip_code_spans_for_tag_scan(final_txt_raw)
+                except Exception:
+                    _scan_final = final_txt_raw
+
+                for _tm in _GENERATE_IMAGE_TAG_PATTERN.finditer(_scan_final):
+                    raw_tag = _tm.group(0)
+                    t_attrs = _parse_generate_image_attrs(_tm.group(1))
+                    tag_cands: list[Path] = []
+
+                    # 1) Explicit ref="img_..." (supports comma-separated multi-IDs, validated in SQLite)
+                    raw_ref_attr = str(t_attrs.get("ref") or "").strip()
+                    if raw_ref_attr:
+                        for _tok_id in re.split(r"[\s,;]+", raw_ref_attr):
+                            if not _tok_id:
+                                continue
+                            rp = _resolve_asset_id_strict(_tok_id)
+                            if rp is not None:
+                                tag_cands.append(rp)
+
+                    # 2) Positive Draft N mentioned in user prompt or optimizer reply prose
+                    for _dn in [*user_pos_drafts, *reply_pos_drafts]:
+                        tag_cands.extend(_resolve_draft_num_paths(_dn))
+
+                    # 3) Validated router source_asset_ids
+                    if ai_intent and ai_intent.get("source_asset_ids"):
+                        for _aid in ai_intent["source_asset_ids"]:
+                            rp = _resolve_asset_id_strict(_aid)
+                            if rp is not None:
+                                tag_cands.append(rp)
+
+                    # 4) Uploaded user attachments on this turn
+                    for _ap in attached_images or []:
+                        nk = _norm_ref_key(_ap)
+                        if nk:
+                            tag_cands.append(Path(nk))
+                    for _qp in extract_reference_image_paths(question) or []:
+                        nk = _norm_ref_key(_qp)
+                        if nk:
+                            tag_cands.append(Path(nk))
+
+                    # 5) Latest prior render strictly ONLY on edit/retry turns (never fresh new_image)
+                    if _is_edit_or_retry_turn:
+                        for _pp in [*prior_rendered, *(extract_reference_image_paths(session_context) or [])]:
+                            nk = _norm_ref_key(_pp)
+                            if nk:
+                                tag_cands.append(Path(nk))
+
+                    bound_paths: list[Path] = []
+                    bound_pids: list[str] = []
+                    seen_p: set[str] = set()
+                    for _cp in tag_cands:
+                        nk = _norm_ref_key(_cp)
+                        if nk and nk not in seen_p:
+                            seen_p.add(nk)
+                            bound_paths.append(Path(nk))
+                            if nk in asset_by_path and asset_by_path[nk] not in bound_pids:
+                                bound_pids.append(asset_by_path[nk])
+                            if len(bound_paths) >= 2:
+                                break
+                    per_tag_refs[raw_tag] = bound_paths
+                    per_tag_parent_ids[raw_tag] = bound_pids
+                    if not default_ref_imgs and bound_paths:
+                        default_ref_imgs = list(bound_paths)
+
+                if not default_ref_imgs:
+                    _fb_seen: set[str] = set()
+                    for _fp in [*(attached_images or []), *(extract_reference_image_paths(question) or []), *(prior_rendered if _is_edit_or_retry_turn else [])]:
+                        nk = _norm_ref_key(_fp)
+                        if nk and nk not in _fb_seen:
+                            _fb_seen.add(nk)
+                            default_ref_imgs.append(Path(nk))
+                            if len(default_ref_imgs) >= 2:
+                                break
+
+                receipts: list[dict[str, Any]] = []
+                _pw_kw: dict[str, Any] = {
+                    "reference_image_paths": default_ref_imgs or None,
+                    "cancel_event": cancel_event,
+                    "on_status": (
                         (lambda msg: on_phase_status({"event": "phase", "text": msg}))
                         if on_phase_status is not None
                         else None
                     ),
-                )
+                }
+                try:
+                    _pw_params = inspect.signature(prewarm_generated_images).parameters
+                    if "receipts_out" in _pw_params:
+                        _pw_kw["receipts_out"] = receipts
+                    if "per_tag_refs" in _pw_params and per_tag_refs:
+                        _pw_kw["per_tag_refs"] = per_tag_refs
+                except (TypeError, ValueError):
+                    pass
+
+                rendered_paths = prewarm_generated_images(result.final_answer, **_pw_kw)
+                updated_final = result.final_answer or ""
+                if receipts:
+                    updated_final = stamp_verified_media_paths_in_text(updated_final, receipts)
+                    _batch_id = f"batch_{uuid4().hex[:8]}" if len(receipts) > 1 else ""
+                    if self.memory_service is not None and hasattr(self.memory_service, "register_media_asset"):
+                        _reg_sig_params = inspect.signature(self.memory_service.register_media_asset).parameters
+                        for _rec in receipts:
+                            if _rec.get("status") == "rendered" and _rec.get("file_path"):
+                                try:
+                                    _raw_rtag = str(_rec.get("tag") or "")
+                                    _actual_pids: list[str] = list(per_tag_parent_ids.get(_raw_rtag) or [])
+                                    if not _actual_pids:
+                                        for _bp in _rec.get("bound_ref_paths") or []:
+                                            _bnk = _norm_ref_key(_bp)
+                                            if _bnk in asset_by_path and asset_by_path[_bnk] not in _actual_pids:
+                                                _actual_pids.append(asset_by_path[_bnk])
+                                    _reg_kw: dict[str, Any] = {
+                                        "origin": "generated",
+                                        "session_id": _mem_session_id,
+                                        "title": str(_rec.get("title") or ""),
+                                        "prompt": str(_rec.get("prompt") or ""),
+                                        "size": str(_rec.get("size") or ""),
+                                        "engine": str(_rec.get("engine") or ""),
+                                        "parent_asset_id": _actual_pids[0] if _actual_pids else "",
+                                    }
+                                    if "parent_asset_ids" in _reg_sig_params:
+                                        _reg_kw["parent_asset_ids"] = _actual_pids
+                                    if "batch_id" in _reg_sig_params:
+                                        _reg_kw["batch_id"] = _batch_id
+                                    self.memory_service.register_media_asset(_rec["file_path"], **_reg_kw)
+                                except Exception:
+                                    pass
+                    if not rendered_paths:
+                        _fail_lines = [
+                            f"- {_rec.get('title') or 'Image'}: {_rec.get('error_reason') or 'unknown render error'}"
+                            for _rec in receipts
+                            if _rec.get("status") != "rendered"
+                        ]
+                        if _fail_lines:
+                            updated_final = updated_final.rstrip() + "\n\n⚠ **Image Render Failed**\n" + "\n".join(_fail_lines)
+
+                if updated_final != result.final_answer:
+                    if result.synthesis is not None and result.synthesis.succeeded:
+                        result.synthesis.text = updated_final
+                    else:
+                        result.synthesis = SynthesisResult(
+                            text=updated_final,
+                            provider_name="palace",
+                            contributors=tuple(result.contributors) or ("palace",),
+                            error=None,
+                        )
             except Exception:
                 pass
         if write_context is not None and result.final_answer:

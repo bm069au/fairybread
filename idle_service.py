@@ -107,7 +107,7 @@ _IDLE_TOOL_PATTERN = re.compile(
 _IDLE_PATCH_PATTERN = re.compile(
     r'\[IDLE_PATCH\s+file="(?P<file>[^"]+)"(?:\s+(?:summary|title)="(?P<summary>[^"]*)")?[^\]]*\]'
     r'(?P<body>(?:(?!(?:^|\r?\n)[ \t]*\[IDLE_PATCH\s+file=).)*?)'
-    r'(?:\[/IDLE_PATCH\]|(?<=\n>>>)[ \t]*(?=\r?\n\[IDLE_PATCH\b|\r?\n?$))',
+    r'(?:\[/IDLE_PATCH\]|(?<=\n>>>)[ \t]*(?=(?:\r?\n[ \t]*)*\[IDLE_PATCH\b|(?:\r?\n[ \t]*)*$))',
     re.IGNORECASE | re.DOTALL,
 )
 

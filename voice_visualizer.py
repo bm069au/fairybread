@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 from typing import Any
 
@@ -3444,7 +3445,7 @@ class VoiceAvatarStageWindow(QWidget):
         self._shape_id = "cartoon_character"
         self._palette_id = "tulsa_cyan"
         self._cartoon_cfg: dict[str, Any] = dict(DEFAULT_CARTOON_AVATAR_CONFIG)
-        self._always_on_top = True
+        self._always_on_top = False
         self._show_activity = True
         self._muted = False
         self._menu_open = False
@@ -3507,6 +3508,24 @@ class VoiceAvatarStageWindow(QWidget):
             "QPushButton#avatarTopCogBtn:hover { background: rgba(35, 47, 68, 0.98); color: #38e8ff; border-color: #38e8ff; }"
         )
         self.top_cog_btn.clicked.connect(self.open_settings_requested.emit)
+
+        # Top-Left 4: Optional Always-on-Top Pin Toggle (default OFF so stage never blocks other apps unless pinned)
+        self.top_pin_btn = QPushButton("📌", self)
+        self.top_pin_btn.setObjectName("avatarTopPinBtn")
+        self.top_pin_btn.setCheckable(True)
+        self.top_pin_btn.setChecked(self._always_on_top)
+        self.top_pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.top_pin_btn.setFixedSize(28, 28)
+        self.top_pin_btn.setStyleSheet(
+            "QPushButton#avatarTopPinBtn { background: rgba(17, 23, 36, 0.90); color: #94a3b8; "
+            "border: 1px solid rgba(148, 163, 184, 0.40); border-radius: 8px; padding: 0px; "
+            "font-size: 13px; font-weight: 700; } "
+            "QPushButton#avatarTopPinBtn:hover { background: rgba(35, 47, 68, 0.98); color: #38e8ff; border-color: #38e8ff; } "
+            "QPushButton#avatarTopPinBtn:checked { background: rgba(14, 116, 144, 0.55); color: #38e8ff; "
+            "border: 1px solid #38e8ff; }"
+        )
+        self.top_pin_btn.clicked.connect(lambda checked=False: self._set_always_on_top(bool(checked), emit_setting=True))
+        self._sync_pin_button_ui()
 
         # Top-Right Quick Cartoon Character Customizer Button
         self.top_customize_btn = QPushButton("🎨 Customize", self)
@@ -3691,6 +3710,7 @@ class VoiceAvatarStageWindow(QWidget):
             )
         if always_on_top is not None:
             self._always_on_top = bool(always_on_top)
+            self._sync_always_on_top_flag()
         if show_activity is not None:
             self._show_activity = bool(show_activity)
             self.dock_activity_btn.blockSignals(True)
@@ -3721,18 +3741,52 @@ class VoiceAvatarStageWindow(QWidget):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             _on_live(dlg.current_config())
 
+    def _sync_pin_button_ui(self) -> None:
+        if not hasattr(self, "top_pin_btn"):
+            return
+        self.top_pin_btn.blockSignals(True)
+        self.top_pin_btn.setChecked(bool(self._always_on_top))
+        self.top_pin_btn.blockSignals(False)
+        if self._always_on_top:
+            self.top_pin_btn.setToolTip(
+                "Always on Top: ON (click to unpin so other windows can cover this stage)"
+            )
+        else:
+            self.top_pin_btn.setToolTip(
+                "Always on Top: OFF (click to pin this stage above other windows)"
+            )
+
+    def _sync_always_on_top_flag(self, *, force_off: bool = False) -> None:
+        want_on_top = False if force_off else bool(self._stage_mode == "windowed" and self._always_on_top)
+        self._sync_pin_button_ui()
+        has_on_top = bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+        if has_on_top != want_on_top:
+            saved_geom = self.geometry()
+            was_vis = self.isVisible()
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, want_on_top)
+            if was_vis:
+                self.setGeometry(saved_geom)
+                self.show()
+        if sys.platform == "win32" and QGuiApplication.platformName() == "windows" and self.isVisible():
+            try:
+                hwnd = int(self.winId())
+                hwnd_insert_after = -1 if want_on_top else -2  # HWND_TOPMOST vs HWND_NOTOPMOST
+                ctypes.windll.user32.SetWindowPos(hwnd, hwnd_insert_after, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+            except Exception:
+                pass
+
+    def _set_always_on_top(self, enabled: bool, *, emit_setting: bool = True) -> None:
+        self._always_on_top = bool(enabled)
+        self._sync_always_on_top_flag()
+        if emit_setting:
+            self.settings_changed.emit({"voice_avatar_always_on_top": self._always_on_top})
+
     def present_in_mode(self, mode: str) -> None:
         """Show the avatar window cleanly in `'windowed'` or `'fullscreen'` mode."""
         target = "fullscreen" if mode == "fullscreen" else "windowed"
         prev = self._stage_mode
         self._stage_mode = target
-        want_on_top = bool(target == "windowed" and self._always_on_top)
-        has_on_top = bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
-        if has_on_top != want_on_top:
-            was_vis = self.isVisible()
-            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, want_on_top)
-            if was_vis:
-                self.show()
+        self._sync_always_on_top_flag()
 
         if target == "fullscreen":
             self.dock_screen_btn.setText("◫ Windowed")
@@ -3947,6 +4001,10 @@ class VoiceAvatarStageWindow(QWidget):
             self.top_cog_btn.move(cur_x, 10)
             self.top_cog_btn.raise_()
             cur_x += self.top_cog_btn.width() + 6
+        if hasattr(self, "top_pin_btn"):
+            self.top_pin_btn.move(cur_x, 10)
+            self.top_pin_btn.raise_()
+            cur_x += self.top_pin_btn.width() + 6
         if hasattr(self, "top_customize_btn"):
             self.top_customize_btn.adjustSize()
             cust_x = max(cur_x + 4, w - self.top_customize_btn.width() - 12)
@@ -3965,16 +4023,11 @@ class VoiceAvatarStageWindow(QWidget):
             if self.isFullScreen():
                 self._stage_mode = "windowed"
                 self.showNormal()
-            if bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint):
-                self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, False)
-                self.show()
+            self._sync_always_on_top_flag(force_off=True)
         else:
-            want_on_top = bool(self._stage_mode == "windowed" and self._always_on_top)
-            has_on_top = bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
-            if want_on_top != has_on_top:
-                self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, want_on_top)
-                self.show()
-            self.raise_()
+            self._sync_always_on_top_flag(force_off=False)
+            if self._stage_mode == "windowed" and self._always_on_top:
+                self.raise_()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -4052,10 +4105,7 @@ class VoiceAvatarStageWindow(QWidget):
         self.settings_changed.emit({"voice_avatar_palette": palette_id})
 
     def _toggle_always_on_top(self) -> None:
-        self._always_on_top = not self._always_on_top
-        self.settings_changed.emit({"voice_avatar_always_on_top": self._always_on_top})
-        if self._stage_mode == "windowed" and self.isVisible():
-            self.present_in_mode("windowed")
+        self._set_always_on_top(not self._always_on_top, emit_setting=True)
 
     def close_programmatically(self) -> None:
         self._programmatic_close = True

@@ -18,7 +18,7 @@ from typing import Any
 from uuid import uuid4
 import webbrowser
 
-from PySide6.QtCore import QBuffer, QEvent, QIODevice, QObject, QPoint, QRect, QRectF, QSize, QStringListModel, QThread, QTimer, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QMimeData, QObject, QPoint, QRect, QRectF, QSize, QStringListModel, QThread, QTimer, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QAction, QActionGroup, QBrush, QCloseEvent, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut, QSyntaxHighlighter, QTextCharFormat, QTextCursor
 try:
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -959,6 +959,24 @@ class ChatBrowser(QTextBrowser):
             return
         super().keyPressEvent(event)
 
+    def createMimeDataFromSelection(self):
+        cur = self.textCursor()
+        if cur.hasSelection():
+            raw = (
+                cur.selectedText()
+                .replace('\u2029', '\n')
+                .replace('\u2028', '\n')
+                .replace('\ufffc', '')
+                .replace('\ufdd0', '')
+                .replace('\ufdd1', '')
+            )
+            cleaned = re.sub(r'\n{3,}', '\n\n', raw).strip()
+            if cleaned:
+                md = QMimeData()
+                md.setText(cleaned)
+                return md
+        return super().createMimeDataFromSelection()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.user_bubble_bg = '#1c2128'
@@ -1005,6 +1023,10 @@ class ChatBrowser(QTextBrowser):
                     file_path = decoded.split(prefix, 1)[1]
                     menu = QMenu(self)
                     menu.setToolTipsVisible(True)
+                    if self.textCursor().hasSelection():
+                        copy_sel_act = menu.addAction('📋 Copy Selected Text\tCtrl+C')
+                        copy_sel_act.triggered.connect(self.copy)
+                        menu.addSeparator()
                     p_obj = Path(file_path)
                     is_img = p_obj.suffix.lower() in {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'}
                     if is_img:
@@ -1732,7 +1754,7 @@ class Composer(QTextEdit):
     )
 
     @classmethod
-    def _mime_has_image_payload(cls, source) -> bool:
+    def _mime_has_direct_binary_image(cls, source) -> bool:
         if source is None:
             return False
         if source.hasImage():
@@ -1746,7 +1768,13 @@ class Composer(QTextEdit):
                     return True
         except Exception:
             pass
-        if source.hasHtml():
+        return False
+
+    @classmethod
+    def _mime_has_image_payload(cls, source) -> bool:
+        if cls._mime_has_direct_binary_image(source):
+            return True
+        if source is not None and source.hasHtml():
             html_s = source.html() or ''
             if 'data:image/' in html_s.lower() or ('<img' in html_s.lower() and 'file:///' in html_s.lower()):
                 return True
@@ -1824,6 +1852,17 @@ class Composer(QTextEdit):
             return
         if source.hasUrls() and any(url.isLocalFile() for url in source.urls()):
             self.files_added.emit([url.toLocalFile() for url in source.urls() if url.isLocalFile()])
+            return
+        plain_text = (
+            (source.text() or '')
+            .replace('\ufffc', '')
+            .replace('\ufdd0', '')
+            .replace('\ufdd1', '')
+            if source.hasText()
+            else ''
+        )
+        if plain_text.strip() and not self._mime_has_direct_binary_image(source):
+            self.insertPlainText(plain_text)
             return
         qimg = self._extract_qimage_from_mime(source)
         if not qimg.isNull():
@@ -4461,6 +4500,22 @@ class ManageAIsDialog(QDialog):
             self.ad_graphics_pipe_combo.setCurrentIndex(pm_idx)
         form_g.addRow('Graphics Pipeline Mode:', self.ad_graphics_pipe_combo)
 
+        self.ad_draft_behavior_combo = QComboBox()
+        self.ad_draft_behavior_combo.setToolTip(
+            'Choose whether new picture requests ask first (3 Drafts vs. Final), always make 3 drafts, or jump straight to final'
+        )
+        for db_id, db_lbl in (
+            ('ask', 'Ask first (3 Drafts vs. Final)'),
+            ('drafts', 'Always render 3 fast drafts first'),
+            ('final', 'Always go straight to final high-res'),
+        ):
+            self.ad_draft_behavior_combo.addItem(db_lbl, db_id)
+        cur_db = str(g_cfg.get('image_draft_behavior') or 'ask').strip().lower()
+        db_idx = self.ad_draft_behavior_combo.findData(cur_db)
+        if db_idx >= 0:
+            self.ad_draft_behavior_combo.setCurrentIndex(db_idx)
+        form_g.addRow('Image Draft Behavior:', self.ad_draft_behavior_combo)
+
         self.ad_local_img_url_edit = QLineEdit(str(g_cfg.get('local_image_server_url') or 'http://127.0.0.1:8188'))
         self.ad_local_img_url_edit.setPlaceholderText('http://127.0.0.1:8188 (ComfyUI) or http://127.0.0.1:7860 (SD WebUI)')
         self.ad_local_img_url_edit.setToolTip('Base URL for your local ComfyUI or Automatic1111/Forge SD WebUI server')
@@ -5953,7 +6008,7 @@ class ManageAIsDialog(QDialog):
                 'voice_avatar_mode': str(self.voice_avatar_mode_combo.currentData() or 'no_avatar') if hasattr(self, 'voice_avatar_mode_combo') else 'no_avatar',
                 'voice_avatar_shape': str(self.voice_avatar_shape_combo.currentData() or 'neural_core') if hasattr(self, 'voice_avatar_shape_combo') else 'neural_core',
                 'voice_avatar_palette': str(self.voice_avatar_palette_combo.currentData() or 'tulsa_cyan') if hasattr(self, 'voice_avatar_palette_combo') else 'tulsa_cyan',
-                'voice_avatar_always_on_top': bool(self.voice_avatar_on_top_check.isChecked()) if hasattr(self, 'voice_avatar_on_top_check') else True,
+                'voice_avatar_always_on_top': bool(self.voice_avatar_on_top_check.isChecked()) if hasattr(self, 'voice_avatar_on_top_check') else False,
                 'voice_avatar_show_activity': bool(self.voice_avatar_activity_check.isChecked()) if hasattr(self, 'voice_avatar_activity_check') else True,
                 'active_voice_persona': active_persona_id,
                 'multi_ai_voice_enabled': bool(self.multi_ai_voice_check.isChecked()) if hasattr(self, 'multi_ai_voice_check') else False,
@@ -6240,7 +6295,7 @@ class ManageAIsDialog(QDialog):
 
         self.voice_avatar_on_top_check = QCheckBox(
             'Keep Windowed avatar floating on top of other windows',
-            checked=bool(v_cfg.get('voice_avatar_always_on_top', True)),
+            checked=bool(v_cfg.get('voice_avatar_always_on_top', False)),
         )
         self.voice_avatar_on_top_check.setToolTip('Keeps the floating Windowed orb visible above other apps')
         av_lay.addWidget(self.voice_avatar_on_top_check)
@@ -10931,6 +10986,7 @@ class ManageAIsDialog(QDialog):
                         'primary_image_engine': str(self.ad_primary_img_combo.currentData() or 'gpt-image-2.6-sunburst'),
                         'draft_image_engine': str(self.ad_draft_img_combo.currentData() or 'gpt-image-2.6-flare'),
                         'pipeline_mode': str(self.ad_graphics_pipe_combo.currentData() or 'single_vision'),
+                        'image_draft_behavior': str(self.ad_draft_behavior_combo.currentData() or 'ask') if hasattr(self, 'ad_draft_behavior_combo') else 'ask',
                         'local_image_server_url': self.ad_local_img_url_edit.text().strip() if hasattr(self, 'ad_local_img_url_edit') else '',
                         'local_image_model': self.ad_local_img_model_combo.currentText().strip() if hasattr(self, 'ad_local_img_model_combo') else '',
                         'video_engine': str(self.ad_video_engine_combo.currentData() or '') if hasattr(self, 'ad_video_engine_combo') else '',
@@ -11710,6 +11766,46 @@ class PalaceWindow(QMainWindow):
         self.composer_live_bar.hide()
         card_layout.addWidget(self.composer_live_bar)
 
+        # Safe pre-clear inline choice bar for "Ask first (3 Drafts vs. Final)"
+        self._pending_visual_choice = None
+        self._bypass_draft_choice_once = False
+        self._draft_choice_bar = QFrame()
+        self._draft_choice_bar.setObjectName('draftChoiceBar')
+        self._draft_choice_bar.setStyleSheet(
+            'QFrame#draftChoiceBar { background: #10212b; border: 1px solid #0ea5e9; border-radius: 8px; padding: 4px 8px; }'
+        )
+        dc_lay = QHBoxLayout(self._draft_choice_bar)
+        dc_lay.setContentsMargins(6, 3, 6, 3)
+        dc_lay.setSpacing(6)
+        dc_lbl = QLabel('🎨 Start with 3 quick drafts or jump straight to final mockup?')
+        dc_lbl.setStyleSheet('color: #e2e8f0; font-size: 11.5px; font-weight: 600;')
+        dc_lay.addWidget(dc_lbl)
+        dc_lay.addStretch()
+        self._draft_choice_drafts_btn = QPushButton('🎨 3 Fast Drafts')
+        self._draft_choice_drafts_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._draft_choice_drafts_btn.setStyleSheet(
+            'QPushButton { background: #1e293b; color: #38bdf8; border: 1px solid #38bdf8; border-radius: 5px; padding: 3px 9px; font-size: 11px; font-weight: 700; }'
+            'QPushButton:hover { background: #0f172a; color: #ffffff; }'
+        )
+        self._draft_choice_drafts_btn.clicked.connect(lambda: self._resolve_pending_draft_choice('drafts'))
+        dc_lay.addWidget(self._draft_choice_drafts_btn)
+        self._draft_choice_final_btn = QPushButton('🖼 Go Straight to Final High-Res')
+        self._draft_choice_final_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._draft_choice_final_btn.setStyleSheet(
+            'QPushButton { background: #0284c7; color: #ffffff; border: 1px solid #38bdf8; border-radius: 5px; padding: 3px 9px; font-size: 11px; font-weight: 700; }'
+            'QPushButton:hover { background: #0ea5e9; }'
+        )
+        self._draft_choice_final_btn.clicked.connect(lambda: self._resolve_pending_draft_choice('final'))
+        dc_lay.addWidget(self._draft_choice_final_btn)
+        dc_cancel_btn = QPushButton('✕')
+        dc_cancel_btn.setFixedSize(22, 22)
+        dc_cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        dc_cancel_btn.setToolTip('Cancel choice and keep editing your message')
+        dc_cancel_btn.clicked.connect(self._cancel_pending_draft_choice)
+        dc_lay.addWidget(dc_cancel_btn)
+        self._draft_choice_bar.hide()
+        card_layout.addWidget(self._draft_choice_bar)
+
         self.composer = Composer(
             enter_to_send=bool(ui_cfg.get('enter_to_send', True)),
             spellcheck_enabled=bool(ui_cfg.get('spellcheck_enabled', True)),
@@ -11836,6 +11932,20 @@ class PalaceWindow(QMainWindow):
         )
         self.composer_options_btn.clicked.connect(self._show_composer_options_menu)
         controls.addWidget(self.composer_options_btn)
+
+        self._draft_mode_override = 'auto'
+        self.draft_mode_btn = QPushButton('🎨 Auto')
+        self.draft_mode_btn.setObjectName('draftModeButton')
+        self.draft_mode_btn.setFixedSize(56, 22)
+        self.draft_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.draft_mode_btn.setToolTip('Picture draft behavior: Auto (follows Settings) → 3 Drafts → 1 Final')
+        self.draft_mode_btn.setStyleSheet(
+            'QPushButton { background: #161b22; color: #c9d1d9; border: 1px solid #262c3a; '
+            'padding: 1px 4px; border-radius: 5px; font-size: 10.5px; font-weight: 600; } '
+            'QPushButton:hover { color: #38bdf8; border-color: #38bdf8; }'
+        )
+        self.draft_mode_btn.clicked.connect(self._cycle_draft_mode_override)
+        controls.addWidget(self.draft_mode_btn)
 
         # Purple 2-Round Peer Deliberation pill retired from the toolbar. The widget object is still
         # created (hidden) so internal references (tooltip, toggles, chip sync) never AttributeError.
@@ -19537,7 +19647,7 @@ class PalaceWindow(QMainWindow):
         cur_mode = str(v_cfg.get('voice_avatar_mode') or 'no_avatar')
         cur_shape = str(v_cfg.get('voice_avatar_shape') or 'neural_core')
         cur_pal = str(v_cfg.get('voice_avatar_palette') or 'tulsa_cyan')
-        on_top = bool(v_cfg.get('voice_avatar_always_on_top', True))
+        on_top = bool(v_cfg.get('voice_avatar_always_on_top', False))
 
         hdr = menu.addAction('◎ Voice Avatar Stage (Optional)')
         hdr.setEnabled(False)
@@ -19724,7 +19834,7 @@ class PalaceWindow(QMainWindow):
                 palette_id=str(v_cfg.get('voice_avatar_palette') or 'tulsa_cyan'),
                 theme_dict=t_dict,
                 provider_color_hex=p_col,
-                always_on_top=bool(v_cfg.get('voice_avatar_always_on_top', True)),
+                always_on_top=bool(v_cfg.get('voice_avatar_always_on_top', False)),
                 show_activity=bool(v_cfg.get('voice_avatar_show_activity', True)),
                 cartoon_config=v_cfg.get('cartoon_avatar_config'),
                 model_pill_text=f'🧠 {_bdisp}',
@@ -21564,6 +21674,14 @@ class PalaceWindow(QMainWindow):
                 f'/fullrender I like "{draft_title}"! Please render the finished full-resolution master (size: 16:9 HD / Facebook Banner / Square HD).'
             )
             self.composer.setFocus()
+        elif raw.startswith('tweak-img:'):
+            img_path = urllib.parse.unquote(raw.split('tweak-img:', 1)[1])
+            if img_path and Path(img_path).is_file():
+                self.add_files([img_path])
+                self.show_notice(f'✏ Attached {Path(img_path).name} — type what you want tweaked and press Enter.')
+            if not self.composer.toPlainText().strip():
+                self.composer.setPlaceholderText('Describe what to tweak on the attached picture…')
+            self.composer.setFocus()
         elif raw.startswith('save-file:') or raw.startswith('save-img:'):
             prefix = 'save-file:' if raw.startswith('save-file:') else 'save-img:'
             file_path = urllib.parse.unquote(raw.split(prefix, 1)[1])
@@ -22996,11 +23114,30 @@ class PalaceWindow(QMainWindow):
             if not question.startswith('/autopatch'):
                 question = '/autopatch ' + question
             self.propose_self_patch_btn.setChecked(False)
+
         try:
             prompt = compose_question(question, self.attachments, allow_unlimited=True)
         except ValueError as exc:
             self.show_notice(str(exc))
             return
+
+        # Register uploaded image attachments into Memory Palace permanent media_assets
+        if self.attachments:
+            try:
+                from memory_service import MemoryService
+                _mem_up = MemoryService(db_path=self._memory_db_path())
+                for _att_item in self.attachments:
+                    if getattr(_att_item, 'kind', '') == 'image' and getattr(_att_item, 'path', None):
+                        _ap = Path(str(_att_item.path))
+                        if _ap.is_file():
+                            _mem_up.register_media_asset(
+                                _ap,
+                                origin='upload',
+                                session_id=str(self.session_id or ''),
+                                title=getattr(_att_item, 'name', '') or _ap.name,
+                            )
+            except Exception:
+                pass
 
         job_id = int(getattr(self, '_next_parallel_job_id', 1))
         self._next_parallel_job_id = job_id + 1
@@ -23702,6 +23839,96 @@ class PalaceWindow(QMainWindow):
         w_thread.start()
 
     @Slot()
+    def _cycle_draft_mode_override(self):
+        order = ('auto', 'drafts', 'final')
+        cur = str(getattr(self, '_draft_mode_override', 'auto') or 'auto').lower()
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else 'auto'
+        self._draft_mode_override = nxt
+        labels = {'auto': '🎨 Auto', 'drafts': '🎨 3×', 'final': '🖼 1×'}
+        if hasattr(self, 'draft_mode_btn'):
+            self.draft_mode_btn.setText(labels[nxt])
+
+    def _looks_like_new_visual_creation_for_choice(self, question: str, attachments: list[Any] | None = None) -> bool:
+        q = (question or '').strip()
+        if not q:
+            return False
+        low = q.lower()
+        if any(tok in low for tok in ('/fullrender', '/autopatch', '/authpatch', '/code', 'straight to final', 'final mockup', 'final version', 'high-res master', '3 drafts', 'three drafts', '3 options')):
+            return False
+        from orchestrator import (
+            _CODE_OR_ARCH_EXCLUSION_RE,
+            _CONTEXTUAL_VISUAL_FOLLOWUP_RE,
+            _EXPLICIT_NO_MEDIA_RE,
+            _NEGATED_DRAW_INTENT_RE,
+            _VISUAL_HINT_EXTENDED_RE,
+            _VISUAL_TOPIC_RE,
+            _extract_selected_draft_number,
+            _is_draft_mix_followup,
+            classify_drawing_request,
+        )
+        if _NEGATED_DRAW_INTENT_RE.search(q) or _EXPLICIT_NO_MEDIA_RE.search(q):
+            return False
+        if _CODE_OR_ARCH_EXCLUSION_RE.search(q):
+            return False
+        if _extract_selected_draft_number(q) is not None or _is_draft_mix_followup(q):
+            return False
+        if _CONTEXTUAL_VISUAL_FOLLOWUP_RE.search(q):
+            return False
+        if classify_drawing_request(q) != 'none':
+            return True
+        if re.search(
+            r'\b(?:deliberate\s+on|analy[sz]e|critique|review|inspect|check|describe|explain|compare|what\s+(?:colors?|is\s+in)|does\s+it\s+look|why\s+did|just\s+tell)\b',
+            low,
+        ) and not re.search(
+            r'\b(?:draw|paint|sketch|illustrate|whip\s+up|generate|create|make\s+(?:me\s+)?(?:a|an|some)|design\s+(?:me\s+)?(?:a|an))\b',
+            low,
+        ):
+            return False
+        if _VISUAL_HINT_EXTENDED_RE.search(q) and re.search(
+            r'\b(?:whip\s+up|mock\s+up|make|create|design|build|give\s+me|need|want|banner|header|pitch\s+card|logo|poster|flyer|social\s+(?:post|card|banner))\b',
+            low,
+        ):
+            return True
+        if _VISUAL_TOPIC_RE.search(q) and re.search(
+            r'\b(?:banner|header|cover|logo|poster|flyer|thumbnail|wallpaper|avatar|pfp|mockup|mock-up|pitch\s+card|card|graphic|sticker|mascot|cartoon)\b',
+            low,
+        ) and re.search(
+            r'\b(?:for|with|saying|reading|titled|called|about|on\s+a|make|create|design|need|want|use\s+this)\b',
+            low,
+        ):
+            return True
+        return False
+
+    @Slot()
+    def _cancel_pending_draft_choice(self):
+        self._pending_visual_choice = None
+        self._bypass_draft_choice_once = False
+        if hasattr(self, '_draft_choice_bar'):
+            self._draft_choice_bar.hide()
+        self.composer.setFocus()
+
+    def _resolve_pending_draft_choice(self, choice: str):
+        pending = getattr(self, '_pending_visual_choice', None)
+        self._pending_visual_choice = None
+        if hasattr(self, '_draft_choice_bar'):
+            self._draft_choice_bar.hide()
+        if not isinstance(pending, dict):
+            return
+        q_txt = str(pending.get('question') or '').strip()
+        if not q_txt:
+            return
+        if choice == 'final' and not q_txt.lower().startswith('/fullrender'):
+            q_txt = f'/fullrender {q_txt}'
+        elif choice == 'drafts' and '3 fast drafts' not in q_txt.lower():
+            q_txt = f'{q_txt} (Please give me 3 fast drafts first)'
+        self.composer.setPlainText(q_txt)
+        if pending.get('attachments'):
+            self.attachments = list(pending['attachments'])
+            self.refresh_attachments()
+        self._bypass_draft_choice_once = True
+        self.send_message()
+
+    @Slot()
     def send_message(self, _from_queue_entry=None):
         queued_qid = ''
         target_session_id = self.session_id
@@ -23883,11 +24110,58 @@ class PalaceWindow(QMainWindow):
             if not question.startswith('/autopatch'):
                 question = '/autopatch ' + question
             self.propose_self_patch_btn.setChecked(False)
+
+        bypass_choice = bool(getattr(self, '_bypass_draft_choice_once', False))
+        self._bypass_draft_choice_once = False
+        draft_ov = str(getattr(self, '_draft_mode_override', 'auto') or 'auto').lower()
+        if _from_queue_entry is None and not bypass_choice:
+            if draft_ov == 'final' and self._looks_like_new_visual_creation_for_choice(question, self.attachments) and not question.lower().startswith('/fullrender'):
+                question = f'/fullrender {question}'
+            elif draft_ov == 'drafts' and self._looks_like_new_visual_creation_for_choice(question, self.attachments) and '3 fast drafts' not in question.lower():
+                question = f'{question} (Please give me 3 fast drafts first)'
+            elif draft_ov == 'auto':
+                try:
+                    _g_db = str(load_graphics_settings(self.config_path).get('image_draft_behavior') or 'ask').strip().lower()
+                except Exception:
+                    _g_db = 'ask'
+                if _g_db == 'final' and self._looks_like_new_visual_creation_for_choice(question, self.attachments) and not question.lower().startswith('/fullrender'):
+                    question = f'/fullrender {question}'
+                elif _g_db == 'drafts' and self._looks_like_new_visual_creation_for_choice(question, self.attachments) and '3 fast drafts' not in question.lower():
+                    question = f'{question} (Please give me 3 fast drafts first)'
+                elif _g_db == 'ask' and self._looks_like_new_visual_creation_for_choice(question, self.attachments):
+                    self._pending_visual_choice = {
+                        'question': question,
+                        'attachments': list(self.attachments),
+                        'session_id': target_session_id,
+                    }
+                    if hasattr(self, '_draft_choice_bar'):
+                        self._draft_choice_bar.show()
+                    self.status_label.setText('Choose 3 Fast Drafts or Go Straight to Final High-Res above.')
+                    return
+
         try:
             prompt = compose_question(question, self.attachments, allow_unlimited=True)
         except ValueError as exc:
             self.show_notice(str(exc))
             return
+
+        # Register uploaded image attachments into Memory Palace permanent media_assets
+        if self.attachments:
+            try:
+                from memory_service import MemoryService
+                _mem_up = MemoryService(db_path=self._memory_db_path())
+                for _att_item in self.attachments:
+                    if getattr(_att_item, 'kind', '') == 'image' and getattr(_att_item, 'path', None):
+                        _ap = Path(str(_att_item.path))
+                        if _ap.is_file():
+                            _mem_up.register_media_asset(
+                                _ap,
+                                origin='upload',
+                                session_id=str(target_session_id or ''),
+                                title=getattr(_att_item, 'name', '') or _ap.name,
+                            )
+            except Exception:
+                pass
 
         is_no_history = self.no_history_btn.isChecked() or (not self.history_toggle.isChecked())
         is_tangent = self.tangent_btn.isChecked() and not is_no_history

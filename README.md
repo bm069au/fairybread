@@ -2,7 +2,7 @@
 
 **Created by Brett Martin Moore (`bm069au@gmail.com`)**
 
-👉 **Download the Windows x64 Installer (Latest — v0.96d Unified Release):** [**Fairybread_v0.96d_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
+👉 **Download the Windows x64 Installer (Latest — v0.96e Unified Release):** [**Fairybread_v0.96e_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
 👉 **Website & Release Notes:** [**fairybread.me**](https://fairybread.me) · [**Releases**](https://github.com/bm069au/fairybread/releases)  
 👉 **Live IRC Support Channel:** [**`#Fairybread` on Rizon IRC**](https://qchat.rizon.net/?channels=Fairybread) (`irc.rizon.net:+6697` · channel `#Fairybread`)  
 👉 **Full Operating & Drawing Instructions:** See [USER_GUIDE.md](USER_GUIDE.md) (or press **`F1`** / **`Help → Fairybread Help & Guide…`** inside the app).
@@ -50,7 +50,7 @@ I made Fairybread **Source-Available Donationware** under the [Fairybread Dual L
 
 ---
 
-## What's New & Technical Highlights (`v0.96d` Unified Release)
+## What's New & Technical Highlights (`v0.96e` Unified Release)
 
 - **`v0.96c` Same-Model Reconnect, Free-Tier Profiler, ~30s Image Retries & Visible Queue/Steer Badges:**
   - Upgrades disconnect recovery to a 3-attempt ladder (`reconnect same model -> 1-rung family step-down -> peer failover`), auto-probes expired circuits across turns, and lets users reset tripped `Stopped` / `Too Big` / `Tier Cap` chips in one click.

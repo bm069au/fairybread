@@ -735,7 +735,7 @@ DEFAULT_VOICE_SETTINGS: dict[str, Any] = {
     "voice_avatar_mode": "no_avatar",
     "voice_avatar_shape": "cartoon_character",
     "voice_avatar_palette": "tulsa_cyan",
-    "voice_avatar_always_on_top": True,
+    "voice_avatar_always_on_top": False,
     "voice_avatar_show_activity": True,
     "cartoon_avatar_config": dict(DEFAULT_CARTOON_AVATAR_CONFIG),
     "voice_model_tier": "intermediate",  # "light" | "intermediate" | "heavy" | "auto"
@@ -1513,7 +1513,7 @@ def save_voice_settings(
     current["voice_avatar_shape"] = av_shape if av_shape in VOICE_AVATAR_SHAPES else "neural_core"
     av_pal = str(current.get("voice_avatar_palette") or "tulsa_cyan").strip().lower()
     current["voice_avatar_palette"] = av_pal if av_pal in VOICE_AVATAR_PALETTES else "tulsa_cyan"
-    current["voice_avatar_always_on_top"] = bool(current.get("voice_avatar_always_on_top", True))
+    current["voice_avatar_always_on_top"] = bool(current.get("voice_avatar_always_on_top", False))
     current["voice_avatar_show_activity"] = bool(current.get("voice_avatar_show_activity", True))
     current["active_voice_profile"] = str(current.get("active_voice_profile") or "moderate_chat").strip() or "moderate_chat"
     current["active_voice_squad"] = str(current.get("active_voice_squad") or "openrouter_demo").strip() or "openrouter_demo"

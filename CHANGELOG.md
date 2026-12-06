@@ -1,3 +1,25 @@
+# Fairybread — v0.96e Unified Release (Win_x64) Changelog
+**Release Date:** 2026-12-07
+**Version:** `0.96e` (`0.96.5.0`)
+
+## Summary of Changes in `v0.96e`
+1. **Unified 1-AI Fast Turn Router & 3-Path Vision / Vision-Relay Smart Routing (`orchestrator.py`):**
+   - Replaced multi-model regex tie-breaks with a single fast AI turn router (`3.5s` text / `4.5s` vision timeout, 1-step failover) + deterministic hard-contract overrides and confidence tier step-up.
+   - Removed the attached-image Smart Routing kill-switch and introduced `vision_duo` (quick photo/graphic inspection on vision models only) and `vision_relay_squad` (extracting a concise `[VISION TRANSCRIPT]` for fast coding/strategy specialists without sending raw pixels to text-only models or stalling on Ollama).
+2. **Permanent Partitioned FTS5 `media_assets` & Multi-Parent Lineage (`memory_service.py`, `orchestrator.py`, `palace_theme.py`):**
+   - Stores every uploaded and generated image permanently with `extracted_text`, `batch_id`, `draft_index`, `is_pinned`, FTS5 search (`media_assets_fts`), and multi-parent `parent_asset_ids` JSON.
+   - Strictly partitions `[CURRENT CHAT MEDIA ASSETS]` from other chats (no cross-chat backfill), plus `[PINNED BRAND / FAVORITE ASSETS]` and on-demand `[MATCHED PAST PALACE ASSETS (OTHER CHATS)]`, resolving pixel `+ref` and lineage per `[GENERATE_IMAGE]` tag.
+3. **Structural Anti-Phantom Verification & Vision Framing QC (`orchestrator.py`, `palace_theme.py`, `palace_config.py`):**
+   - Switches `[GENERATE_IMAGE]` tag stripping to blocklist-only, stamps verified on-disk POSIX `path="..."` attributes directly into tags, and appends `⚠ Image Render Failed` if rendering produces zero PNGs.
+   - Adds automatic bleed-margin framing prompts, `21:9` banner aspect awareness, and bounded Vision Framing QC (`+qc-crop` / `+qc-fixed`).
+4. **Restored 3-Drafts vs. Final UX, Composer Pill & Slash-Command Guard (`palace_gui.py`, `palace_theme.py`, `palace_config.py`, `search_service.py`, `idle_service.py`):**
+   - Adds `image_draft_behavior` (`ask` | `drafts` | `final`) in Settings → Agent Defaults, the `🎨 Auto / 🎨 3× / 🖼 1×` composer pill, the pre-clear 2-button choice bar (`🎨 3 Fast Drafts` / `🖼 Go Straight to Final High-Res`), and `[ ✎ Tweak ]` links on image cards.
+   - Restricts `/fullrender`, `/single`, `/code`, `/tangent`, and `/search*` matching to message boundaries with an advisory read-only guard, and widens `_IDLE_PATCH_PATTERN` blank-line tolerance.
+5. **Optional Always-on-Top Voice Avatar Pin & Text-First Copy/Paste (`voice_service.py`, `voice_visualizer.py`, `palace_gui.py`):**
+   - Changes Voice Avatar Stage Always-on-Top to optional (`False` default) with a live `📌` pin toggle and Win32 `SetWindowPos` sync, and updates chat selection/paste to preserve plain text cleanly over embedded attachments.
+
+---
+
 # Fairybread — v0.96d Unified Release (Win_x64) Changelog
 **Release Date:** 2026-12-06
 **Version:** `0.96d` (`0.96.4.0`)

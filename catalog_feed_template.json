@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-06T05:20:09Z",
-  "latest_app_version": "0.96d",
+  "updated_at": "2026-12-06T23:40:39Z",
+  "latest_app_version": "0.96e",
   "release_summary": "v0.96d Unified Release: true parallel multi-tab execution, status-grouped Alt+Drag sidebar, Automations scheduler, Outbound MCP Client, async Inbound MCP job handoff, slim No-History banner, hardened media-tag & /autopatch validation, and shareable website Features tab.",
-  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96d/Fairybread_v0.96d_Win_x64_Setup.exe",
+  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96e/Fairybread_v0.96e_Win_x64_Setup.exe",
   "release_page_url": "https://github.com/bm069au/fairybread/releases/latest",
-  "installer_sha256": "0bfc6c45e6556fcaa868cb3c5fd80881c9f4eddbbd2bc74ee8766f3c58583537",
+  "installer_sha256": "7e63a2222052ddcf1b19268bb9d9227f5d2d195e3ed78c940714a500926774eb",
   "model_token_rates_per_1m": {
     "gemini-4-carbon": [
       2.0,
