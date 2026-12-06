@@ -456,32 +456,613 @@ def voice_wave_qicon(active: bool = False) -> QIcon:
 
 # --- AI DRAWING & IMAGE GENERATION TOOLS ---
 
+import json as _json
+
 _SVG_FENCE_PATTERN = re.compile(
     r"```svg\s*(.*?)\s*```|\[DRAW_SVG(?:\s+title=\"([^\"]*)\")?\s*\](.*?)\[/DRAW_SVG\]",
     re.IGNORECASE | re.DOTALL,
 )
 
-_GENERATE_IMAGE_TAG_PATTERN = re.compile(
-    r'\[GENERATE_IMAGE\s+((?:[^\]"]|"[^"]*")*)\]',
-    re.IGNORECASE,
-)
+_SMART_DOUBLE_QUOTES = frozenset({"\u201c", "\u201d", "\u201e", "\u201f", "\uff02"})
+_SMART_SINGLE_QUOTES = frozenset({"\u2018", "\u2019", "\u201a", "\u201b", "\uff07"})
+_OPEN_TAG_BRACKETS = frozenset({"[", "\uff3b"})
+_CLOSE_TAG_BRACKETS = frozenset({"]", "\uff3d"})
+_MEDIA_JSON_TOOL_MAP: dict[str, str] = {
+    "generate_image": "GENERATE_IMAGE",
+    "generate_video": "GENERATE_VIDEO",
+    "weather_map": "WEATHER_MAP",
+}
 
-_GENERATE_VIDEO_TAG_PATTERN = re.compile(
-    r'\[GENERATE_VIDEO\s+((?:[^\]"]|"[^"]*")*)\]',
-    re.IGNORECASE,
-)
 
-_ATTR_KV_PATTERN = re.compile(r'([a-zA-Z_]+)\s*=\s*"([^"]*)"')
+class _ScannerMatch:
+    """re.Match-compatible result emitted by escape-aware media tag and attribute scanners."""
+
+    __slots__ = ("string", "_start", "_end", "_groups", "_matched_text")
+
+    def __init__(
+        self,
+        string: str,
+        start: int,
+        end: int,
+        groups: tuple[str, ...] = (),
+        matched_text: str | None = None,
+    ) -> None:
+        self.string = string
+        self._start = start
+        self._end = end
+        self._groups = groups
+        self._matched_text = string[start:end] if matched_text is None else matched_text
+
+    def group(self, *indices: int) -> Any:
+        if not indices or indices == (0,):
+            return self._matched_text
+        if len(indices) == 1:
+            idx = indices[0]
+            if idx == 0:
+                return self._matched_text
+            if 1 <= idx <= len(self._groups):
+                return self._groups[idx - 1]
+            raise IndexError("no such group")
+        return tuple(self.group(i) for i in indices)
+
+    def groups(self, default: Any = None) -> tuple[Any, ...]:
+        return tuple(default if g is None else g for g in self._groups)
+
+    def start(self, group: int = 0) -> int:
+        return self._start
+
+    def end(self, group: int = 0) -> int:
+        return self._end
+
+    def span(self, group: int = 0) -> tuple[int, int]:
+        return (self._start, self._end)
+
+    def __getitem__(self, idx: int) -> Any:
+        return self.group(idx)
+
+
+def _looks_like_attr_boundary(s: str, pos: int) -> bool:
+    """Return True if pos sits at the end of an attribute value (before next key= or tag close)."""
+    n = len(s)
+    j = pos
+    while j < n and (s[j].isspace() or s[j] in ",;"):
+        j += 1
+    if j >= n or s[j] in _CLOSE_TAG_BRACKETS:
+        return True
+    return bool(re.match(r"[a-zA-Z_][a-zA-Z0-9_-]*\s*[=\uff1d]", s[j:]))
+
+
+def _looks_like_unclosed_quote_tag_end(s: str, bracket_pos: int) -> bool:
+    """Allow bounded recovery on missing closing quote only at true tag termination."""
+    after = bracket_pos + 1
+    n = len(s)
+    if after >= n or s[after] in "\r\n":
+        return True
+    j = after
+    while j < n and s[j].isspace():
+        j += 1
+    if j >= n:
+        return True
+    if s[j] in _OPEN_TAG_BRACKETS and re.match(
+        r"(?:GENERATE_IMAGE|GENERATE_VIDEO|WEATHER_MAP)\b", s[j + 1 :], re.IGNORECASE
+    ):
+        return True
+    return False
+
+
+class _AttrKVScanner:
+    """Escape-aware key=value attribute scanner supporting \\\", smart quotes, single quotes, and unquoted tokens."""
+
+    def finditer(self, attr_str: str):
+        s = attr_str or ""
+        n = len(s)
+        i = 0
+        while i < n:
+            while i < n and (s[i].isspace() or s[i] in ",;"):
+                i += 1
+            if i >= n:
+                break
+            if not (s[i].isalpha() or s[i] == "_"):
+                i += 1
+                continue
+            key_start = i
+            while i < n and (s[i].isalnum() or s[i] in "_-"):
+                i += 1
+            key = s[key_start:i]
+            while i < n and s[i].isspace():
+                i += 1
+            if i >= n or s[i] not in "=\uff1d":
+                continue
+            i += 1
+            while i < n and s[i].isspace():
+                i += 1
+            if i >= n:
+                yield _ScannerMatch(s, key_start, i, (key, ""))
+                break
+
+            opened_escaped = (
+                s[i] == "\\"
+                and i + 1 < n
+                and (
+                    s[i + 1] in ('"', "'")
+                    or s[i + 1] in _SMART_DOUBLE_QUOTES
+                    or s[i + 1] in _SMART_SINGLE_QUOTES
+                )
+            )
+            if opened_escaped:
+                i += 1
+
+            q = s[i]
+            if q in ('"', "'") or q in _SMART_DOUBLE_QUOTES or q in _SMART_SINGLE_QUOTES:
+                if q == '"':
+                    closing_set = {'"'}
+                elif q == "'":
+                    closing_set = {"'"}
+                elif q in _SMART_DOUBLE_QUOTES:
+                    closing_set = set(_SMART_DOUBLE_QUOTES) | {'"'}
+                else:
+                    closing_set = set(_SMART_SINGLE_QUOTES) | {"'"}
+                i += 1
+                buf: list[str] = []
+                while i < n:
+                    c = s[i]
+                    if c == "\\" and i + 1 < n:
+                        nxt = s[i + 1]
+                        if (
+                            opened_escaped
+                            and nxt in closing_set
+                            and (
+                                _looks_like_attr_boundary(s, i + 2)
+                                or not any(rem in closing_set for rem in s[i + 2 :])
+                            )
+                        ):
+                            i += 2
+                            break
+                        if (
+                            nxt in {'"', "'", "\\", "/", "[", "]", "\uff3b", "\uff3d"}
+                            or nxt in _SMART_DOUBLE_QUOTES
+                            or nxt in _SMART_SINGLE_QUOTES
+                        ):
+                            buf.append(nxt)
+                        elif nxt in {"n", "r", "t"}:
+                            buf.append(" ")
+                        else:
+                            buf.append("\\" + nxt)
+                        i += 2
+                        continue
+                    if c in closing_set and (
+                        _looks_like_attr_boundary(s, i + 1)
+                        or not any(rem in closing_set for rem in s[i + 1 :])
+                    ):
+                        i += 1
+                        break
+                    buf.append(c)
+                    i += 1
+                val = "".join(buf)
+            else:
+                val_start = i
+                while i < n and not s[i].isspace() and s[i] not in ",;]\uff3d":
+                    i += 1
+                val = s[val_start:i]
+
+            yield _ScannerMatch(s, key_start, i, (key, val))
+
+    def findall(self, attr_str: str) -> list[tuple[str, str]]:
+        return [m.groups() for m in self.finditer(attr_str)]
+
+    def search(self, attr_str: str) -> _ScannerMatch | None:
+        return next(self.finditer(attr_str), None)
+
+
+def _mask_code_spans_preserving_offsets(text: str) -> str:
+    """Mask fenced code blocks (``` / ~~~) and CommonMark inline code spans with spaces, keeping exact indices."""
+    if not text or ("`" not in text and "~" not in text):
+        return text
+    chars = list(text)
+    n = len(chars)
+    i = 0
+    while i < n:
+        ch = chars[i]
+        if ch in ("`", "~"):
+            run_end = i
+            while run_end < n and chars[run_end] == ch:
+                run_end += 1
+            run_len = run_end - i
+            is_tilde_line_start = ch == "~" and (i == 0 or chars[i - 1] == "\n")
+            if (ch == "`" and run_len >= 3) or (is_tilde_line_start and run_len >= 3):
+                # Mask fenced block until matching closing fence of >= run_len (or EOF if unclosed)
+                j = run_end
+                close_end = n
+                while j < n:
+                    if chars[j] == ch:
+                        k = j
+                        while k < n and chars[k] == ch:
+                            k += 1
+                        if (k - j) >= run_len:
+                            close_end = k
+                            break
+                        j = k
+                    else:
+                        j += 1
+                for idx in range(i, close_end):
+                    if chars[idx] != "\n":
+                        chars[idx] = " "
+                i = close_end
+                continue
+            if ch == "`":
+                # CommonMark inline code span: close only on an exact run_len backtick sequence before blank line
+                j = run_end
+                found_close: tuple[int, int] | None = None
+                while j < n:
+                    if chars[j] == "\n" and j + 1 < n and chars[j + 1] == "\n":
+                        break
+                    if chars[j] == "`":
+                        k = j
+                        while k < n and chars[k] == "`":
+                            k += 1
+                        if (k - j) == run_len:
+                            found_close = (j, k)
+                            break
+                        j = k
+                    else:
+                        j += 1
+                if found_close is not None:
+                    for idx in range(i, found_close[1]):
+                        if chars[idx] != "\n":
+                            chars[idx] = " "
+                    i = found_close[1]
+                    continue
+                i = run_end
+                continue
+        i += 1
+    return "".join(chars)
+
+
+def _format_canonical_media_attrs(attrs: dict[str, str]) -> str:
+    preferred = (
+        "prompt",
+        "title",
+        "size",
+        "preset",
+        "quality",
+        "model",
+        "path",
+        "duration",
+        "location",
+        "lat",
+        "lon",
+        "zoom",
+    )
+    ordered_keys = [k for k in preferred if k in attrs] + [k for k in attrs if k not in preferred]
+    parts: list[str] = []
+    for k in ordered_keys:
+        raw_v = str(attrs.get(k, "") or "").replace("\r", " ").replace("\n", " ").strip()
+        if not raw_v:
+            continue
+        esc_v = raw_v.replace("\\", "\\\\").replace('"', '\\"')
+        parts.append(f'{k}="{esc_v}"')
+    return " ".join(parts)
+
+
+def _format_canonical_media_tag(tag_name: str, attrs: dict[str, str]) -> str:
+    attr_body = _format_canonical_media_attrs(attrs)
+    return f"[{tag_name} {attr_body}]" if attr_body else ""
+
+
+def _extract_media_specs_from_json_obj(obj: Any, _depth: int = 0) -> list[tuple[str, dict[str, str]]]:
+    """Extract strictly allowlisted media specs (GENERATE_IMAGE, GENERATE_VIDEO, WEATHER_MAP) from parsed JSON."""
+    if _depth > 4 or obj is None:
+        return []
+    if isinstance(obj, list):
+        out: list[tuple[str, dict[str, str]]] = []
+        for item in obj:
+            sub = _extract_media_specs_from_json_obj(item, _depth + 1)
+            if not sub:
+                return []
+            out.extend(sub)
+        return out
+    if not isinstance(obj, dict):
+        return []
+
+    for list_key in ("tool_calls", "tools", "actions"):
+        if isinstance(obj.get(list_key), list):
+            return _extract_media_specs_from_json_obj(obj[list_key], _depth + 1)
+
+    fn_sub = obj.get("function")
+    raw_tool = ""
+    arg_src: dict[str, Any] = {}
+    if isinstance(fn_sub, dict):
+        raw_tool = str(fn_sub.get("name") or "").strip().lower()
+        fn_args = fn_sub.get("arguments")
+        if isinstance(fn_args, str):
+            try:
+                fn_args = _json.loads(fn_args)
+            except Exception:
+                fn_args = {}
+        if isinstance(fn_args, dict):
+            arg_src.update(fn_args)
+    else:
+        for disc_key in ("tool", "name", "action", "type", "function"):
+            cand = obj.get(disc_key)
+            if isinstance(cand, str) and cand.strip().lower() in _MEDIA_JSON_TOOL_MAP:
+                raw_tool = cand.strip().lower()
+                break
+
+    canon_tag = _MEDIA_JSON_TOOL_MAP.get(raw_tool)
+    if not canon_tag:
+        return []
+
+    for sub_key in ("arguments", "parameters", "input", "params", "args"):
+        sub_val = obj.get(sub_key)
+        if isinstance(sub_val, str):
+            try:
+                sub_val = _json.loads(sub_val)
+            except Exception:
+                sub_val = None
+        if isinstance(sub_val, dict):
+            arg_src.update(sub_val)
+
+    merged: dict[str, Any] = {**obj, **arg_src}
+    allowed_fields = {
+        "prompt",
+        "title",
+        "size",
+        "preset",
+        "quality",
+        "model",
+        "path",
+        "duration",
+        "aspect_ratio",
+        "location",
+        "lat",
+        "lon",
+        "zoom",
+    }
+    clean_attrs: dict[str, str] = {}
+    for k, v in merged.items():
+        kl = str(k).strip().lower()
+        if kl not in allowed_fields or v is None or isinstance(v, (dict, list)):
+            continue
+        sv = str(v).strip()
+        if sv:
+            clean_attrs[kl] = sv
+    if "aspect_ratio" in clean_attrs and "size" not in clean_attrs:
+        clean_attrs["size"] = clean_attrs.pop("aspect_ratio")
+    else:
+        clean_attrs.pop("aspect_ratio", None)
+
+    if canon_tag in {"GENERATE_IMAGE", "GENERATE_VIDEO"} and not (
+        clean_attrs.get("prompt") or clean_attrs.get("path")
+    ):
+        return []
+    return [(canon_tag, clean_attrs)]
+
+
+def _iter_json_media_tool_spans(
+    text: str, target_tag: str | None = None
+) -> list[tuple[int, int, list[tuple[str, dict[str, str]]]]]:
+    """Locate fenced or standalone JSON media tool blocks and return (start, end, specs)."""
+    if not text:
+        return []
+    low = text.lower()
+    if not any(k in low for k in _MEDIA_JSON_TOOL_MAP):
+        return []
+
+    spans: list[tuple[int, int, list[tuple[str, dict[str, str]]]]] = []
+    occupied: list[tuple[int, int]] = []
+
+    fence_re = re.compile(r"(`{3,}|~{3,})([a-zA-Z0-9_-]*)[ \t]*\n(.*?)\n?[ \t]*\1", re.DOTALL)
+    for fm in fence_re.finditer(text):
+        lang = (fm.group(2) or "").strip().lower()
+        if lang not in {"", "json", "jsonc", "tool", "tool_call", "tool_use"}:
+            continue
+        body = (fm.group(3) or "").strip()
+        if not body or body[0] not in "{[":
+            continue
+        try:
+            parsed = _json.loads(body)
+        except Exception:
+            continue
+        specs = _extract_media_specs_from_json_obj(parsed)
+        if target_tag:
+            specs = [sp for sp in specs if sp[0] == target_tag]
+        if specs:
+            spans.append((fm.start(), fm.end(), specs))
+            occupied.append((fm.start(), fm.end()))
+
+    masked = _mask_code_spans_preserving_offsets(text)
+    decoder = _json.JSONDecoder()
+    i = 0
+    n = len(masked)
+    while i < n:
+        if any(s <= i < e for s, e in occupied):
+            i += 1
+            continue
+        if masked[i] in "{[":
+            try:
+                parsed, end_idx = decoder.raw_decode(masked, i)
+            except Exception:
+                i += 1
+                continue
+            specs = _extract_media_specs_from_json_obj(parsed)
+            if target_tag:
+                specs = [sp for sp in specs if sp[0] == target_tag]
+            if specs:
+                spans.append((i, end_idx, specs))
+                occupied.append((i, end_idx))
+                i = end_idx
+                continue
+        i += 1
+
+    spans.sort(key=lambda item: item[0])
+    return spans
+
+
+def _may_contain_media_tag(text: str, *tag_names: str) -> bool:
+    if not text:
+        return False
+    up = text.upper()
+    targets = tag_names or ("GENERATE_IMAGE", "GENERATE_VIDEO", "WEATHER_MAP")
+    for t in targets:
+        tu = t.upper()
+        if f"[{tu}" in up or f"\uff3b{tu}" in up or tu in up:
+            return True
+    return False
+
+
+class _MediaTagScanner:
+    """State-machine tag scanner replacing brittle regexes with full escape, quote, code-mask, and JSON tool support."""
+
+    def __init__(self, tag_name: str) -> None:
+        self.tag_name = tag_name.upper()
+        self._header_re = re.compile(rf"[\[\uff3b]{re.escape(self.tag_name)}(?=\s)", re.IGNORECASE)
+
+    def _scan_bracket_tags(self, text: str, scan_text: str) -> list[_ScannerMatch]:
+        matches: list[_ScannerMatch] = []
+        n = len(scan_text)
+        pos = 0
+        while pos < n:
+            hm = self._header_re.search(scan_text, pos)
+            if hm is None:
+                break
+            tag_start = hm.start()
+            idx = hm.end()
+            while idx < n and scan_text[idx].isspace():
+                idx += 1
+            attr_start = idx
+            in_quote: str | None = None
+            escape_next = False
+            bracket_depth = 1
+            found_close: int | None = None
+
+            while idx < n:
+                ch = scan_text[idx]
+                if escape_next:
+                    escape_next = False
+                    idx += 1
+                    continue
+                if ch == "\\":
+                    escape_next = True
+                    idx += 1
+                    continue
+
+                if in_quote is not None:
+                    if in_quote == '"' and ch == '"' and (
+                        _looks_like_attr_boundary(scan_text, idx + 1)
+                        or '"' not in scan_text[idx + 1 :]
+                    ):
+                        in_quote = None
+                    elif in_quote == "'" and ch == "'" and (
+                        _looks_like_attr_boundary(scan_text, idx + 1)
+                        or "'" not in scan_text[idx + 1 :]
+                    ):
+                        in_quote = None
+                    elif in_quote == "smart_double" and (
+                        ch in _SMART_DOUBLE_QUOTES or ch == '"'
+                    ) and _looks_like_attr_boundary(scan_text, idx + 1):
+                        in_quote = None
+                    elif in_quote == "smart_single" and (
+                        ch in _SMART_SINGLE_QUOTES or ch == "'"
+                    ) and _looks_like_attr_boundary(scan_text, idx + 1):
+                        in_quote = None
+                    elif ch in _CLOSE_TAG_BRACKETS and _looks_like_unclosed_quote_tag_end(scan_text, idx):
+                        in_quote = None
+                        found_close = idx
+                        break
+                    idx += 1
+                    continue
+
+                if ch == '"':
+                    in_quote = '"'
+                elif ch == "'":
+                    in_quote = "'"
+                elif ch in _SMART_DOUBLE_QUOTES:
+                    in_quote = "smart_double"
+                elif ch in _SMART_SINGLE_QUOTES:
+                    in_quote = "smart_single"
+                elif ch in _OPEN_TAG_BRACKETS:
+                    bracket_depth += 1
+                elif ch in _CLOSE_TAG_BRACKETS:
+                    bracket_depth -= 1
+                    if bracket_depth == 0:
+                        found_close = idx
+                        break
+                idx += 1
+
+            if found_close is not None:
+                attr_raw = text[attr_start:found_close]
+                matches.append(_ScannerMatch(text, tag_start, found_close + 1, (attr_raw,)))
+                pos = found_close + 1
+            else:
+                pos = hm.end()
+        return matches
+
+    def finditer(self, text: str, *, mask_code: bool = True):
+        if not _may_contain_media_tag(text, self.tag_name):
+            return
+        scan_text = _mask_code_spans_preserving_offsets(text) if mask_code else text
+        bracket_matches = self._scan_bracket_tags(text, scan_text)
+        json_spans = _iter_json_media_tool_spans(text, target_tag=self.tag_name) if mask_code else []
+
+        combined: list[_ScannerMatch] = list(bracket_matches)
+        for j_start, j_end, specs in json_spans:
+            if any( not (j_end <= bm.start() or j_start >= bm.end()) for bm in bracket_matches ):
+                continue
+            for _tname, attrs in specs:
+                combined.append(
+                    _ScannerMatch(
+                        text,
+                        j_start,
+                        j_end,
+                        (_format_canonical_media_attrs(attrs),),
+                    )
+                )
+        combined.sort(key=lambda m: m.start())
+        yield from combined
+
+    def findall(self, text: str) -> list[str]:
+        return [m.group(1) for m in self.finditer(text)]
+
+    def search(self, text: str) -> _ScannerMatch | None:
+        return next(self.finditer(text), None)
+
+    def sub(self, repl: Any, text: str, count: int = 0) -> str:
+        if not text:
+            return text
+        matches = list(self.finditer(text))
+        if not matches:
+            return text
+        # Deduplicate spans when a multi-item JSON array yields multiple specs over the same slice
+        unique_spans: list[_ScannerMatch] = []
+        last_end = -1
+        for m in matches:
+            if m.start() < last_end:
+                continue
+            unique_spans.append(m)
+            last_end = m.end()
+            if count > 0 and len(unique_spans) >= count:
+                break
+
+        out: list[str] = []
+        cursor = 0
+        for m in unique_spans:
+            out.append(text[cursor : m.start()])
+            out.append(repl(m) if callable(repl) else str(repl))
+            cursor = m.end()
+        out.append(text[cursor:])
+        return "".join(out)
+
+
+_ATTR_KV_PATTERN = _AttrKVScanner()
+_GENERATE_IMAGE_TAG_PATTERN = _MediaTagScanner("GENERATE_IMAGE")
+_GENERATE_VIDEO_TAG_PATTERN = _MediaTagScanner("GENERATE_VIDEO")
 
 _PALACE_SNAPSHOT_PATTERN = re.compile(
     r"\[PALACE_UI_SNAPSHOT(?:\s+path=\"([^\"]*)\")?(?:\s+title=\"([^\"]*)\")?\s*\]",
     re.IGNORECASE,
 )
 
-_WEATHER_MAP_TAG_PATTERN = re.compile(
-    r'\[WEATHER_MAP\s+((?:[^\]"]|"[^"]*")*)\]',
-    re.IGNORECASE,
-)
+_WEATHER_MAP_TAG_PATTERN = _MediaTagScanner("WEATHER_MAP")
 
 # Named social media, wallpaper, banner, and 300-DPI print presets
 IMAGE_SIZE_PRESETS: dict[str, tuple[int, int, str]] = {
@@ -571,6 +1152,8 @@ def resolve_target_image_size(size_spec: str = "", prompt: str = "") -> tuple[in
 
 def _parse_generate_image_attrs(attr_str: str) -> dict[str, str]:
     attrs = {k.lower(): v.strip() for k, v in _ATTR_KV_PATTERN.findall(attr_str or "")}
+    if "aspect_ratio" in attrs and "size" not in attrs:
+        attrs["size"] = attrs["aspect_ratio"]
     return attrs
 
 
@@ -863,7 +1446,7 @@ def extract_rendered_image_paths_from_text(
     max_images: int = 2,
 ) -> list[Path]:
     """Resolve previously rendered PNG file paths from [GENERATE_IMAGE ...] tags in prior session text."""
-    if not text or "[GENERATE_IMAGE" not in text.upper():
+    if not _may_contain_media_tag(text, "GENERATE_IMAGE"):
         return []
     try:
         scannable = _strip_code_spans_for_tag_scan(text)
@@ -1947,20 +2530,20 @@ def generate_comfyui_video_file(
 
 def _unwrap_real_image_tags(text: str) -> str:
     """Recover image and video tags accidentally formatted as code."""
-    if not text or ("[GENERATE_IMAGE" not in text.upper() and "[GENERATE_VIDEO" not in text.upper()):
+    if not _may_contain_media_tag(text, "GENERATE_IMAGE", "GENERATE_VIDEO"):
         return text
 
     def _unwrap_fence(m: re.Match) -> str:
         inner = (m.group(3) or "").strip()
         while inner.startswith("`") and inner.endswith("`") and len(inner) > 2:
             inner = inner[1:-1].strip()
-        if re.match(r"\[GENERATE_(?:IMAGE|VIDEO)\b", inner, flags=re.IGNORECASE) and inner.endswith("]"):
+        if re.match(r"[\[\uff3b]GENERATE_(?:IMAGE|VIDEO)\b", inner, flags=re.IGNORECASE) and inner.endswith(("]", "\uff3d")):
             return f"\n{inner}\n"
         return m.group(0)
 
     # Do not match across a closing fence while looking for the end of a tag.
     out = re.sub(
-        r"(`{3,})([a-zA-Z0-9_-]*)[ \t]*\n?([ \t]*`?\[GENERATE_(?:IMAGE|VIDEO)\b(?:(?!`{3,}).)*?\]`?[ \t]*)\n?\1",
+        r"(`{3,})([a-zA-Z0-9_-]*)[ \t]*\n?([ \t]*`?[\[\uff3b]GENERATE_(?:IMAGE|VIDEO)\b(?:(?!`{3,}).)*?[\]\uff3d]`?[ \t]*)\n?\1",
         _unwrap_fence,
         text,
         flags=re.DOTALL | re.IGNORECASE,
@@ -1969,7 +2552,7 @@ def _unwrap_real_image_tags(text: str) -> str:
     # Preserve the existing inline documentation-example heuristic for both media types.
     def _unwrap_backticked_tag(m: re.Match) -> str:
         tag = m.group(1)
-        attr_tag = re.sub(r"^\[GENERATE_VIDEO\b", "[GENERATE_IMAGE", tag, flags=re.IGNORECASE)
+        attr_tag = re.sub(r"^[\[\uff3b]GENERATE_VIDEO\b", "[GENERATE_IMAGE", tag, flags=re.IGNORECASE)
         attrs = _parse_generate_image_attrs(attr_tag)
         p = attrs.get("prompt", "").strip()
         explicit_p = attrs.get("path", "").strip()
@@ -1979,7 +2562,12 @@ def _unwrap_real_image_tags(text: str) -> str:
             return tag
         return m.group(0)
 
-    out = re.sub(r'`+(\[GENERATE_(?:IMAGE|VIDEO)\s+(?:[^\]"`]|"[^"]*")*\])`+', _unwrap_backticked_tag, out, flags=re.IGNORECASE)
+    out = re.sub(
+        r'`+([\[\uff3b]GENERATE_(?:IMAGE|VIDEO)\s+(?:\\.|[^\]\uff3d"`]|"(?:\\.|[^"])*")*[\]\uff3d])`+',
+        _unwrap_backticked_tag,
+        out,
+        flags=re.IGNORECASE,
+    )
     return out
 
 
@@ -1991,13 +2579,16 @@ def _strip_code_spans_for_tag_scan(text: str) -> str:
 
 
 def neutralize_intermediate_image_tags(text: str) -> str:
-    """Keep image and video generation tags inert in intermediate peer bubbles."""
-    if not text or ("[GENERATE_IMAGE" not in text.upper() and "[GENERATE_VIDEO" not in text.upper()):
+    """Keep image, video, and JSON media tool tags inert in intermediate peer bubbles using tortoise-shell brackets."""
+    if not _may_contain_media_tag(text, "GENERATE_IMAGE", "GENERATE_VIDEO"):
         return text
 
     def _neutralize(m: re.Match) -> str:
-        # Backticks would be removed by tag recovery. Use a non-triggering bracket.
-        return m.group(0).replace("[", "\uff3b", 1)
+        # Wrap with tortoise-shell brackets (and rename JSON tool keys) so tags cannot re-trigger scanners.
+        raw_m = m.group(0)
+        if raw_m.startswith(("[", "\uff3b")) and raw_m.endswith(("]", "\uff3d")):
+            return "\u3014" + raw_m[1:-1] + "\u3015"
+        return "\u3014" + re.sub(r'(?i)"(generate_(?:image|video))"', r'"draft_\1"', raw_m) + "\u3015"
 
     text = _GENERATE_IMAGE_TAG_PATTERN.sub(_neutralize, text)
     return _GENERATE_VIDEO_TAG_PATTERN.sub(_neutralize, text)

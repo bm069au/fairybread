@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-03T09:39:55Z",
-  "latest_app_version": "0.96c",
-  "release_summary": "v0.96c Unified Release: 3-step same-model reconnect & family step-down recovery, auto free/limited account profiler & Groq 413 clean sit-out, ~30s cancel-aware graphics retries, stuck-status/telemetry epoch guards, visible Queue/Steer chat badges, Gemini thought isolation, Code-mode drawing fix, and streaming/ self-patch support.",
-  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96c/Fairybread_v0.96c_Win_x64_Setup.exe",
+  "updated_at": "2026-12-06T05:20:09Z",
+  "latest_app_version": "0.96d",
+  "release_summary": "v0.96d Unified Release: true parallel multi-tab execution, status-grouped Alt+Drag sidebar, Automations scheduler, Outbound MCP Client, async Inbound MCP job handoff, slim No-History banner, hardened media-tag & /autopatch validation, and shareable website Features tab.",
+  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96d/Fairybread_v0.96d_Win_x64_Setup.exe",
   "release_page_url": "https://github.com/bm069au/fairybread/releases/latest",
-  "installer_sha256": "d25954b4898b4918d9d889f5e7d604c5c29f957190786f96229472f1ecb886a1",
+  "installer_sha256": "0bfc6c45e6556fcaa868cb3c5fd80881c9f4eddbbd2bc74ee8766f3c58583537",
   "model_token_rates_per_1m": {
     "gemini-4-carbon": [
       2.0,

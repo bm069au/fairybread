@@ -21,6 +21,19 @@ const LEGACY_KEYS_TO_CLEAR = [
 
 const DEFAULT_NEWS = [
   {
+    id: 'news-v096d-release',
+    title: 'Fairybread v0.96d: Parallel Multi-Tab Execution, Movable Alt+Drag Sidebar, Automations, Outbound & Async MCP + Website Features Tab',
+    tag: 'Release v0.96d',
+    date: '2026-12-06',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Fairybread v0.96d (Win_x64 Unified Release) brings true parallel multi-tab workspaces, scheduled Automations, two-way MCP tooling, and hardened self-patching:
+
+• Parallel Multi-Tab Execution & Status-Grouped Sidebar: Switch chats, open + New Conversation, or browse Projects while active AI turns finish cleanly in background tabs. Conversations auto-group into Running, Unread (green indicator), Projects, Idle, and Archived.
+• Movable Sidebar with Alt+Drag Width Memory: Drag the sidebar divider (200–520px) anytime, Alt+Drag to persist your preferred default width, and Alt+Double-Click to reset cleanly to 275px.
+• Automations Scheduler & Slim No-History Banner: Schedule recurring hourly, daily, or weekly background prompts (with missed-sleep coalescing and crash recovery) and toggle a compact No-History / Tangent bar.
+• Outbound MCP Client & Async Inbound MCP Job Handoff: Connect Fairybread to external stdio and HTTP/SSE MCP tool servers, plus async fairybread_submit_job / fairybread_job_status handoffs and hardened media-tag / /autopatch validation.`,
+  },
+  {
     id: 'news-v096c-release',
     title: 'Fairybread v0.96c: 3-Step Same-Model Recovery, Auto Free-Tier Profiler, ~30s Image Retries & Visible Queue/Steer Badges',
     tag: 'Release v0.96c',
@@ -562,14 +575,64 @@ function clearLegacyWebsiteCaches() {
   } catch (_) {}
 }
 
-function switchTab(tabId) {
+function getRequestedTabFromUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    const qTab = (params.get('tab') || '').trim().toLowerCase();
+    const hTab = (window.location.hash || '').replace(/^#(?:tab-)?/, '').trim().toLowerCase();
+    const candidate = qTab || hTab || 'home';
+    return document.getElementById(`tab-${candidate}`) ? candidate : 'home';
+  } catch (_) {
+    return 'home';
+  }
+}
+
+function switchTab(tabId, opts) {
+  const options = opts || {};
+  const target = document.getElementById(`tab-${tabId}`) ? tabId : 'home';
   document.querySelectorAll('.tab-section').forEach((sec) => {
-    sec.classList.toggle('active', sec.id === `tab-${tabId}`);
+    sec.classList.toggle('active', sec.id === `tab-${target}`);
   });
   document.querySelectorAll('.nav-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.tab === tabId);
+    btn.classList.toggle('active', btn.dataset.tab === target);
   });
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (!options.skipHash && window.history && typeof window.history.replaceState === 'function') {
+    const nextUrl = target === 'home' ? window.location.pathname + window.location.search : `#${target}`;
+    try {
+      window.history.replaceState(null, '', nextUrl);
+    } catch (_) {}
+  }
+  if (!options.skipScroll) {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+
+function copyFeaturesLink(btnEl) {
+  const shareUrl = 'https://fairybread.me/features.html';
+  const showCopied = () => {
+    if (!btnEl) return;
+    const orig = btnEl.dataset.origLabel || btnEl.textContent;
+    btnEl.dataset.origLabel = orig;
+    btnEl.textContent = '✓ Link Copied!';
+    setTimeout(() => {
+      btnEl.textContent = orig;
+    }, 2200);
+  };
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    navigator.clipboard.writeText(shareUrl).then(showCopied).catch(() => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = shareUrl;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showCopied();
+      } catch (_) {}
+    });
+  }
 }
 
 // ================= NEWS =================
@@ -862,7 +925,7 @@ async function autoUpdateLatestRelease() {
     const cleanTag = rawTag.replace(/-beta$/i, '');
 
     // Never downgrade if fetched release tag is older than the currently published baseline
-    const currentSiteVersion = 'v0.96c';
+    const currentSiteVersion = 'v0.96d';
     if (compareVersionTags(cleanTag, currentSiteVersion) < 0) {
       return;
     }
@@ -898,6 +961,10 @@ async function autoUpdateLatestRelease() {
       btn.href = downloadUrl;
       if (btn.id === 'heroDownloadBtn') {
         btn.innerHTML = `⬇ Download Fairybread ${escapeHtml(cleanTag)} (Win_x64)`;
+      } else if (btn.classList.contains('btn-download-sm')) {
+        btn.textContent = `⬇ Download ${cleanTag} (Win_x64)`;
+      } else {
+        btn.textContent = `⬇ Download Fairybread ${cleanTag}`;
       }
     });
   } catch (err) {
@@ -905,8 +972,16 @@ async function autoUpdateLatestRelease() {
   }
 }
 
+window.addEventListener('hashchange', () => {
+  switchTab(getRequestedTabFromUrl(), { skipHash: true });
+});
+
 document.addEventListener('DOMContentLoaded', () => {
   clearLegacyWebsiteCaches();
+  const initialTab = getRequestedTabFromUrl();
+  if (initialTab !== 'home') {
+    switchTab(initialTab, { skipHash: true, skipScroll: true });
+  }
   autoUpdateLatestRelease();
   renderNews();
   updateLiveThemePreview();

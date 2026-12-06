@@ -5,8 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fairybread.me — Multi-AI Desktop Workspace, 100% Local Memory Palace &amp; Live Cost Control</title>
   <meta name="description" content="No subscriptions. Stop overpaying for AI: bring direct API keys (OpenAI, Gemini, DeepSeek, Claude, Mistral, Groq, Qwen, Cohere, Cerebras, xAI), run offline Ollama / local AI, or use optional OpenRouter — with realistic GPU avatars, token optimization controls, 100% local Memory Palace, and live spend tickers." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="Fairybread.me — Multi-AI Desktop Workspace, 100% Local Memory Palace & Live Spend Control" />
+  <meta property="og:description" content="Every top AI in one fast Windows app. No subscriptions. Direct BYO API keys, OpenRouter, local Ollama, Automations, 2-way MCP, 3D GPU avatars, and 100% local Memory Palace." />
+  <meta property="og:url" content="https://fairybread.me/" />
+  <meta property="og:image" content="https://fairybread.me/fairybread_icon.png" />
   <link rel="icon" type="image/png" href="fairybread_icon.png" />
-  <link rel="stylesheet" href="styles.css?v=0.96c" />
+  <link rel="stylesheet" href="styles.css?v=0.96d" />
 </head>
 <body>
   <!-- Top Sprinkles Accent Bar -->
@@ -19,12 +24,13 @@
         <img src="fairybread_icon.png" alt="Fairybread Logo" class="brand-logo-img" />
         <div>
           <span class="brand-name">Fairybread<span class="brand-domain">.me</span></span>
-          <span class="brand-tag dynamic-version-tag">v0.96c</span>
+          <span class="brand-tag dynamic-version-tag">v0.96d</span>
         </div>
       </div>
 
       <nav class="main-nav" id="mainNav">
         <button class="nav-btn active" data-tab="home" onclick="switchTab('home')">🏠 Home</button>
+        <button class="nav-btn" data-tab="features" onclick="switchTab('features')">✨ Features</button>
         <button class="nav-btn" data-tab="guide" onclick="switchTab('guide')">📖 Help &amp; Guide</button>
         <button class="nav-btn" data-tab="news" onclick="switchTab('news')">📰 News</button>
         <button class="nav-btn" data-tab="themes" onclick="switchTab('themes')">🎨 Color Themes</button>
@@ -35,7 +41,7 @@
       </nav>
 
       <div class="header-actions">
-        <a class="btn-download-sm dynamic-download-btn" href="https://github.com/bm069au/fairybread/releases/latest/download/Fairybread_v0.96c_Win_x64_Setup.exe">⬇ Download v0.96c (Win_x64)</a>
+        <a class="btn-download-sm dynamic-download-btn" href="https://github.com/bm069au/fairybread/releases/latest/download/Fairybread_v0.96d_Win_x64_Setup.exe">⬇ Download v0.96d (Win_x64)</a>
       </div>
     </div>
   </header>
@@ -51,8 +57,8 @@
             <strong>Fairybread</strong> replaces multiple $20–$30/month AI subscriptions with one native Windows workspace that <strong>you</strong> control. Bring your own direct keys (<strong>OpenAI, Gemini, DeepSeek, Claude, Mistral, Groq, Qwen, Cohere, Cerebras, xAI</strong>) with zero markup, run <strong>free tiers or 100% offline local AI (Ollama / LM Studio / ComfyUI)</strong>, or plug in an <strong>optional OpenRouter key</strong> (already pre-wired for 300+ models). Customize thinking depth and memory windows to optimize every token, talk to realistic GPU-accelerated avatars, keep your entire <strong>Memory Palace on your own drive</strong>, and watch every cent live.
           </p>
           <div class="hero-cta-row">
-            <a class="btn-primary-lg dynamic-download-btn" id="heroDownloadBtn" href="https://github.com/bm069au/fairybread/releases/latest/download/Fairybread_v0.96c_Win_x64_Setup.exe">
-              ⬇ Download Fairybread v0.96c (Win_x64)
+            <a class="btn-primary-lg dynamic-download-btn" id="heroDownloadBtn" href="https://github.com/bm069au/fairybread/releases/latest/download/Fairybread_v0.96d_Win_x64_Setup.exe">
+              ⬇ Download Fairybread v0.96d (Win_x64)
             </a>
             <button class="btn-secondary-lg" onclick="switchTab('donors')">❤️ Support the Creator (USD)</button>
             <a class="btn-outline-lg" href="https://github.com/bm069au/fairybread/discussions" target="_blank" rel="noopener">💬 GitHub Forums (Read Free) ↗</a>
@@ -223,6 +229,75 @@
       </div>
     </section>
 
+    <!-- ================= TAB: FEATURES ================= -->
+    <section id="tab-features" class="tab-section">
+      <div class="section-header-row" style="margin-bottom: 18px;">
+        <div>
+          <h2 class="section-heading" style="margin: 0 0 6px 0;">✨ Complete Fairybread Feature List (v0.96d)</h2>
+          <p class="muted-sub">Every capability built into Fairybread — 100% local-first, AES-256 + DPAPI encrypted, source-visible, and zero platform subscriptions.</p>
+        </div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+          <button type="button" class="btn-outline" id="copyFeaturesLinkBtn" onclick="copyFeaturesLink(this)">🔗 Copy Link for Facebook</button>
+          <a class="btn-primary dynamic-download-btn" href="https://github.com/bm069au/fairybread/releases/latest/download/Fairybread_v0.96d_Win_x64_Setup.exe">⬇ Download Fairybread v0.96d</a>
+        </div>
+      </div>
+
+      <div class="compare-table-wrap" style="padding: 18px 22px;">
+        <h3>1. Multi-AI Team, OpenRouter &amp; Orchestration</h3>
+        <ul>
+          <li><strong>Direct BYO API Keys + OpenRouter Hub:</strong> Run <strong>OpenAI, Gemini, DeepSeek, Claude, Mistral, Groq, Qwen, Cohere, Cerebras, xAI</strong>, <strong>OpenRouter (300+ models)</strong>, and <strong>local Ollama / LM Studio</strong> models side by side in one window.</li>
+          <li><strong>Peer Deliberation &amp; Smart Routing:</strong> Multi-round peer critique &amp; synthesis with collapsible deliberation cards, or fast 1-AI routing with per-tab overrides for rounds, thinking depth, and memory window.</li>
+          <li><strong>Resilient Streaming &amp; 3-Step Failover:</strong> Token streaming with wire/semantic heartbeat protection, automatic stall detection, same-model reconnect with checkpoint continuation, same-family step-down, and cross-provider failover.</li>
+          <li><strong>Live Steering, Queueing &amp; Parallel Queries:</strong> Steer an active turn mid-flight (<code>🧭 STEER</code>), queue follow-ups (<code>⏳ QUEUE</code>), or fire parallel queries (<code>⚡ Parallel</code>) while another turn is running.</li>
+          <li><strong>3-Layer Live Spend &amp; Billing Ledger:</strong> Real-time per-provider token &amp; dollar tracking per conversation, per resettable cycle, and cumulatively, plus per-image cost badges, live voice tickers, and account balance checks.</li>
+        </ul>
+
+        <h3>2. Workspace, Parallel Multi-Tab Execution &amp; Customizable Sidebar</h3>
+        <ul>
+          <li><strong>True Parallel Multi-Tab Execution:</strong> Start a job, click <strong>+ New Conversation</strong>, or switch chats/Projects — background jobs keep running cleanly in parallel instead of being cancelled.</li>
+          <li><strong>Status-Grouped Sidebar:</strong> Automatically organizes conversations into <strong>Running</strong>, <strong>Unread</strong> (bright green indicator dot), <strong>Projects</strong>, <strong>Idle</strong>, and <strong>Archived</strong>.</li>
+          <li><strong>Movable Sidebar with <code>Alt+Drag</code> Memory:</strong> Click-drag the divider (200–520px) for temporary resizing, <strong><code>Alt+Drag</code></strong> to save your preferred default width, and <strong><code>Alt+Double-Click</code></strong> to reset to 275px.</li>
+          <li><strong>Projects, Folders &amp; Drag-and-Drop:</strong> Group chats into Projects, attach local folders (with strict <code>M:</code> drive protection), pin, rename, duplicate, or export transcripts.</li>
+        </ul>
+
+        <h3>3. Graphics, Video &amp; Live Weather Radar</h3>
+        <ul>
+          <li><strong>1-Pass &amp; 2-Specialist Graphic Pipelines:</strong> Generate high-res images (including 300-DPI posters and YouTube/Facebook covers) via cloud renderers or <strong>local image/video servers (ComfyUI / Automatic1111)</strong> with inline previews and multi-draft selection.</li>
+          <li><strong>Drag-and-Drop, PDF OCR &amp; Clipboard Vision:</strong> Paste screenshots (<code>Ctrl+V</code>), drop images/documents (<code>.txt</code>, <code>.md</code>, <code>.pdf</code>, <code>.docx</code>, code, CSV, JSON), and extract scanned image-only PDFs automatically.</li>
+          <li><strong>Built-In Live Weather &amp; Radar App:</strong> Interactive OpenStreetMap + RainViewer live radar PNG cards and hourly/7-day forecasts rendered inline.</li>
+        </ul>
+
+        <h3>4. Voice, Audio &amp; 3D GPU Avatar</h3>
+        <ul>
+          <li><strong>Full Voice Conversation &amp; Dictation:</strong> Push-to-talk and live hands-free voice mode with anti-cutoff barge-in filtering coughs/fillers, plus <strong>Deepgram Flux (89 voices), Cartesia, OpenAI, Mistral Voxtral</strong>, and <strong>DeepSeek Neural</strong> TTS.</li>
+          <li><strong>Realistic 60 FPS GPU Avatar Stage:</strong> Lifelike Portrait, 3D Pixar Studio, 3D Brick Minifig, 360° rotatable <code>.OBJ</code> meshes, and 2D Vector modes with lip-sync and live GPU benchmarking.</li>
+        </ul>
+
+        <h3>5. Automations &amp; Two-Way MCP Plugins</h3>
+        <ul>
+          <li><strong>Built-In Automations Scheduler:</strong> Run recurring prompts (hourly, daily, or weekly) in background tabs — even while minimized to the system tray — with crash recovery and missed-sleep coalescing.</li>
+          <li><strong>Service Connectors:</strong> Built-in integrations for <strong>Jellyfin, Plex, TMDB, Home Assistant, GitHub, Brave Search</strong>, and <strong>Custom REST APIs</strong>.</li>
+          <li><strong>Inbound MCP (Foreman Mode + Async Job Handoff):</strong> Link <strong>Google Antigravity, ChatGPT Desktop, Claude Desktop</strong>, or <strong>Grok</strong> directly to Fairybread with background <code>fairybread_submit_job</code> / <code>fairybread_job_status</code> support.</li>
+          <li><strong>Outbound MCP Client:</strong> Connect Fairybread straight to external <strong>stdio</strong> and <strong>HTTP/SSE MCP tool servers</strong> with live tool discovery.</li>
+        </ul>
+
+        <h3>6. Security, Backup, Move Folders &amp; Rescue</h3>
+        <ul>
+          <li><strong>AES-256-GCM + Windows DPAPI Encryption:</strong> API keys and service secrets are encrypted locally in the Windows DPAPI Vault and password-locked AES-256 portable backups.</li>
+          <li><strong>Selective Backup, Move Folders &amp; Guided Setup Rescue:</strong> Back up keys and data, move your data/experimental folders to any drive, and run full rescue/restore directly from the Guided Setup Wizard or installer.</li>
+          <li><strong>100% Local Memory Palace, $0.00 Recall, Slim No-History &amp; Tangent Modes:</strong> SQLite FTS5 durable memory on your own drive with $0.00 free-agent recall, plus slim off-the-record <strong>No-History</strong> and clean-slate <strong>Tangent</strong> modes.</li>
+        </ul>
+
+        <h3>7. Experimental Mode, Self-Patching, Personal Modding &amp; Themes</h3>
+        <ul>
+          <li><strong>Source-Visible &amp; Personal-Moddable:</strong> Inspect the Python source code shipped with your desktop install, customize themes/prompts/tools locally without reverse engineering, and verify signed Ed25519 + SHA-256 releases.</li>
+          <li><strong>Experimental / Idle Mode:</strong> Isolated RAM-only workshop where AIs converse autonomously and leave file-linked notes in <strong>Agent Mail</strong>.</li>
+          <li><strong>Autopatch &amp; Hot-Reboot Watchdog:</strong> Sandbox-isolated self-patching with <code>py_compile</code> + AST + <code>unittest</code> preflight gates and automatic hot-rebooting.</li>
+          <li><strong>19 Built-In Themes, Custom Backdrops &amp; System Tray:</strong> Ambient dark/light/custom JSON themes, washed-out background images, uTorrent-style minimize/close to tray, and desktop/email alerts.</li>
+        </ul>
+      </div>
+    </section>
+
     <!-- ================= TAB: HELP & USER GUIDE ================= -->
     <section id="tab-guide" class="tab-section">
       <div class="section-header-row">
@@ -230,7 +305,7 @@
           <h2>📖 Fairybread User Guide &amp; Operating Instructions</h2>
           <p class="muted-sub">Always available offline inside the app via <strong><code>F1</code></strong> or <strong><code>Help → 📖 User Guide</code></strong>.</p>
         </div>
-        <a class="btn-primary dynamic-download-btn" href="https://github.com/bm069au/fairybread/releases/latest/download/Fairybread_v0.96c_Win_x64_Setup.exe">⬇ Download Fairybread v0.96c</a>
+        <a class="btn-primary dynamic-download-btn" href="https://github.com/bm069au/fairybread/releases/latest/download/Fairybread_v0.96d_Win_x64_Setup.exe">⬇ Download Fairybread v0.96d</a>
       </div>
 
       <div class="news-list">
@@ -542,6 +617,6 @@
     </div>
   </footer>
 
-  <script src="app.js?v=0.96c"></script>
+  <script src="app.js?v=0.96d"></script>
 </body>
 </html>

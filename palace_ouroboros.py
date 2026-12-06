@@ -326,6 +326,26 @@ def _strip_accidental_line_numbers(snippet: str) -> str:
     return snippet
 
 
+def _leading_spaces(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
+def _reindent_snippet(snippet: str, delta: int) -> str:
+    if delta == 0 or not snippet:
+        return snippet
+    out_lines: list[str] = []
+    for ln in snippet.splitlines():
+        if not ln.strip():
+            out_lines.append("")
+        elif delta > 0:
+            out_lines.append((" " * delta) + ln)
+        else:
+            strip_n = min(-delta, _leading_spaces(ln))
+            out_lines.append(ln[strip_n:])
+    trailing_nl = "\n" if snippet.endswith("\n") else ""
+    return "\n".join(out_lines) + trailing_nl
+
+
 def stage_palace_replace(
     filename: str,
     target_snippet: str,
@@ -372,19 +392,42 @@ def stage_palace_replace(
             norm_repl = stripped_repl
 
     updated: str | None = None
+    effective_repl = norm_repl
+    matched_target = norm_target
+    matched_first_line = next((ln for ln in norm_target.splitlines() if ln.strip()), "")
     if norm_target and norm_target in content:
-        updated = content.replace(norm_target, norm_repl, 1)
+        updated = content.replace(norm_target, effective_repl, 1)
     elif norm_target:
-        # Fallback: trailing-whitespace-tolerant line block match
+        # Fallback 1: trailing-whitespace-tolerant line block match
         src_lines = content.splitlines()
         tgt_lines = [ln.rstrip() for ln in norm_target.splitlines()]
         n_tgt = len(tgt_lines)
         if n_tgt > 0:
             for i in range(len(src_lines) - n_tgt + 1):
                 if [src_lines[i + j].rstrip() for j in range(n_tgt)] == tgt_lines:
-                    new_lines = src_lines[:i] + norm_repl.splitlines() + src_lines[i + n_tgt :]
+                    matched_target = "\n".join(src_lines[i : i + n_tgt])
+                    matched_first_line = next((ln for ln in src_lines[i : i + n_tgt] if ln.strip()), matched_first_line)
+                    new_lines = src_lines[:i] + effective_repl.splitlines() + src_lines[i + n_tgt :]
                     updated = "\n".join(new_lines) + ("\n" if content.endswith("\n") else "")
                     break
+            # Fallback 2: unique indentation-normalized match (>= 2 non-empty lines)
+            if updated is None and sum(1 for ln in tgt_lines if ln.strip()) >= 2:
+                stripped_tgt = [ln.strip() for ln in tgt_lines]
+                cand_starts = [
+                    i
+                    for i in range(len(src_lines) - n_tgt + 1)
+                    if [src_lines[i + j].strip() for j in range(n_tgt)] == stripped_tgt
+                ]
+                if len(cand_starts) == 1:
+                    i = cand_starts[0]
+                    matched_lines = src_lines[i : i + n_tgt]
+                    matched_target = "\n".join(matched_lines)
+                    matched_first_line = next((ln for ln in matched_lines if ln.strip()), "")
+                    tgt_first = next((ln for ln in tgt_lines if ln.strip()), "")
+                    delta = _leading_spaces(matched_first_line) - _leading_spaces(tgt_first)
+                    effective_repl = _reindent_snippet(norm_repl, delta)
+                    new_lines = src_lines[:i] + effective_repl.splitlines() + src_lines[i + n_tgt :]
+                    updated = "\n".join(new_lines) + ("\n" if content.endswith("\n") else "")
 
     if updated is None:
         # Provide the closest matching line window from the actual file so the self-heal pass can fix it immediately
@@ -400,14 +443,43 @@ def stage_palace_replace(
                     break
         return False, f"Target snippet not found in '{clean_name}'.{hint_block}"
 
-    staged_file.write_text(updated, encoding="utf-8")
-    try:
+    import ast as _ast
+    import re as _re
+
+    def _collect_scope_bindings(stmts: list[_ast.stmt]) -> set[str]:
+        names: set[str] = set()
+        for st in stmts:
+            if isinstance(st, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                names.add(st.name)
+            elif isinstance(st, (_ast.Import, _ast.ImportFrom)):
+                for alias in st.names:
+                    names.add(alias.asname or alias.name.split(".", 1)[0])
+            elif isinstance(st, _ast.Assign):
+                for tgt in st.targets:
+                    if isinstance(tgt, _ast.Name):
+                        names.add(tgt.id)
+            elif isinstance(st, _ast.AnnAssign):
+                if isinstance(st.target, _ast.Name) and st.value is not None:
+                    names.add(st.target.id)
+            elif isinstance(st, (_ast.If, _ast.Try, _ast.With, _ast.AsyncWith)):
+                for child_list_name in ("body", "orelse", "finalbody"):
+                    sub = getattr(st, child_list_name, None)
+                    if isinstance(sub, list):
+                        names.update(_collect_scope_bindings(sub))
+                handlers = getattr(st, "handlers", None)
+                if isinstance(handlers, list):
+                    for h in handlers:
+                        if getattr(h, "name", None):
+                            names.add(h.name)
+                        names.update(_collect_scope_bindings(getattr(h, "body", []) or []))
+        return names
+
+    def _verify_staged(candidate_repl: str) -> tuple[bool, str]:
         py_compile.compile(str(staged_file), doraise=True)
         # Lightweight AST verification: ensure any `self._method(...)` call added by the replacement
         # is either already defined in the file or defined in the replacement itself.
-        import ast as _ast
-        import re as _re
-        tree = _ast.parse(updated, filename=clean_name)
+        cur_txt = staged_file.read_text(encoding="utf-8")
+        tree = _ast.parse(cur_txt, filename=clean_name)
         defined_attrs: set[str] = set()
         for node in _ast.walk(tree):
             if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
@@ -417,53 +489,24 @@ def stage_palace_replace(
                     if isinstance(tgt, _ast.Attribute) and isinstance(tgt.value, _ast.Name) and tgt.value.id == "self":
                         defined_attrs.add(tgt.attr)
         if verify_ast_methods:
-            called_private_self = set(_re.findall(r"\bself\.(_[a-zA-Z0-9_]+)\s*\(", norm_repl))
-            referenced_private_self = set(_re.findall(r"\bself\.(_[a-zA-Z0-9_]+)\b", norm_repl))
+            called_private_self = set(_re.findall(r"\bself\.(_[a-zA-Z0-9_]+)\s*\(", candidate_repl))
+            referenced_private_self = set(_re.findall(r"\bself\.(_[a-zA-Z0-9_]+)\b", candidate_repl))
             prev_called_private = set(_re.findall(r"\bself\.(_[a-zA-Z0-9_]+)\s*\(", content))
             prev_referenced_private = set(_re.findall(r"\bself\.(_[a-zA-Z0-9_]+)\b", content))
             newly_called = (called_private_self - prev_called_private) | (
-                set(_re.findall(r"\.connect\(\s*self\.(_[a-zA-Z0-9_]+)\s*\)", norm_repl)) - prev_referenced_private
+                set(_re.findall(r"\.connect\(\s*self\.(_[a-zA-Z0-9_]+)\s*\)", candidate_repl)) - prev_referenced_private
             )
             missing_methods = sorted(m for m in newly_called if m not in defined_attrs)
             if missing_methods:
-                staged_file.write_text(content, encoding="utf-8")
                 return (
                     False,
                     f"AST Method Resolution Error in '{clean_name}' (reverted automatically): Patch calls undefined method(s) "
                     f"{', '.join('self.' + m + '()' for m in missing_methods)}. Define the helper method(s) in the same patch!",
                 )
 
-            def _collect_scope_bindings(stmts: list[_ast.stmt]) -> set[str]:
-                names: set[str] = set()
-                for st in stmts:
-                    if isinstance(st, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
-                        names.add(st.name)
-                    elif isinstance(st, (_ast.Import, _ast.ImportFrom)):
-                        for alias in st.names:
-                            names.add(alias.asname or alias.name.split(".", 1)[0])
-                    elif isinstance(st, _ast.Assign):
-                        for tgt in st.targets:
-                            if isinstance(tgt, _ast.Name):
-                                names.add(tgt.id)
-                    elif isinstance(st, _ast.AnnAssign):
-                        if isinstance(st.target, _ast.Name) and st.value is not None:
-                            names.add(st.target.id)
-                    elif isinstance(st, (_ast.If, _ast.Try, _ast.With, _ast.AsyncWith)):
-                        for child_list_name in ("body", "orelse", "finalbody"):
-                            sub = getattr(st, child_list_name, None)
-                            if isinstance(sub, list):
-                                names.update(_collect_scope_bindings(sub))
-                        handlers = getattr(st, "handlers", None)
-                        if isinstance(handlers, list):
-                            for h in handlers:
-                                if getattr(h, "name", None):
-                                    names.add(h.name)
-                                names.update(_collect_scope_bindings(getattr(h, "body", []) or []))
-                return names
-
             mod_bindings = _collect_scope_bindings(tree.body)
             prev_mod_helpers = set(_re.findall(r"(?<![.\w])(_[a-zA-Z0-9_]+)\s*\(", content))
-            called_mod_helpers = set(_re.findall(r"(?<![.\w])(_[a-zA-Z0-9_]+)\s*\(", norm_repl))
+            called_mod_helpers = set(_re.findall(r"(?<![.\w])(_[a-zA-Z0-9_]+)\s*\(", candidate_repl))
             newly_called_mod = called_mod_helpers - prev_mod_helpers
 
             missing_set: set[str] = set()
@@ -501,21 +544,36 @@ def stage_palace_replace(
             _check_block_calls(tree.body, mod_bindings)
             missing_mod_helpers = sorted(missing_set)
             if missing_mod_helpers:
-                staged_file.write_text(content, encoding="utf-8")
                 return (
                     False,
                     f"AST Module Helper Resolution Error in '{clean_name}' (reverted automatically): Patch calls undefined helper function(s) "
                     f"{', '.join(m + '()' for m in missing_mod_helpers)}. Define the helper function(s) in the same patch!",
                 )
-    except py_compile.PyCompileError as exc:
-        # Revert broken syntax immediately
-        staged_file.write_text(content, encoding="utf-8")
-        return False, f"Syntax error in staged '{clean_name}' (reverted automatically): {exc}"
-    except SyntaxError as exc:
-        staged_file.write_text(content, encoding="utf-8")
-        return False, f"AST Syntax error in staged '{clean_name}' (reverted automatically): {exc}"
+        return True, f"Staged edit to '{clean_name}' by {author} compiled cleanly."
 
-    return True, f"Staged edit to '{clean_name}' by {author} compiled cleanly."
+    staged_file.write_text(updated, encoding="utf-8")
+    for _attempt in range(2):
+        try:
+            ok_v, msg_v = _verify_staged(effective_repl)
+            if ok_v:
+                return True, msg_v
+            staged_file.write_text(content, encoding="utf-8")
+            return False, msg_v
+        except (py_compile.PyCompileError, SyntaxError) as exc:
+            is_indent_err = isinstance(exc, IndentationError) or "IndentationError" in str(exc)
+            if _attempt == 0 and is_indent_err and matched_target and matched_target in content:
+                repl_first = next((ln for ln in effective_repl.splitlines() if ln.strip()), "")
+                delta = _leading_spaces(matched_first_line) - _leading_spaces(repl_first)
+                if delta != 0:
+                    effective_repl = _reindent_snippet(effective_repl, delta)
+                    staged_file.write_text(content.replace(matched_target, effective_repl, 1), encoding="utf-8")
+                    continue
+            staged_file.write_text(content, encoding="utf-8")
+            prefix = "Syntax error" if isinstance(exc, py_compile.PyCompileError) else "AST Syntax error"
+            return False, f"{prefix} in staged '{clean_name}' (reverted automatically): {exc}"
+
+    staged_file.write_text(content, encoding="utf-8")
+    return False, f"Syntax error in staged '{clean_name}' (reverted automatically)."
 
 
 def validate_staged_palace(run_unit_tests: bool = True) -> dict[str, Any]:

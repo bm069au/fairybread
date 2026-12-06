@@ -110,6 +110,16 @@ _CONTEXTUAL_VISUAL_FOLLOWUP_RE = re.compile(
     re.IGNORECASE,
 )
 
+_MISSED_RENDER_FOLLOWUP_RE = re.compile(
+    r"(?:\b(?:image|picture|photo|banner|render|drawing|graphic|artwork|visual|it)\s+"
+    r"(?:did\s+not|didn'?t|never|failed\s+to|won'?t|hasn'?t)\s+"
+    r"(?:materialize|appear|render|show\s+up|generate|load|come\s+through|display|output|create)"
+    r"|\bno\s+(?:image|picture|photo|banner|render)\s+(?:appeared|rendered|materialized|showed\s+up|generated)"
+    r"|\bwhere(?:'s|\s+is)\s+(?:the|my)\s+(?:image|picture|photo|banner|render)"
+    r"|\b(?:image|picture|render)\s+(?:is\s+missing|didn'?t\s+show|never\s+showed|failed)\b)",
+    re.IGNORECASE,
+)
+
 _MULTI_DRAFT_REQUEST_RE = re.compile(
     r"\b(?:\d+|two|three|four|five)\s+(?:drafts?|options?|concepts?|variants?|variations?)\b",
     re.IGNORECASE,
@@ -506,6 +516,8 @@ def classify_drawing_request(question: str) -> str:
     if not is_draw and re.match(r"^(?:draw|paint|sketch)\b", q, re.IGNORECASE):
         is_draw = True
     if not is_draw and re.search(r"\b(?:draft\s*\d+|option\s*\d+|choice\s*\d+|pick\s*\d+|variant\s*\d+|choose\s+draft|pick\s+draft|render\s+draft|fullrender)\b", q, re.IGNORECASE):
+        is_draw = True
+    if not is_draw and _MISSED_RENDER_FOLLOWUP_RE.search(q):
         is_draw = True
     if not is_draw:
         return "none"
@@ -1798,6 +1810,7 @@ Instructions:
                 selected_draft_num is not None
                 or is_draft_mix
                 or _CONTEXTUAL_VISUAL_FOLLOWUP_RE.search(q_no_att)
+                or _MISSED_RENDER_FOLLOWUP_RE.search(q_no_att)
             )
         ):
             drawing_mode = "direct_draw"
@@ -1825,7 +1838,26 @@ Instructions:
             and selected_draft_num is None
             and not is_draft_mix
             and not _MULTI_DRAFT_REQUEST_RE.search(q_no_att)
-            and (_has_prior_single_or_master_render(session_context) or bool(_CONTEXTUAL_VISUAL_FOLLOWUP_RE.search(q_no_att)))
+            and not re.search(
+                r"\b(?:brand[\s-]*new|completely\s+(?:new|different)|something\s+(?:else|different)|unrelated|"
+                r"(?:draw|generate|create|make|paint|render|sketch|design)\s+(?:me\s+)?(?:a\s+new|another|a\s+different|a\s+fresh)\b)",
+                q_no_att,
+                re.IGNORECASE,
+            )
+            and (
+                bool(_CONTEXTUAL_VISUAL_FOLLOWUP_RE.search(q_no_att))
+                or bool(
+                    re.search(
+                        r"\b(?:tweak|refine|adjust|modify|alter|retouch|fix\s+(?:the|it|this|that)|"
+                        r"make\s+(?:it|this|that|the\s+(?:image|picture|background|lighting|colors?|text|font|logo|banner))\b|"
+                        r"(?:add|remove|replace|swap|change|keep)\b.*\b(?:it|this|that|last\s+(?:one|image)|previous\s+(?:one|image)|background|foreground)\b|"
+                        r"same\s+(?:image|style|scene|composition)\s+but\b|"
+                        r"zoom\s+(?:in|out)|crop\s+(?:it|in|tighter)|more\s+(?:vibrant|cinematic|detailed|contrast)|darker|brighter|warmer|cooler)\b",
+                        q_no_att,
+                        re.IGNORECASE,
+                    )
+                )
+            )
         ):
             is_visual_refinement = True
             extra_blocks.append(
@@ -2890,25 +2922,54 @@ Instructions:
                         and hasattr(health_reg, "is_tightly_limited")
                         and health_reg.is_tightly_limited(_p_name)
                     )
-                    _slice_cap = 18_000 if _is_tight else 52_000
+                    _slice_cap = 22_000 if _is_tight else 80_000
                     latest_txt = _p_txt
                     latest_up = _p_upper
-                    max_extra_hops = 1 if _is_tight else 2
+                    max_extra_hops = 2 if _is_tight else 6
+                    force_finalize_next = False
+
+                    def _check_hop_progress(hop_i: int, req_text: str, added_sigs: set[str]) -> bool:
+                        """Ask a fast supervisor check after Hop 2 whether more reads are justified or if the agent should finalize now."""
+                        if hop_i < 2 or not added_sigs:
+                            return True
+                        try:
+                            sup_prompt = (
+                                "You are supervising an autonomous code-patcher.\n"
+                                f"Hop {hop_i}/{max_extra_hops}. New tool requests:\n"
+                                + "\n".join(sorted(added_sigs)[:8])
+                                + "\n\nUser goal:\n"
+                                + (effective_question or "")[:400]
+                                + "\n\nAre these genuinely new uninspected files/symbols needed before patching (reply ONLY CONTINUE), "
+                                "or is the agent over-reading/spinning and should emit [IDLE_PATCH] now (reply ONLY FINALIZE)?"
+                            )
+                            sup_res = _dispatch_internal_followup(_p_name, sup_prompt)
+                            if sup_res and sup_res.succeeded and sup_res.response is not None:
+                                sup_ans = (sup_res.response.text or "").strip().upper()
+                                if "FINALIZE" in sup_ans and "CONTINUE" not in sup_ans:
+                                    return False
+                                if "CONTINUE" in sup_ans:
+                                    return True
+                        except Exception:
+                            pass
+                        return hop_i < 4
+
                     for _hop_idx in range(1, max_extra_hops + 1):
                         if "[IDLE_PATCH" in latest_up:
                             break
                         if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
                             break
+                        evidence_ctx = _format_shared_evidence_locker(locker_additions, max_chars=_slice_cap)
+                        allow_more_reads = (_hop_idx < max_extra_hops) and (not force_finalize_next)
                         hop_prompt = (
                             f"USER /AUTOPATCH REQUEST:\n{effective_question}\n\n"
-                            f"YOUR PRIOR TOOL CALLS & RETRIEVED VERBATIM SOURCE CODE:\n{latest_txt}\n\n{joined_tools[-_slice_cap:]}\n\n"
+                            f"YOUR PRIOR TOOL CALLS & RETRIEVED VERBATIM SOURCE CODE:\n{latest_txt}\n\n{evidence_ctx}\n\n"
                             "If you now have all exact lines you need, emit your complete, syntax-verified "
                             "`[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]` block(s) with exact `<<<TARGET`, `===REPLACE`, and `>>>` markers "
                             "(do NOT include line-number prefixes like '1234: ' inside `<<<TARGET`, and define any new helper methods you call)."
                             + (
                                 " If you still need another specific method/range before patching, emit targeted `[TOOL: read_symbol ...]` / `[TOOL: read_source_file ...]` calls now."
-                                if _hop_idx < max_extra_hops
-                                else ""
+                                if allow_more_reads
+                                else " Do NOT request more file reads now — emit your `[IDLE_PATCH ...]` block(s) with the verified code above."
                             )
                         )
                         hop_res = _dispatch_internal_followup(_p_name, hop_prompt)
@@ -2921,7 +2982,7 @@ Instructions:
                         _p_txt = f"{_p_txt}\n\n[Round 1 Post-Tool Hop {_hop_idx} Implementation]:\n{hop_txt}"
                         latest_txt = hop_txt
                         latest_up = hop_unquoted.upper()
-                        if "[IDLE_PATCH" in latest_up or not new_sigs:
+                        if "[IDLE_PATCH" in latest_up or not new_sigs or force_finalize_next:
                             if new_sigs:
                                 _s2, _a2 = _run_extra_autopatch_tools(hop_unquoted, label_suffix=f" (HOP {_hop_idx + 1})")
                                 if _s2:
@@ -2933,6 +2994,8 @@ Instructions:
                             break
                         locker_additions.extend(_a2)
                         joined_tools += "\n\n" + "\n\n".join(_s2)
+                        if not _check_hop_progress(_hop_idx, hop_txt, new_sigs):
+                            force_finalize_next = True
                     _new_resp = _copy_obj(_p_res.response)
                     _new_resp.text = f"{_p_txt}\n\n{joined_tools}"
                     _new_res = _copy_obj(_p_res)
@@ -3641,18 +3704,37 @@ Instructions:
                     or (not is_technical_turn and bool(_VISUAL_TOPIC_RE.search(q_no_att)))
                 )
             )
-            if (
-                not is_visual_turn
-                and synthesis
-                and synthesis.text
-                and "[GENERATE_IMAGE" in synthesis.text.upper()
-            ):
-                synthesis.text = re.sub(r'\[GENERATE_IMAGE\s+(?:[^\]"]|"[^"]*")*\]', "", synthesis.text, flags=re.IGNORECASE).strip()
+            if not is_visual_turn and synthesis and synthesis.text:
+                try:
+                    from palace_theme import (
+                        _GENERATE_IMAGE_TAG_PATTERN,
+                        _GENERATE_VIDEO_TAG_PATTERN,
+                        _may_contain_media_tag,
+                    )
+                    if _may_contain_media_tag(synthesis.text, "GENERATE_IMAGE", "GENERATE_VIDEO"):
+                        cleaned_nv = _GENERATE_IMAGE_TAG_PATTERN.sub("", synthesis.text)
+                        synthesis.text = _GENERATE_VIDEO_TAG_PATTERN.sub("", cleaned_nv).strip()
+                except Exception:
+                    if "[GENERATE_IMAGE" in synthesis.text.upper() or "\uff3bGENERATE_IMAGE" in synthesis.text.upper():
+                        synthesis.text = re.sub(r'\[GENERATE_IMAGE\s+(?:[^\]"]|"[^"]*")*\]', "", synthesis.text, flags=re.IGNORECASE).strip()
             elif is_visual_turn and synthesis and synthesis.succeeded and synthesis.text is not None:
                 try:
-                    from palace_theme import _GENERATE_IMAGE_TAG_PATTERN, _unwrap_real_image_tags
+                    from palace_theme import (
+                        _GENERATE_IMAGE_TAG_PATTERN,
+                        _parse_generate_image_attrs,
+                        _unwrap_real_image_tags,
+                    )
                     synthesis.text = _unwrap_real_image_tags(synthesis.text)
-                    if "[GENERATE_IMAGE" not in synthesis.text.upper():
+
+                    def _extract_valid_image_tags(candidate_txt: str) -> list[str]:
+                        valid: list[str] = []
+                        for m in _GENERATE_IMAGE_TAG_PATTERN.finditer(candidate_txt or ""):
+                            attrs = _parse_generate_image_attrs(m.group(1))
+                            if (attrs.get("prompt") or "").strip():
+                                valid.append(m.group(0))
+                        return valid
+
+                    if not _extract_valid_image_tags(synthesis.text):
                         rescued_tags: list[str] = []
                         voted_match = re.search(r"\[VOTE:\s*([a-zA-Z0-9_-]+)\s*\]", synthesis.text, re.IGNORECASE)
                         voted_prov = voted_match.group(1).strip().lower() if voted_match else ""
@@ -3666,12 +3748,40 @@ Instructions:
                             if p_res is None or not p_res.succeeded or p_res.response is None:
                                 continue
                             unwrapped_peer = _unwrap_real_image_tags(p_res.response.text or "")
-                            found_tags = [m.group(0) for m in _GENERATE_IMAGE_TAG_PATTERN.finditer(unwrapped_peer)]
+                            found_tags = _extract_valid_image_tags(unwrapped_peer)
                             if found_tags:
                                 rescued_tags = found_tags[:3]
                                 break
+                        req_sz_fb = _extract_requested_image_size(q_no_att) or "1280x1024"
+                        if not rescued_tags and drawing_mode != "none" and succeeded_initial:
+                            repair_pool = [p for p in ("gemini", "openai", "deepseek", *succeeded_initial) if p in succeeded_initial]
+                            repair_prov = repair_pool[0] if repair_pool else succeeded_initial[0]
+                            prior_vis = (
+                                _extract_last_exchange_text(session_context)[-800:]
+                                if has_prior_image_context and session_context
+                                else ""
+                            )
+                            repair_prompt = (
+                                "You are Fairybread's 1-shot AI Media Repair Supervisor.\n"
+                                "The council turn produced no valid executable `[GENERATE_IMAGE ...]` tag.\n"
+                                f"USER REQUEST:\n{q_no_att[:600]}\n\n"
+                                + (f"RECENT VISUAL CONTEXT:\n{prior_vis}\n\n" if prior_vis else "")
+                                + f"REQUESTED SIZE: {req_sz_fb}\n\n"
+                                f"BROKEN / TAGLESS DRAFT OUTPUT:\n{synthesis.text[:1200]}\n\n"
+                                "Emit ONLY one valid canonical tag and nothing else:\n"
+                                f'[GENERATE_IMAGE prompt="..." title="..." size="{req_sz_fb}" quality="high"]\n'
+                                "Use single quotes inside the prompt attribute."
+                            )
+                            try:
+                                rep_map = self.dispatcher.dispatch(repair_prompt, provider_names=[repair_prov])
+                                rep_res = rep_map.get(repair_prov)
+                                _emit_provider_cost(rep_res, repair_prompt, source="media_repair")
+                                if rep_res and rep_res.succeeded and rep_res.response and rep_res.response.text:
+                                    rep_clean = _unwrap_real_image_tags(rep_res.response.text)
+                                    rescued_tags = _extract_valid_image_tags(rep_clean)[:1]
+                            except Exception:
+                                pass
                         if not rescued_tags and drawing_mode != "none":
-                            req_sz_fb = _extract_requested_image_size(q_no_att) or "1280x1024"
                             clean_q_fb = re.sub(r"\s+", " ", q_no_att).replace('"', "'").strip()[:360]
                             clean_s_fb = re.sub(r"\s+", " ", synthesis.text).replace('"', "'").strip()[:420]
                             fb_prompt = f"High-fidelity visual design / illustration for: {clean_q_fb}. Details: {clean_s_fb}"
@@ -4035,7 +4145,13 @@ Instructions:
                                 else:
                                     synthesis = SynthesisResult(text=cleaned_h, succeeded=True, error=None)
 
-                if not applied_files and rejection_notes:
+                if rejection_notes:
+                    if synthesis and synthesis.text and "AUTOPATCH STAGED" in synthesis.text.upper():
+                        synthesis.text = re.sub(
+                            r"(?im)^[ \t]*⚡?\s*\[AUTOPATCH STAGED:[^\]]*\][ \t]*\r?\n?",
+                            "",
+                            synthesis.text,
+                        ).strip()
                     diag_tail = "\n".join(rejection_notes)
                     if synthesis and synthesis.text:
                         if rejection_notes[0] not in synthesis.text:

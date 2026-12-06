@@ -16,8 +16,11 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import tomllib
 from typing import Any
+from uuid import uuid4
 
 from local_cli_provider import (
     EXTERNAL_CLI_SPECS,
@@ -27,6 +30,7 @@ from local_cli_provider import (
 from palace_config import (
     CONFIG_PATH,
     FAIRYBREAD_VERSION,
+    IS_DEVELOPER_EDITION,
     _read_raw_config,
     _write_raw_config,
     get_app_install_dir,
@@ -736,7 +740,162 @@ MCP_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "description": "Return the status of the local Fairybread installation, enabled council AIs, and bridge permissions.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "fairybread_submit_job",
+        "description": "Start a long-running Fairybread council or /autopatch job asynchronously and return a job_id immediately.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "Question or /autopatch instruction for Fairybread."},
+                "rounds": {"type": "integer", "description": "Number of deliberation rounds (1 or 2).", "default": 2},
+                "auto_reboot": {
+                    "type": "boolean",
+                    "description": "If True and an /autopatch succeeds, trigger palace_watchdog hot-reboot automatically.",
+                    "default": False,
+                },
+            },
+            "required": ["question"],
+        },
+    },
+    {
+        "name": "fairybread_job_status",
+        "description": "Check status/result of an async Fairybread job started via fairybread_submit_job or a >140s fairybread_ask_council handoff.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Job ID returned by fairybread_submit_job or fairybread_ask_council."},
+                "wait_seconds": {"type": "integer", "description": "Optional long-poll wait up to 120s for completion.", "default": 25},
+            },
+            "required": ["job_id"],
+        },
+    },
 ]
+
+_MCP_JOBS_LOCK = threading.RLock()
+_MCP_JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _launch_council_job(
+    question: str,
+    rounds: int,
+    *,
+    config_path: Path = CONFIG_PATH,
+    depth: int = 0,
+    auto_reboot: bool = False,
+) -> dict[str, Any]:
+    job_id = uuid4().hex[:12]
+    done_ev = threading.Event()
+    job_rec: dict[str, Any] = {
+        "job_id": job_id,
+        "question": question,
+        "rounds": max(1, min(2, int(rounds))),
+        "auto_reboot": bool(auto_reboot),
+        "status": "running",
+        "phase": "Dispatching to Fairybread Council…",
+        "started_at": time.monotonic(),
+        "final_answer": "",
+        "contributors": [],
+        "applied_autopatch_files": [],
+        "autopatch_reboot_summary": "",
+        "hot_reboot_triggered": False,
+        "error": "",
+        "done_event": done_ev,
+    }
+    with _MCP_JOBS_LOCK:
+        # Keep bounded history of recent jobs
+        if len(_MCP_JOBS) > 64:
+            finished_ids = [jid for jid, j in _MCP_JOBS.items() if j.get("status") != "running"]
+            for old_id in finished_ids[:32]:
+                _MCP_JOBS.pop(old_id, None)
+        _MCP_JOBS[job_id] = job_rec
+
+    def _worker() -> None:
+        from palace_cli import build_configured_palace
+
+        try:
+            palace = build_configured_palace(exclude_local_cli_providers=True, config_path=config_path)
+
+            def _on_phase(ev: Any) -> None:
+                if isinstance(ev, dict):
+                    txt = str(ev.get("text") or "").strip()
+                    if txt:
+                        with _MCP_JOBS_LOCK:
+                            job_rec["phase"] = txt
+
+            res = palace.run(
+                question,
+                max_rounds=job_rec["rounds"],
+                on_phase_status=_on_phase,
+            )
+            ans = str(getattr(res, "final_answer", "") or "")
+            contribs = list(getattr(res, "contributors", []) or [])
+            applied_ap = list(getattr(res, "applied_autopatch_files", None) or [])
+            ap_sum = str(getattr(res, "autopatch_reboot_summary", "") or "")
+            rebooted = False
+            if applied_ap:
+                if job_rec["auto_reboot"] and IS_DEVELOPER_EDITION and not is_frozen_app():
+                    wd_script = Path(__file__).with_name("palace_watchdog.py")
+                    if wd_script.exists():
+                        try:
+                            subprocess.Popen(
+                                [sys.executable, str(wd_script), "--skip-tests", "--summary", ap_sum or "MCP /autopatch"],
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                            )
+                            rebooted = True
+                        except OSError:
+                            rebooted = False
+                elif not job_rec["auto_reboot"] and "REBOOTING TO CONTINUE NEXT STEP" in ans:
+                    ans = ans.replace(
+                        "REBOOTING TO CONTINUE NEXT STEP",
+                        "AUTOPATCH STAGED & SYNCED TO LIVE — REBOOT REQUIRED TO LOAD",
+                    )
+            if ans:
+                push_exchange_to_live_palace_window(
+                    f"🤖 [External Foreman Query]: {question}",
+                    ans,
+                    contributors=contribs,
+                    config_path=config_path,
+                )
+            with _MCP_JOBS_LOCK:
+                job_rec["final_answer"] = ans
+                job_rec["contributors"] = contribs
+                job_rec["applied_autopatch_files"] = applied_ap
+                job_rec["autopatch_reboot_summary"] = ap_sum
+                job_rec["hot_reboot_triggered"] = rebooted
+                job_rec["status"] = "done"
+                job_rec["phase"] = "Completed"
+        except Exception as exc:
+            with _MCP_JOBS_LOCK:
+                job_rec["error"] = str(exc) or type(exc).__name__
+                job_rec["status"] = "error"
+                job_rec["phase"] = "Error"
+        finally:
+            done_ev.set()
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return job_rec
+
+
+def _snapshot_council_job(job_rec: dict[str, Any]) -> dict[str, Any]:
+    with _MCP_JOBS_LOCK:
+        elapsed = round(max(0.0, time.monotonic() - float(job_rec.get("started_at") or time.monotonic())), 1)
+        out: dict[str, Any] = {
+            "job_id": job_rec["job_id"],
+            "status": job_rec["status"],
+            "elapsed_sec": elapsed,
+            "phase": job_rec.get("phase") or "",
+        }
+        if job_rec["status"] == "done":
+            applied_ap = list(job_rec.get("applied_autopatch_files") or [])
+            out["final_answer"] = job_rec.get("final_answer") or ""
+            out["contributors"] = list(job_rec.get("contributors") or [])
+            out["applied_autopatch_files"] = applied_ap
+            out["autopatch_reboot_summary"] = job_rec.get("autopatch_reboot_summary") or ""
+            out["reboot_required"] = bool(applied_ap)
+            out["hot_reboot_triggered"] = bool(job_rec.get("hot_reboot_triggered"))
+        elif job_rec["status"] == "error":
+            out["error"] = job_rec.get("error") or "Unknown error"
+        return out
 
 
 def push_exchange_to_live_palace_window(
@@ -794,7 +953,7 @@ def execute_bridge_tool(
         return {"error": "External Agent Bridge is disabled in Fairybread Settings."}
 
     depth = get_mcp_depth()
-    if depth >= 1 and tool_name != "fairybread_status":
+    if depth >= 1 and tool_name not in {"fairybread_status", "fairybread_job_status"}:
         return {"error": "Re-entrant Fairybread MCP call blocked (FAIRYBREAD_MCP_DEPTH >= 1) to prevent feedback loops."}
 
     if tool_name == "fairybread_status":
@@ -814,31 +973,58 @@ def execute_bridge_tool(
     if tool_name == "fairybread_ask_council":
         if not cfg.get("allow_council_query", True):
             return {"error": "Council queries from external agents are disabled in Fairybread Settings."}
-        from palace_cli import build_configured_palace
-
-        prev_depth = os.environ.get("FAIRYBREAD_MCP_DEPTH")
-        os.environ["FAIRYBREAD_MCP_DEPTH"] = str(max(1, depth + 1))
+        q = str(arguments.get("question", "")).strip()
+        if not q:
+            return {"error": "Question cannot be empty."}
+        rounds = max(1, min(2, int(arguments.get("rounds", 2))))
         try:
-            palace = build_configured_palace(exclude_local_cli_providers=True, config_path=config_path)
-            q = str(arguments.get("question", "")).strip()
-            rounds = max(1, min(2, int(arguments.get("rounds", 2))))
-            res = palace.run(q, max_rounds=rounds)
-            if res.final_answer:
-                push_exchange_to_live_palace_window(
-                    f"🤖 [External Foreman Query]: {q}",
-                    res.final_answer,
-                    contributors=list(res.contributors or []),
-                    config_path=config_path,
-                )
-            return {
-                "final_answer": res.final_answer,
-                "contributors": res.contributors,
-            }
-        finally:
-            if prev_depth is None:
-                os.environ.pop("FAIRYBREAD_MCP_DEPTH", None)
-            else:
-                os.environ["FAIRYBREAD_MCP_DEPTH"] = prev_depth
+            wait_sec = max(5.0, min(145.0, float(arguments.get("handoff_seconds", 140.0))))
+        except (TypeError, ValueError):
+            wait_sec = 140.0
+        job_rec = _launch_council_job(q, rounds, config_path=config_path, depth=depth)
+        finished = job_rec["done_event"].wait(timeout=wait_sec)
+        snap = _snapshot_council_job(job_rec)
+        if not finished:
+            snap["status"] = "running_in_background"
+            snap["note"] = (
+                "Job is still running inside Fairybread. Call fairybread_job_status(job_id=...) "
+                "or check the live Fairybread window for completion."
+            )
+            return snap
+        if snap.get("error"):
+            return {"error": snap["error"], "job_id": snap["job_id"]}
+        return {
+            "final_answer": snap.get("final_answer", ""),
+            "contributors": snap.get("contributors", []),
+            "job_id": snap["job_id"],
+        }
+
+    if tool_name == "fairybread_submit_job":
+        if not cfg.get("allow_council_query", True):
+            return {"error": "Council queries from external agents are disabled in Fairybread Settings."}
+        q = str(arguments.get("question", "")).strip()
+        if not q:
+            return {"error": "Question cannot be empty."}
+        rounds = max(1, min(2, int(arguments.get("rounds", 2))))
+        auto_reboot = bool(arguments.get("auto_reboot", False))
+        job_rec = _launch_council_job(
+            q, rounds, config_path=config_path, depth=depth, auto_reboot=auto_reboot
+        )
+        return _snapshot_council_job(job_rec)
+
+    if tool_name == "fairybread_job_status":
+        jid = str(arguments.get("job_id", "")).strip()
+        with _MCP_JOBS_LOCK:
+            job_rec = _MCP_JOBS.get(jid)
+        if job_rec is None:
+            return {"error": f"Unknown or expired Fairybread MCP job_id: {jid}"}
+        try:
+            wait_s = max(0.0, min(120.0, float(arguments.get("wait_seconds", 25.0))))
+        except (TypeError, ValueError):
+            wait_s = 25.0
+        if wait_s > 0:
+            job_rec["done_event"].wait(timeout=wait_s)
+        return _snapshot_council_job(job_rec)
 
     if tool_name == "fairybread_generate_image":
         if not cfg.get("allow_image_generation", True):

@@ -1,3 +1,20 @@
+# Fairybread — v0.96d Unified Release (Win_x64) Changelog
+**Release Date:** 2026-12-06
+**Version:** `0.96d` (`0.96.4.0`)
+
+## Summary of Changes in `v0.96d`
+1. **True Parallel Multi-Tab Execution & Status-Grouped Movable Sidebar (`palace_gui.py`, `session_store.py`, `orchestrator.py`):**
+   - Allows switching conversations, opening `+ New Conversation`, or navigating Projects while active queries continue executing in background tabs.
+   - Organizes conversations into **Running**, **Unread**, **Projects**, **Idle**, and **Archived**, and adds click-drag sidebar resizing (200–520px) with `Alt+Drag` width persistence and `Alt+Double-Click` reset to 275px.
+2. **Built-In Automations Scheduler & Slim No-History Banner (`automations_service.py`, `palace_gui.py`):**
+   - Adds recurring background Automations (hourly, daily, weekly) with missed-sleep coalescing, crash recovery, and a slim No-History / Tangent status bar.
+3. **Outbound MCP Client & Async Inbound MCP Job Handoff (`mcp_client.py`, `fairybread_mcp.py`, `setup_wizard.py`):**
+   - Connects Fairybread to external `stdio` and HTTP/SSE MCP tool servers with live tool discovery, and adds non-blocking `fairybread_submit_job` / `fairybread_job_status` MCP handoffs.
+4. **Hardened Media-Tag Scanning, `/autopatch` Atomic Gates & Website Features Tab (`orchestrator.py`, `palace_theme.py`, `idle_service.py`, `palace_ouroboros.py`, `docs/`):**
+   - Hardens `[GENERATE_IMAGE]` / media-tag resolution and `/autopatch` sandbox preflight validation, and publishes the shareable **Features** tab on `https://fairybread.me/features.html` (`#features`).
+
+---
+
 # Fairybread — v0.96c Unified Release (Win_x64) Changelog
 **Release Date:** 2026-12-03
 **Version:** `0.96c` (`0.96.3.0`)

@@ -595,9 +595,13 @@ def execute_live_autopatches_in_text(
     summaries: list[str] = []
     status_notes: list[str] = []
     staging_synced = False
+    pre_call_snapshots: dict[str, str | None] = {}
+    failed_files: set[str] = set()
+    pending_sync: dict[str, dict[str, Any]] = {}
+    marker_counter = 0
 
     def _run_patch(match: re.Match) -> str:
-        nonlocal staging_synced
+        nonlocal staging_synced, marker_counter
         p_file = (match.group("file") or "").strip()
         p_sum = (match.group("summary") or f"Autopatch to {p_file} by {author}").strip()
         body = match.group("body") or ""
@@ -631,6 +635,14 @@ def execute_live_autopatches_in_text(
                 sync_live_to_staging()
                 staging_synced = True
             staged_fp = STAGING_DIR / rel_file
+            if rel_file not in pre_call_snapshots:
+                pre_call_snapshots[rel_file] = (
+                    staged_fp.read_text(encoding="utf-8", errors="replace") if staged_fp.exists() else None
+                )
+            if rel_file in failed_files:
+                rb_msg = f"Atomic Turn Gate: '{rel_file}' rolled back because an earlier block in this turn failed validation."
+                status_notes.append(f"⚠ **Autopatch Rejected (`{p_file}`)**: {rb_msg}")
+                return f"[⚠ Autopatch Rejected: `{p_file}` — {rb_msg}]"
             pre_patch_snapshot = staged_fp.read_text(encoding="utf-8", errors="replace") if staged_fp.exists() else None
             applied_hunk_count = 0
             last_msg = ""
@@ -766,100 +778,32 @@ def execute_live_autopatches_in_text(
                     hunk_errors.append(f"Atomic Multi-Hunk Syntax/AST Error (rolled back): {ast_exc}")
 
             if applied_hunk_count > 0 and not hunk_errors:
-                mirror_dir = SANDBOX_ROOT / "source_mirror"
-                if staged_fp.exists() and mirror_dir.exists():
-                    try:
-                        mirror_dst = mirror_dir / rel_file
-                        mirror_dst.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(staged_fp, mirror_dst)
-                    except OSError:
-                        pass
-                import os as _os
-                import tempfile as _tempfile
-
-                live_copy_err = ""
-                live_copy_skip = ""
-                live_synced = False
-                tmp_live: Path | None = None
-                try:
-                    if not staged_fp.exists():
-                        raise FileNotFoundError(f"Staged patch file not found: {staged_fp}")
-                    live_dir = LIVE_DIR.resolve(strict=True)
-                    if live_dir == SOURCE_REPO_DIR.resolve():
-                        live_copy_skip = "live runtime is the source repository; live copy skipped"
-                    else:
-                        live_dst = live_dir / rel_file
-                        live_dst.parent.mkdir(parents=True, exist_ok=True)
-                        with _tempfile.NamedTemporaryFile(
-                            dir=live_dst.parent, prefix=".autopatch-", suffix=".tmp", delete=False
-                        ) as tmp_file:
-                            tmp_live = Path(tmp_file.name)
-                        shutil.copy2(staged_fp, tmp_live)
-                        _os.replace(tmp_live, live_dst)
-                        tmp_live = None
-                        live_synced = True
-                except (OSError, RuntimeError) as cp_exc:
-                    live_copy_err = f"{type(cp_exc).__name__}: {cp_exc}"
-                finally:
-                    if tmp_live is not None:
-                        try:
-                            tmp_live.unlink(missing_ok=True)
-                        except OSError as cleanup_exc:
-                            live_copy_err = (
-                                f"{live_copy_err}; temp cleanup failed: {cleanup_exc}"
-                                if live_copy_err
-                                else f"Temp cleanup failed: {cleanup_exc}"
-                            )
-
-                if live_synced:
-                    if rel_file not in applied_files:
-                        applied_files.append(rel_file)
-                    summaries.append(f"{p_sum} ({applied_hunk_count}/{len(hunks)} hunks)")
-                    status_notes.append(
-                        f"✓ **Verified & Applied to Live (`{rel_file}` — {applied_hunk_count}/{len(hunks)} hunks)**: {last_msg}"
-                    )
-                    mail_subject = f"✅ Autopatch Staged & Synced to Live: {rel_file} ({applied_hunk_count}/{len(hunks)} hunks)"
-                    mail_location = (
-                        f"Staged in Agent Sandbox ({STAGING_DIR / rel_file}) and atomically synced to Live runtime. "
-                        f"Pending owner promotion to master E: repository and Git."
-                    )
-                    tag_out = f"[⚡ Autopatch Applied: `{rel_file}` — {p_sum} ({applied_hunk_count}/{len(hunks)} hunks)]"
-                elif live_copy_err:
-                    status_notes.append(
-                        f"⚠ **Staged in Sandbox Only (`{p_file}` — Live copy error: {live_copy_err})**: {last_msg}"
-                    )
-                    mail_subject = f"⚠ Autopatch Staged Only (Live Copy Failed): {p_file} ({applied_hunk_count}/{len(hunks)} hunks)"
-                    mail_location = (
-                        f"Staged in Agent Sandbox ({STAGING_DIR / Path(p_file).name}) ONLY. "
-                        f"Live runtime copy FAILED ({live_copy_err}); live runtime was NOT updated."
-                    )
-                    tag_out = f"[⚠ Autopatch Staged Only (Live Copy Failed): `{p_file}` — {live_copy_err}]"
-                else:
-                    status_notes.append(
-                        f"ℹ **Staged in Sandbox Only (`{p_file}` — {live_copy_skip})**: {last_msg}"
-                    )
-                    mail_subject = f"ℹ Autopatch Staged in Sandbox Only: {p_file} ({applied_hunk_count}/{len(hunks)} hunks)"
-                    mail_location = (
-                        f"Staged in Agent Sandbox ({STAGING_DIR / Path(p_file).name}) ONLY ({live_copy_skip})."
-                    )
-                    tag_out = f"[ℹ Autopatch Staged Only: `{p_file}` — {live_copy_skip}]"
-
-                if notify_mailbox:
-                    try:
-                        IdleMailboxStore().send_agent_email(
-                            sender=author,
-                            subject=mail_subject,
-                            body=(
-                                f"Summary: {p_sum}\n"
-                                f"Verification: {last_msg}\n"
-                                f"Location: {mail_location}"
-                            ),
-                            link=Path(p_file).name,
-                        )
-                    except Exception:
-                        pass
-                return tag_out
+                marker_counter += 1
+                tok = f"__PALACE_AUTOPATCH_PENDING_{marker_counter}__"
+                rec = pending_sync.get(rel_file)
+                if rec is None:
+                    rec = {
+                        "rel_file": rel_file,
+                        "p_file": p_file,
+                        "staged_fp": staged_fp,
+                        "sandbox_root": SANDBOX_ROOT,
+                        "source_repo_dir": SOURCE_REPO_DIR,
+                        "live_dir": LIVE_DIR,
+                        "summaries": [],
+                        "applied_hunk_count": 0,
+                        "total_hunks": 0,
+                        "last_msg": last_msg,
+                        "markers": [],
+                    }
+                    pending_sync[rel_file] = rec
+                rec["summaries"].append(p_sum)
+                rec["applied_hunk_count"] += applied_hunk_count
+                rec["total_hunks"] += len(hunks)
+                rec["last_msg"] = last_msg
+                rec["markers"].append((tok, p_file, p_sum, applied_hunk_count, len(hunks)))
+                return tok
             else:
+                failed_files.add(rel_file)
                 joined_err = "; ".join(hunk_errors) or "No hunks matched"
                 status_notes.append(f"⚠ **Autopatch Rejected (`{p_file}`)**: {joined_err}")
                 return f"[⚠ Autopatch Rejected: `{p_file}` — {joined_err}]"
@@ -868,6 +812,135 @@ def execute_live_autopatches_in_text(
             return f"[⚠ Autopatch Error: `{p_file}` — {exc}]"
 
     cleaned = _IDLE_PATCH_PATTERN.sub(_run_patch, response_text).strip()
+
+    # Whole-file atomic gate across all [IDLE_PATCH] blocks in this call:
+    # if ANY block on `rel_file` failed, roll back `staged_fp` to `pre_call_snapshots[rel_file]`
+    # and never copy partial changes to LIVE_DIR.
+    import os as _os
+    import tempfile as _tempfile
+
+    for rel_f in sorted(failed_files):
+        prior_rec = pending_sync.pop(rel_f, None)
+        snap = pre_call_snapshots.get(rel_f)
+        if snap is not None and prior_rec is not None:
+            try:
+                prior_rec["staged_fp"].write_text(snap, encoding="utf-8")
+            except OSError:
+                pass
+        if prior_rec is not None:
+            status_notes.append(
+                f"⚠ **Atomic File Rollback (`{rel_f}`)**: Earlier staged block(s) for `{rel_f}` were rolled back because another block in the same turn failed validation."
+            )
+            for tok, m_pfile, _msum, _mh, _mtot in prior_rec["markers"]:
+                cleaned = cleaned.replace(
+                    tok,
+                    f"[⚠ Autopatch Rolled Back: `{m_pfile}` — sibling block on `{rel_f}` failed validation]",
+                )
+
+    for rel_file, rec in pending_sync.items():
+        staged_fp = rec["staged_fp"]
+        sandbox_root = rec["sandbox_root"]
+        source_repo_dir = rec["source_repo_dir"]
+        live_dir_root = rec["live_dir"]
+        last_msg = rec["last_msg"]
+        total_applied = rec["applied_hunk_count"]
+        total_hunks = rec["total_hunks"]
+        combined_sum = "; ".join(dict.fromkeys(rec["summaries"]))
+        mirror_dir = sandbox_root / "source_mirror"
+        if staged_fp.exists() and mirror_dir.exists():
+            try:
+                mirror_dst = mirror_dir / rel_file
+                mirror_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(staged_fp, mirror_dst)
+            except OSError:
+                pass
+
+        live_copy_err = ""
+        live_copy_skip = ""
+        live_synced = False
+        tmp_live: Path | None = None
+        try:
+            if not staged_fp.exists():
+                raise FileNotFoundError(f"Staged patch file not found: {staged_fp}")
+            live_dir = live_dir_root.resolve(strict=True)
+            if live_dir == source_repo_dir.resolve():
+                live_copy_skip = "live runtime is the source repository; live copy skipped"
+            else:
+                live_dst = live_dir / rel_file
+                live_dst.parent.mkdir(parents=True, exist_ok=True)
+                with _tempfile.NamedTemporaryFile(
+                    dir=live_dst.parent, prefix=".autopatch-", suffix=".tmp", delete=False
+                ) as tmp_file:
+                    tmp_live = Path(tmp_file.name)
+                shutil.copy2(staged_fp, tmp_live)
+                _os.replace(tmp_live, live_dst)
+                tmp_live = None
+                live_synced = True
+        except (OSError, RuntimeError) as cp_exc:
+            live_copy_err = f"{type(cp_exc).__name__}: {cp_exc}"
+        finally:
+            if tmp_live is not None:
+                try:
+                    tmp_live.unlink(missing_ok=True)
+                except OSError as cleanup_exc:
+                    live_copy_err = (
+                        f"{live_copy_err}; temp cleanup failed: {cleanup_exc}"
+                        if live_copy_err
+                        else f"Temp cleanup failed: {cleanup_exc}"
+                    )
+
+        if live_synced:
+            if rel_file not in applied_files:
+                applied_files.append(rel_file)
+            summaries.append(f"{combined_sum} ({total_applied}/{total_hunks} hunks)")
+            status_notes.append(
+                f"✓ **Verified & Applied to Live (`{rel_file}` — {total_applied}/{total_hunks} hunks)**: {last_msg}"
+            )
+            mail_subject = f"✅ Autopatch Staged & Synced to Live: {rel_file} ({total_applied}/{total_hunks} hunks)"
+            mail_location = (
+                f"Staged in Agent Sandbox ({staged_fp}) and atomically synced to Live runtime. "
+                f"Pending owner promotion to master E: repository and Git."
+            )
+            for tok, m_pfile, m_sum, mh, mtot in rec["markers"]:
+                cleaned = cleaned.replace(tok, f"[⚡ Autopatch Applied: `{rel_file}` — {m_sum} ({mh}/{mtot} hunks)]")
+        elif live_copy_err:
+            status_notes.append(
+                f"⚠ **Staged in Sandbox Only (`{rec['p_file']}` — Live copy error: {live_copy_err})**: {last_msg}"
+            )
+            mail_subject = f"⚠ Autopatch Staged Only (Live Copy Failed): {rec['p_file']} ({total_applied}/{total_hunks} hunks)"
+            mail_location = (
+                f"Staged in Agent Sandbox ({staged_fp}) ONLY. "
+                f"Live runtime copy FAILED ({live_copy_err}); live runtime was NOT updated."
+            )
+            for tok, m_pfile, _msum, _mh, _mtot in rec["markers"]:
+                cleaned = cleaned.replace(tok, f"[⚠ Autopatch Staged Only (Live Copy Failed): `{m_pfile}` — {live_copy_err}]")
+        else:
+            status_notes.append(
+                f"ℹ **Staged in Sandbox Only (`{rec['p_file']}` — {live_copy_skip})**: {last_msg}"
+            )
+            mail_subject = f"ℹ Autopatch Staged in Sandbox Only: {rec['p_file']} ({total_applied}/{total_hunks} hunks)"
+            mail_location = (
+                f"Staged in Agent Sandbox ({staged_fp}) ONLY ({live_copy_skip})."
+            )
+            for tok, m_pfile, _msum, _mh, _mtot in rec["markers"]:
+                cleaned = cleaned.replace(tok, f"[ℹ Autopatch Staged Only: `{m_pfile}` — {live_copy_skip}]")
+
+        if notify_mailbox:
+            try:
+                IdleMailboxStore().send_agent_email(
+                    sender=author,
+                    subject=mail_subject,
+                    body=(
+                        f"Summary: {combined_sum}\n"
+                        f"Verification: {last_msg}\n"
+                        f"Location: {mail_location}"
+                    ),
+                    link=Path(rec["p_file"]).name,
+                )
+            except Exception:
+                pass
+
+    cleaned = cleaned.strip()
     if status_notes:
         cleaned = f"{cleaned}\n\n---\n" + "\n".join(status_notes)
     summary_str = "; ".join(summaries)
