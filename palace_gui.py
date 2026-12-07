@@ -2632,6 +2632,9 @@ class ManageAIsDialog(QDialog):
         elif page_idx == p_idx('Agent Defaults') and hasattr(self, '_select_council_subpage'):
             self._select_council_subpage(0 if sub_idx is None else int(sub_idx))
         elif page_idx == p_idx('Profiles'):
+            refresh_provs = getattr(self, '_refresh_profile_provider_checkboxes', None)
+            if callable(refresh_provs):
+                refresh_provs()
             select_profiles = getattr(self, '_select_profiles_submode', None)
             if callable(select_profiles):
                 select_profiles(0 if sub_idx is None else int(sub_idx))
@@ -8502,18 +8505,17 @@ class ManageAIsDialog(QDialog):
         self._squad_prov_grid = prov_grid
         prov_grid.setSpacing(8)
         self.squad_provider_checks: dict[str, QCheckBox] = {}
-        configs = load_provider_configs(self.config_path)
-        all_prov_names = list(dict.fromkeys([*PROVIDER_CATALOG.keys(), *configs.keys()]))
-        for idx, pname in enumerate(all_prov_names):
-            disp = provider_display_name(pname)
-            ic = provider_icon(pname)
-            chk = QCheckBox(f'{ic} {disp}')
-            chk.setToolTip(f'Include {disp} in this Profile')
-            self.squad_provider_checks[pname] = chk
-            prov_grid.addWidget(chk, idx // 2, idx % 2)
         right_lay.addLayout(prov_grid)
         right_lay.addStretch(1)
-        split_row.addWidget(right_card, 1)
+        right_card.setMinimumWidth(0)
+        right_scroll = QScrollArea(w)
+        right_scroll.setObjectName('profileRightScroll')
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        right_scroll.setMinimumWidth(0)
+        right_scroll.setWidget(right_card)
+        split_row.addWidget(right_scroll, 1)
         lay.addLayout(split_row, 1)
 
         def _format_overrides(ov_map: dict[str, Any] | None) -> str:
@@ -8628,7 +8630,10 @@ class ManageAIsDialog(QDialog):
             for k, v in self._squads_data.items():
                 if not _visible_profile(v):
                     continue
-                cnt = len(v.get('providers') or [])
+                if self.squad_provider_checks:
+                    cnt = sum(1 for p in (v.get('providers') or []) if p in self.squad_provider_checks)
+                else:
+                    cnt = len(v.get('providers') or [])
                 it = QListWidgetItem(f'{v.get("label", k)} ({cnt} AIs)')
                 it.setData(Qt.ItemDataRole.UserRole, k)
                 it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled)
@@ -8755,10 +8760,12 @@ class ManageAIsDialog(QDialog):
             while new_key in self._squads_data:
                 new_key += '_'
             single = self._profiles_submode == 0
+            avail = list(self.squad_provider_checks.keys())
+            init_provs = avail[:1 if single else 2] if avail else (['gemini'] if single else ['gemini', 'openai'])
             self._squads_data[new_key] = {
                 'label': '✨ Custom Profile' if single else '✨ Custom Squad',
                 'profile_kind': 'single' if single else 'squad',
-                'providers': ['gemini'] if single else ['gemini', 'openai'],
+                'providers': init_provs,
                 'deliberation_rounds': 1 if single else 2,
                 'deliberate': not single,
                 'code_access': False,
@@ -8828,6 +8835,59 @@ class ManageAIsDialog(QDialog):
                 _save_current_squad_edits()
                 self._schedule_autosave()
 
+        def _configured_profile_provider_names() -> list[str]:
+            configs = load_provider_configs(self.config_path)
+            is_offscreen = os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
+            try:
+                creds = CredentialStore()
+            except Exception:
+                creds = None
+            out_names: list[str] = []
+            for pname in dict.fromkeys([*PROVIDER_CATALOG.keys(), *configs.keys()]):
+                cfg_p = configs.get(pname)
+                if not isinstance(cfg_p, dict) or not bool(cfg_p.get('enabled')):
+                    continue
+                if pname == 'ollama' or is_offscreen:
+                    out_names.append(pname)
+                elif creds is not None and bool((creds.get_api_key(pname) or '').strip()):
+                    out_names.append(pname)
+            return out_names
+
+        def _refresh_profile_provider_checkboxes():
+            while prov_grid.count():
+                ch_item = prov_grid.takeAt(0)
+                w_ch = ch_item.widget()
+                if w_ch is not None:
+                    w_ch.setParent(None)
+                    w_ch.deleteLater()
+            self.squad_provider_checks.clear()
+            configured = _configured_profile_provider_names()
+            if not configured:
+                empty_lbl = QLabel('No AI providers are configured yet — add an API key or enable Ollama in AI Providers first.')
+                empty_lbl.setObjectName('muted')
+                empty_lbl.setWordWrap(True)
+                prov_grid.addWidget(empty_lbl, 0, 0, 1, 2)
+            else:
+                sq_now = self._squads_data.get(self._active_squad_key, {}) if self._active_squad_key else {}
+                inc = set(sq_now.get('providers') or [])
+                prev_loading = self._loading_squad_ui
+                self._loading_squad_ui = True
+                try:
+                    for idx, pname in enumerate(configured):
+                        disp = provider_display_name(pname)
+                        ic = provider_icon(pname)
+                        chk = QCheckBox(f'{ic} {disp}')
+                        chk.setToolTip(f'Include {disp} in this Profile')
+                        chk.setChecked(pname in inc)
+                        chk.toggled.connect(_persist_profile_change)
+                        self.squad_provider_checks[pname] = chk
+                        prov_grid.addWidget(chk, idx // 2, idx % 2)
+                finally:
+                    self._loading_squad_ui = prev_loading
+
+        self._refresh_profile_provider_checkboxes = _refresh_profile_provider_checkboxes
+        _refresh_profile_provider_checkboxes()
+
         def _on_depth_combo_changed(_idx: int):
             if self._loading_squad_ui:
                 return
@@ -8863,8 +8923,6 @@ class ManageAIsDialog(QDialog):
         self.squad_timing_profile_combo.currentIndexChanged.connect(_persist_profile_change)
         self.squad_overrides_edit.textEdited.connect(_persist_profile_change)
         self.squad_code_check.toggled.connect(_persist_profile_change)
-        for chk in self.squad_provider_checks.values():
-            chk.toggled.connect(_persist_profile_change)
         add_sq_btn.clicked.connect(_add_new_squad)
         del_sq_btn.clicked.connect(_del_selected_squad)
         reset_sq_btn.clicked.connect(_restore_default_squads)
@@ -12137,7 +12195,7 @@ class PalaceWindow(QMainWindow):
         self.send_button.setObjectName('sendButton')
         self.send_button.setToolTip('Send message (Enter)')
         self.send_button.setFixedSize(30, 30)
-        self.send_button.clicked.connect(self.send_message)
+        self.send_button.clicked.connect(lambda _checked=False: self.send_message())
         controls.addWidget(self.send_button)
         card_layout.addLayout(controls)
         normal_lay.addWidget(composer_card)
@@ -12257,7 +12315,7 @@ class PalaceWindow(QMainWindow):
 
         self.idle_step_btn = QPushButton('↻ Step 1 Round')
         self.idle_step_btn.setToolTip('Trigger one immediate round of discussion')
-        self.idle_step_btn.clicked.connect(self.run_idle_exchange_step)
+        self.idle_step_btn.clicked.connect(lambda _checked=False: self.run_idle_exchange_step())
         self.idle_step_btn.setEnabled(False)
         idle_actions.addWidget(self.idle_step_btn)
 
@@ -16701,6 +16759,8 @@ class PalaceWindow(QMainWindow):
         self.run_idle_exchange_step(operator_message=txt)
 
     def run_idle_exchange_step(self, operator_message: str = ''):
+        if not isinstance(operator_message, str):
+            operator_message = ''
         if self.worker is not None:
             return
         if not self.idle_manager.is_idle_mode or self.idle_manager.status not in {'Active', 'Waiting', 'Paused'}:
@@ -22241,7 +22301,7 @@ class PalaceWindow(QMainWindow):
             items, errors = [], []
             for name in selected:
                 try:
-                    items.append(extract_attachment(name))
+                    items.append(extract_attachment(name, allow_remote_ocr=False))
                 except Exception as exc:
                     errors.append(f'{Path(name).name}: {exc}')
             return items, errors
@@ -22254,9 +22314,43 @@ class PalaceWindow(QMainWindow):
     @Slot(object)
     def files_ready(self, payload):
         items, errors = payload
-        for item in items:
+        consent_needed = [it for it in items if getattr(it, 'needs_ocr_consent', False)]
+        ready_items = [it for it in items if not getattr(it, 'needs_ocr_consent', False)]
+        for item in ready_items:
             self.attachments.append(item)
         self.refresh_attachments()
+        if consent_needed:
+            is_off = os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
+            approved_paths: list[Path] = []
+            for c_item in consent_needed:
+                sz_mb = (getattr(c_item, 'file_size_bytes', 0) or 0) / (1024 * 1024)
+                pages = int(getattr(c_item, 'page_count', 0) or 0)
+                if is_off:
+                    errors.append(f'{c_item.name}: Scanned PDF needs remote OCR consent.')
+                    continue
+                ans = QMessageBox.question(
+                    self,
+                    'Run Remote OCR on Scanned PDF?',
+                    f'{c_item.name} ({sz_mb:.1f} MB, {pages} page(s)) appears to be a scanned PDF with no selectable text.\n\n'
+                    'Run remote OCR (DeepSeek / Mistral) once and store the extracted text in your Memory Palace for future turns?',
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if ans == QMessageBox.StandardButton.Yes:
+                    approved_paths.append(c_item.path)
+            if approved_paths:
+                def _run_ocr():
+                    ocr_items, ocr_errs = [], []
+                    for ap in approved_paths:
+                        try:
+                            ocr_items.append(extract_attachment(ap, allow_remote_ocr=True))
+                        except Exception as exc:
+                            ocr_errs.append(f'{Path(ap).name}: {exc}')
+                    return ocr_items, ocr_errs
+                if self.worker is not None:
+                    self.files_ready(_run_ocr())
+                else:
+                    self.start_task(_run_ocr, self.files_ready, 'Running one-time OCR and caching to Memory Palace…')
         self.status_label.setText('Attachments ready. They are sent only when you press Send.')
         if errors:
             self.show_notice('\n'.join(errors))
@@ -23094,7 +23188,11 @@ class PalaceWindow(QMainWindow):
         question = self.composer.toPlainText().strip()
         if not question and self.attachments:
             has_img_att = any(getattr(a, 'kind', '') == 'image' for a in self.attachments)
-            question = 'What is in this picture?' if has_img_att else 'Please review the attached file(s).'
+            question = (
+                'Examine the attached image(s) thoroughly — describe what you see, transcribe any readable text (OCR), and ask what I would like to do with it.'
+                if has_img_att
+                else 'Examine the attached file(s) thoroughly — summarize what they contain and ask what I would like to do with them.'
+            )
         if not question:
             armed = not bool(getattr(self, '_parallel_armed', False))
             self._parallel_armed = armed
@@ -23121,21 +23219,24 @@ class PalaceWindow(QMainWindow):
             self.show_notice(str(exc))
             return
 
-        # Register uploaded image attachments into Memory Palace permanent media_assets
+        # Register uploaded attachments into Memory Palace permanent media_assets (with SHA-256)
         if self.attachments:
             try:
                 from memory_service import MemoryService
                 _mem_up = MemoryService(db_path=self._memory_db_path())
                 for _att_item in self.attachments:
-                    if getattr(_att_item, 'kind', '') == 'image' and getattr(_att_item, 'path', None):
-                        _ap = Path(str(_att_item.path))
-                        if _ap.is_file():
-                            _mem_up.register_media_asset(
-                                _ap,
-                                origin='upload',
-                                session_id=str(self.session_id or ''),
-                                title=getattr(_att_item, 'name', '') or _ap.name,
-                            )
+                    _att_p = getattr(_att_item, 'stored_path', None) or getattr(_att_item, 'path', None)
+                    if _att_p and Path(str(_att_p)).is_file():
+                        _ap = Path(str(_att_p))
+                        _akind = getattr(_att_item, 'kind', '')
+                        _mem_up.register_media_asset(
+                            _ap,
+                            origin='upload' if _akind == 'image' else 'document',
+                            session_id=str(self.session_id or ''),
+                            title=getattr(_att_item, 'name', '') or _ap.name,
+                            sha256=str(getattr(_att_item, 'sha256', '') or ''),
+                            extracted_text=(str(getattr(_att_item, 'text', '') or '') if _akind != 'image' else ''),
+                        )
             except Exception:
                 pass
 
@@ -23619,19 +23720,36 @@ class PalaceWindow(QMainWindow):
     @Slot()
     def queue_next_turn(self):
         question = self.composer.toPlainText().strip()
+        if not question and self.attachments:
+            has_img_att = any(getattr(a, 'kind', '') == 'image' for a in self.attachments)
+            question = (
+                'Examine the attached image(s) thoroughly — describe what you see, transcribe any readable text (OCR), and ask what I would like to do with it.'
+                if has_img_att
+                else 'Examine the attached file(s) thoroughly — summarize what they contain and ask what I would like to do with them.'
+            )
         if not question:
             self.show_notice('Type a command in the composer first, then choose Queue.')
             return
+        queued_text = question
+        if self.attachments:
+            try:
+                queued_text = compose_question(question, self.attachments, allow_unlimited=True)
+            except ValueError as exc:
+                self.show_notice(str(exc))
+                return
         if not hasattr(self, 'queued_prompts'):
             self.queued_prompts = []
         qid = uuid4().hex
         self.queued_prompts.append({
             'queue_id': qid,
-            'text': question,
+            'text': queued_text,
             'session_id': self.session_id,
         })
         self.composer.clear()
-        self.append_message('user', question, render=True, is_queued=True, queue_id=qid)
+        if self.attachments:
+            self.attachments = []
+            self.refresh_attachments()
+        self.append_message('user', queued_text, render=True, is_queued=True, queue_id=qid)
         self._refresh_busy_mode_controls()
         self.show_notice(f'⏳ Queued ({len(self.queued_prompts)}): "{question[:55]}" — will run automatically next.')
 
@@ -23930,6 +24048,8 @@ class PalaceWindow(QMainWindow):
 
     @Slot()
     def send_message(self, _from_queue_entry=None):
+        if isinstance(_from_queue_entry, bool):
+            _from_queue_entry = None
         queued_qid = ''
         target_session_id = self.session_id
         if _from_queue_entry is not None:
@@ -24017,7 +24137,11 @@ class PalaceWindow(QMainWindow):
             question = self.composer.toPlainText().strip()
         if not question and self.attachments:
             has_img_att = any(getattr(a, 'kind', '') == 'image' for a in self.attachments)
-            question = 'What is in this picture?' if has_img_att else 'Please review the attached file(s).'
+            question = (
+                'Examine the attached image(s) thoroughly — describe what you see, transcribe any readable text (OCR), and ask what I would like to do with it.'
+                if has_img_att
+                else 'Examine the attached file(s) thoroughly — summarize what they contain and ask what I would like to do with them.'
+            )
         if not question:
             self.status_label.setText('Enter a question or instructions for the attached files.')
             self.composer.setFocus()
@@ -24145,21 +24269,24 @@ class PalaceWindow(QMainWindow):
             self.show_notice(str(exc))
             return
 
-        # Register uploaded image attachments into Memory Palace permanent media_assets
+        # Register uploaded attachments into Memory Palace permanent media_assets (with SHA-256)
         if self.attachments:
             try:
                 from memory_service import MemoryService
                 _mem_up = MemoryService(db_path=self._memory_db_path())
                 for _att_item in self.attachments:
-                    if getattr(_att_item, 'kind', '') == 'image' and getattr(_att_item, 'path', None):
-                        _ap = Path(str(_att_item.path))
-                        if _ap.is_file():
-                            _mem_up.register_media_asset(
-                                _ap,
-                                origin='upload',
-                                session_id=str(target_session_id or ''),
-                                title=getattr(_att_item, 'name', '') or _ap.name,
-                            )
+                    _att_p = getattr(_att_item, 'stored_path', None) or getattr(_att_item, 'path', None)
+                    if _att_p and Path(str(_att_p)).is_file():
+                        _ap = Path(str(_att_p))
+                        _akind = getattr(_att_item, 'kind', '')
+                        _mem_up.register_media_asset(
+                            _ap,
+                            origin='upload' if _akind == 'image' else 'document',
+                            session_id=str(target_session_id or ''),
+                            title=getattr(_att_item, 'name', '') or _ap.name,
+                            sha256=str(getattr(_att_item, 'sha256', '') or ''),
+                            extracted_text=(str(getattr(_att_item, 'text', '') or '') if _akind != 'image' else ''),
+                        )
             except Exception:
                 pass
 
@@ -24802,18 +24929,33 @@ class PalaceWindow(QMainWindow):
                     )
             except Exception:
                 pass
-            def _trigger_autopatch_reboot():
-                if is_frozen_app() or not IS_DEVELOPER_EDITION:
-                    return
-                import subprocess, sys
-                wd_script = Path(__file__).with_name('palace_watchdog.py')
-                if wd_script.exists():
-                    subprocess.Popen(
-                        [sys.executable, str(wd_script), '--skip-tests', '--summary', ap_sum or 'Normal Mode /autopatch'],
-                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-                    )
             if not is_frozen_app() and IS_DEVELOPER_EDITION:
-                QTimer.singleShot(1500, _trigger_autopatch_reboot)
+                QTimer.singleShot(1500, lambda s=ap_sum: self._schedule_autopatch_watchdog_reboot(s))
+
+    def _schedule_autopatch_watchdog_reboot(self, summary: str = ''):
+        """Spawn detached watchdog to hot-reboot and close this instance so QLocalServer releases immediately."""
+        if is_frozen_app() or not IS_DEVELOPER_EDITION:
+            return
+        import subprocess, sys
+        wd_script = Path(__file__).with_name('palace_watchdog.py')
+        if wd_script.exists():
+            flags = (
+                getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                | getattr(subprocess, 'DETACHED_PROCESS', 0)
+                | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+            )
+            subprocess.Popen(
+                [sys.executable, str(wd_script), '--skip-tests', '--summary', summary or 'Normal Mode /autopatch'],
+                creationflags=flags,
+                close_fds=True,
+            )
+            def _quit_for_reboot():
+                self._force_quit = True
+                self.close()
+                app_inst = QApplication.instance()
+                if app_inst is not None:
+                    app_inst.quit()
+            QTimer.singleShot(250, _quit_for_reboot)
 
     def show_desktop_toast(self, title: str, message: str):
         try:
@@ -25236,18 +25378,8 @@ class PalaceWindow(QMainWindow):
                     )
             except Exception:
                 pass
-            def _trigger_autopatch_reboot():
-                if is_frozen_app() or not IS_DEVELOPER_EDITION:
-                    return
-                import subprocess, sys
-                wd_script = Path(__file__).with_name('palace_watchdog.py')
-                if wd_script.exists():
-                    subprocess.Popen(
-                        [sys.executable, str(wd_script), '--skip-tests', '--summary', ap_sum or 'Normal Mode /autopatch'],
-                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-                    )
             if not is_frozen_app() and IS_DEVELOPER_EDITION:
-                QTimer.singleShot(1500, _trigger_autopatch_reboot)
+                QTimer.singleShot(1500, lambda s=ap_sum: self._schedule_autopatch_watchdog_reboot(s))
         self.refresh_projects()
         self.refresh_sessions()
         self._sync_sidebar_working_indicator()

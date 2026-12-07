@@ -48,7 +48,7 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(item.truncated)
         self.assertEqual(item.text, 'é' * MAX_TEXT_CHARS)
         prompt = compose_question('Summarise', [item])
-        self.assertIn('first 24,000 characters only', prompt)
+        self.assertIn(f'first {MAX_TEXT_CHARS:,} characters only', prompt)
         self.assertNotIn(str(self.root), prompt)
         with self.assertRaises(ValueError):
             compose_question('Question', [item] * 3)
@@ -1344,7 +1344,7 @@ class WindowTests(unittest.TestCase):
         from palace_config import FAIRYBREAD_VERSION, bump_minor_letter_version
         from search_service import is_terse_patch_confirmation, parse_turn_commands
 
-        self.assertEqual(FAIRYBREAD_VERSION, '0.96e')
+        self.assertEqual(FAIRYBREAD_VERSION, '0.96f')
         gui_src = Path(__file__).with_name('palace_gui.py').read_text(encoding='utf-8')
         self.assertIn('Proprietary Source-Available Donationware (NOT Open Source)', gui_src)
         self.assertNotIn('open-source', gui_src.lower())

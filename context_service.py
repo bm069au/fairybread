@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -71,6 +72,32 @@ def normalize_message_entry(
         normalized["contributors"] = []
     normalized.setdefault("timestamp", "")
     return normalized
+
+
+def _compact_historical_attachments(content: str) -> str:
+    """Compact previously-sent attachment text dumps into 1-line stubs so files are read once."""
+    marker = "ATTACHED FILE EXCERPTS (user-provided reference material):"
+    if not content or marker not in content:
+        return content
+    head, tail = content.split(marker, 1)
+    head = head.rstrip()
+    stubs: list[str] = []
+    ocr_markers = re.findall(r"\[MEMORY_PALACE_OCR\s+[^\]]+\]", tail)
+    metas = list(re.finditer(r"\[ATTACHED_FILE_META\s+([^\]]+)\]", tail))
+    if metas:
+        for raw_m in metas:
+            raw_attrs = raw_m.group(1) or ""
+            attrs = dict(re.findall(r'([a-z0-9_]+)\s*=\s*"([^"]*)"', raw_attrs, flags=re.IGNORECASE))
+            name = attrs.get("name") or "file"
+            kind = attrs.get("kind") or "file"
+            stored = attrs.get("stored") or ""
+            stored_bit = f", stored: {stored}" if stored else ""
+            stubs.append(f"{raw_m.group(0)}\n[Previously attached & read once: {name} ({kind}{stored_bit})]")
+    else:
+        for m in re.finditer(r"(?m)^File:\s+([^\r\n\[]+)", tail):
+            stubs.append(f"[Previously attached & read once: {m.group(1).strip()}]")
+    parts = [p for p in [head, "\n".join(stubs), "\n".join(ocr_markers)] if p]
+    return "\n\n".join(parts)
 
 
 class ContextService:
@@ -374,10 +401,15 @@ class ContextService:
                 if available <= len(prefix):
                     hit_budget = True
                     break
-                text = prefix + entry["content"]
+                raw_content = (
+                    _compact_historical_attachments(entry["content"])
+                    if entry["role"] == "user"
+                    else entry["content"]
+                )
+                text = prefix + raw_content
                 clipped = len(text) > available
                 if clipped:
-                    text = prefix + entry["content"][:available - len(prefix)]
+                    text = prefix + raw_content[:available - len(prefix)]
                 entries.append(text)
                 remaining -= separator + len(text)
                 if clipped or remaining <= 0:

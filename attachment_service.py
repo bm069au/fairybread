@@ -1,10 +1,12 @@
-"""Local text and image attachment extraction. Original files are never modified or uploaded."""
+"""Local text and image attachment extraction. Original files are never modified or uploaded blindly."""
 import base64
 from dataclasses import dataclass
 import hashlib
+import io
 import os
 from pathlib import Path
-import shutil
+import re
+import uuid
 
 
 def get_uploaded_files_dir() -> Path:
@@ -17,6 +19,14 @@ def get_uploaded_files_dir() -> Path:
     return base
 
 
+def _hash_file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _archive_uploaded_bytes(raw: bytes, original_name: str) -> Path | None:
     try:
         up_dir = get_uploaded_files_dir()
@@ -26,7 +36,7 @@ def _archive_uploaded_bytes(raw: bytes, original_name: str) -> Path | None:
         suffix = Path(safe_name).suffix or ".bin"
         dest = up_dir / f"{stem}_{digest}{suffix}"
         if not dest.exists():
-            tmp_path = dest.with_name(dest.name + ".tmp")
+            tmp_path = dest.with_name(f"{dest.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
             try:
                 with tmp_path.open("wb") as fh:
                     fh.write(raw)
@@ -44,9 +54,45 @@ def _archive_uploaded_bytes(raw: bytes, original_name: str) -> Path | None:
         return None
 
 
-MAX_FILE_BYTES = 8 * 1024 * 1024
-MAX_TEXT_CHARS = 24000
-MAX_TOTAL_CHARS = 48000
+def _archive_uploaded_file_stream(src: Path, original_name: str, *, max_archive_bytes: int = 150 * 1024 * 1024) -> tuple[Path | None, str]:
+    """Compute full SHA-256 and stream-copy untouched file to uploaded_files/ without loading into RAM."""
+    try:
+        digest_full = _hash_file_sha256(src)
+        file_sz = src.stat().st_size
+        if file_sz > max_archive_bytes:
+            # Keep huge files referenced directly on disk instead of duplicating 200+ MB
+            return src, digest_full
+        up_dir = get_uploaded_files_dir()
+        safe_name = Path(original_name or src.name or "uploaded_file").name
+        stem = Path(safe_name).stem[:48]
+        suffix = Path(safe_name).suffix or ".bin"
+        dest = up_dir / f"{stem}_{digest_full[:8]}{suffix}"
+        if not dest.exists():
+            tmp_path = dest.with_name(f"{dest.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+            try:
+                with src.open("rb") as rfh, tmp_path.open("wb") as wfh:
+                    for chunk in iter(lambda: rfh.read(1024 * 1024), b""):
+                        wfh.write(chunk)
+                    wfh.flush()
+                    os.fsync(wfh.fileno())
+                os.replace(str(tmp_path), str(dest))
+            finally:
+                if tmp_path.exists():
+                    try:
+                        tmp_path.unlink()
+                    except OSError:
+                        pass
+        return dest, digest_full
+    except OSError:
+        return None, ""
+
+
+MAX_PDF_BYTES = 512 * 1024 * 1024
+MAX_TEXT_BYTES = 256 * 1024 * 1024
+MAX_DOCX_BYTES = 100 * 1024 * 1024
+MAX_FILE_BYTES = MAX_PDF_BYTES
+MAX_TEXT_CHARS = 120_000
+MAX_TOTAL_CHARS = 240_000
 TEXT_EXTENSIONS = {
     '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml',
     '.xml', '.html', '.css', '.js', '.ts', '.tsx', '.jsx', '.py', '.ps1',
@@ -55,6 +101,15 @@ TEXT_EXTENSIONS = {
 }
 IMAGE_EXTENSIONS = {
     '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp',
+}
+
+_EXT_MIME_MAP = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.bmp': 'image/bmp',
 }
 
 
@@ -67,6 +122,11 @@ class Attachment:
     mime_type: str = "text/plain"
     image_base64: str = ""
     stored_path: Path | None = None
+    sha256: str = ""
+    needs_ocr_consent: bool = False
+    page_count: int = 0
+    file_size_bytes: int = 0
+    cached_ocr_asset_id: str = ""
 
     @property
     def name(self):
@@ -95,27 +155,240 @@ def _detect_valid_image(raw: bytes) -> tuple[str, int, int] | None:
     return None
 
 
+def _inspect_image_file_header(path: Path) -> tuple[str, int, int] | None:
+    """Validate an image on disk without reading the whole file into RAM."""
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(64)
+    except OSError:
+        return None
+    hdr_info = _detect_valid_image(head)
+    width = hdr_info[1] if hdr_info else 0
+    height = hdr_info[2] if hdr_info else 0
+    mime_type = hdr_info[0] if hdr_info else ""
+    try:
+        from PIL import Image
+        Image.MAX_IMAGE_PIXELS = 250_000_000
+        with Image.open(path) as img:
+            width, height = img.size
+            fmt = (img.format or "").upper()
+            fmt_map = {
+                "PNG": "image/png",
+                "JPEG": "image/jpeg",
+                "JPG": "image/jpeg",
+                "WEBP": "image/webp",
+                "GIF": "image/gif",
+                "BMP": "image/bmp",
+            }
+            if fmt in fmt_map:
+                mime_type = fmt_map[fmt]
+    except Exception:
+        pass
+    if not mime_type:
+        try:
+            from PySide6.QtGui import QImageReader
+            reader = QImageReader(str(path))
+            if reader.canRead():
+                sz = reader.size()
+                fmt_b = bytes(reader.format()).decode("ascii", errors="ignore").lower()
+                width = max(width, sz.width() if sz.isValid() else 0)
+                height = max(height, sz.height() if sz.isValid() else 0)
+                mime_type = _EXT_MIME_MAP.get(f".{fmt_b}", mime_type or "image/png")
+        except Exception:
+            pass
+    if not mime_type:
+        return None
+    return (mime_type, width, height)
+
+
+def prepare_image_bytes_for_vision_api(
+    path: str | Path,
+    *,
+    max_bytes: int = 12 * 1024 * 1024,
+    max_dim: int = 4096,
+) -> tuple[bytes, str]:
+    """Return raw master bytes when within transport limits, else a high-detail fitted JPEG copy."""
+    p = Path(path)
+    default_mime = _EXT_MIME_MAP.get(p.suffix.lower(), "image/jpeg")
+    sz = p.stat().st_size
+    if sz <= max_bytes:
+        try:
+            from PIL import Image
+            Image.MAX_IMAGE_PIXELS = 250_000_000
+            with Image.open(p) as im:
+                if max(im.size) <= max_dim:
+                    return p.read_bytes(), default_mime
+        except Exception:
+            try:
+                from PySide6.QtGui import QImageReader
+                rdr = QImageReader(str(p))
+                isz = rdr.size()
+                if isz.isValid() and max(isz.width(), isz.height()) <= max_dim:
+                    return p.read_bytes(), default_mime
+                if not isz.isValid():
+                    return p.read_bytes(), default_mime
+            except Exception:
+                return p.read_bytes(), default_mime
+
+    try:
+        from PIL import Image, ImageOps
+        Image.MAX_IMAGE_PIXELS = 250_000_000
+        with Image.open(p) as raw_im:
+            im = ImageOps.exif_transpose(raw_im)
+            if max(im.size) > max_dim:
+                im = im.copy()
+                im.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+            has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+            if has_alpha or im.mode not in ("RGB", "L"):
+                rgba = im.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[-1])
+                im = bg
+            elif im.mode == "L":
+                im = im.convert("RGB")
+            cur = im
+            for _ in range(4):
+                for q in (92, 85, 78, 70):
+                    buf = io.BytesIO()
+                    cur.save(buf, format="JPEG", quality=q, optimize=True)
+                    data = buf.getvalue()
+                    if len(data) <= max_bytes:
+                        return data, "image/jpeg"
+                nw = max(512, int(cur.width * 0.75))
+                nh = max(512, int(cur.height * 0.75))
+                cur = cur.resize((nw, nh), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            cur.save(buf, format="JPEG", quality=68)
+            return buf.getvalue(), "image/jpeg"
+    except Exception:
+        pass
+
+    try:
+        from PySide6.QtCore import QBuffer, QIODevice, Qt
+        from PySide6.QtGui import QColor, QImage, QPainter
+        qimg = QImage(str(p))
+        if not qimg.isNull():
+            if max(qimg.width(), qimg.height()) > max_dim:
+                qimg = qimg.scaled(max_dim, max_dim, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            if qimg.hasAlphaChannel():
+                flat = QImage(qimg.size(), QImage.Format.Format_RGB32)
+                flat.fill(QColor(255, 255, 255))
+                painter = QPainter(flat)
+                painter.drawImage(0, 0, qimg)
+                painter.end()
+                qimg = flat
+            cur = qimg
+            for _ in range(4):
+                for q in (92, 85, 78, 70):
+                    qbuf = QBuffer()
+                    qbuf.open(QIODevice.OpenModeFlag.WriteOnly)
+                    ok = cur.save(qbuf, "JPEG", q)
+                    raw_out = bytes(qbuf.data())
+                    qbuf.close()
+                    if ok and raw_out and len(raw_out) <= max_bytes:
+                        return raw_out, "image/jpeg"
+                nw = max(256, int(cur.width() * 0.75))
+                nh = max(256, int(cur.height() * 0.75))
+                cur = cur.scaled(nw, nh, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            qbuf = QBuffer()
+            qbuf.open(QIODevice.OpenModeFlag.WriteOnly)
+            if cur.save(qbuf, "JPEG", 68):
+                raw_out = bytes(qbuf.data())
+                qbuf.close()
+                if raw_out:
+                    return raw_out, "image/jpeg"
+            qbuf.close()
+    except Exception:
+        pass
+    return p.read_bytes(), default_mime
+
+
+def _lookup_cached_ocr_by_sha256(sha256: str, memory_service=None) -> tuple[str, str]:
+    """Return (asset_id, extracted_text) if Memory Palace already holds OCR/scrape for this SHA-256."""
+    clean_sha = str(sha256 or "").strip().lower()
+    if not clean_sha:
+        return "", ""
+    try:
+        ms = memory_service
+        if ms is None:
+            if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+                return "", ""
+            from memory_service import MemoryService
+            ms = MemoryService()
+        fn = getattr(ms, "find_media_asset_by_sha256", None)
+        if not callable(fn):
+            return "", ""
+        rec = fn(clean_sha)
+        if not isinstance(rec, dict):
+            return "", ""
+        ext = str(rec.get("extracted_text") or "").strip()
+        aid = str(rec.get("asset_id") or "").strip()
+        if ext and aid:
+            return aid, ext
+    except Exception:
+        pass
+    return "", ""
+
+
+def _store_ocr_in_memory_palace(
+    *,
+    file_path: Path,
+    origin: str,
+    title: str,
+    extracted_text: str,
+    sha256: str,
+    memory_service=None,
+) -> str:
+    if not str(extracted_text or "").strip():
+        return ""
+    try:
+        ms = memory_service
+        if ms is None:
+            if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+                return ""
+            from memory_service import MemoryService
+            ms = MemoryService()
+        reg_fn = getattr(ms, "register_media_asset", None)
+        if not callable(reg_fn):
+            return ""
+        return str(
+            reg_fn(
+                file_path,
+                origin=origin,
+                title=title,
+                extracted_text=extracted_text,
+                sha256=sha256,
+            )
+            or ""
+        )
+    except Exception:
+        return ""
+
+
 def attachment_from_image_bytes(raw: bytes, filename: str = "clipboard-image.png") -> Attachment:
-    if not raw or len(raw) > MAX_FILE_BYTES:
-        raise ValueError('Image must be non-empty and 8 MB or smaller.')
+    if not raw:
+        raise ValueError('Image must be non-empty.')
     info = _detect_valid_image(raw)
     if info is None:
         raise ValueError('This image file is damaged or not in a supported image format.')
     mime_type, width, height = info
     dims = f' ({width}x{height} px)' if width and height else ''
-    b64 = base64.b64encode(raw).decode('ascii')
-    summary = (
-        f'[Attached Image: {filename}{dims}, {mime_type}, {len(raw):,} bytes]'
-    )
+    digest = hashlib.sha256(raw).hexdigest()
     stored = _archive_uploaded_bytes(raw, filename)
+    cached_aid, cached_txt = _lookup_cached_ocr_by_sha256(digest)
+    cache_note = f' · cached OCR {cached_aid} in Memory Palace' if cached_aid else ''
+    summary = f'[Attached Image: {filename}{dims}, {mime_type}, {len(raw):,} bytes{cache_note}]'
     return Attachment(
         path=Path(filename),
         text=summary,
         truncated=False,
         kind="image",
         mime_type=mime_type,
-        image_base64=b64,
+        image_base64="",
         stored_path=stored,
+        sha256=digest,
+        file_size_bytes=len(raw),
+        cached_ocr_asset_id=cached_aid,
     )
 
 
@@ -199,93 +472,153 @@ def _ocr_scanned_pdf_with_mistral(
         return ""
 
 
-def extract_attachment(path: str | Path, *, credential_store=None) -> Attachment:
+def extract_attachment(
+    path: str | Path,
+    *,
+    credential_store=None,
+    allow_remote_ocr: bool | None = None,
+    memory_service=None,
+) -> Attachment:
     path = Path(path).resolve(strict=True)
     if not path.is_file():
         raise ValueError('Choose a file, not a folder.')
-    if path.stat().st_size > MAX_FILE_BYTES:
-        raise ValueError('Files must be 8 MB or smaller.')
-    raw_all = path.read_bytes()
-    stored_copy = _archive_uploaded_bytes(raw_all, path.name)
+    file_sz = path.stat().st_size
     suffix = path.suffix.lower()
+
     if suffix in IMAGE_EXTENSIONS:
-        raw = raw_all
-        # Ensure sRGB and 300 DPI metadata if processed via Pillow
-        try:
-            import io
-            from PIL import Image
-            img = Image.open(io.BytesIO(raw))
-            if img.mode not in ('RGB', 'RGBA'):
-                img = img.convert('RGB')
-            out_io = io.BytesIO()
-            save_kwargs = {'dpi': (300, 300)}
-            if 'icc_profile' in img.info:
-                save_kwargs['icc_profile'] = img.info['icc_profile']
-            elif 'sRGB' not in getattr(img, 'text', {}):
-                pass # Pillow default handles standard sRGB container
-            format_name = img.format if img.format in ('PNG', 'JPEG', 'WEBP') else 'PNG'
-            if format_name == 'JPEG':
-                save_kwargs['quality'] = 95
-            img.save(out_io, format=format_name, **save_kwargs)
-            raw = out_io.getvalue()
-        except Exception:
-            pass # Fall back to raw bytes if PIL processing encounters non-standard frames
-        info = _detect_valid_image(raw)
+        if file_sz <= 0:
+            raise ValueError('This file is not a valid image.')
+        info = _inspect_image_file_header(path)
         if info is None:
             raise ValueError('This file is not a valid image.')
+        stored_copy, digest = _archive_uploaded_file_stream(path, path.name, max_archive_bytes=512 * 1024 * 1024)
         mime_type, width, height = info
         dims = f' ({width}x{height} px)' if width and height else ''
-        b64 = base64.b64encode(raw).decode('ascii')
-        summary = f'[Attached Image: {path.name}{dims}, {mime_type}, {len(raw):,} bytes]'
+        cached_aid, cached_txt = _lookup_cached_ocr_by_sha256(digest, memory_service=memory_service)
+        cache_note = f' · cached OCR {cached_aid} in Memory Palace' if cached_aid else ''
+        summary = f'[Attached Image: {path.name}{dims}, {mime_type}, {file_sz:,} bytes{cache_note}]'
         return Attachment(
             path=path,
             text=summary,
             truncated=False,
             kind="image",
             mime_type=mime_type,
-            image_base64=b64,
-            stored_path=stored_copy,
+            image_base64="",
+            stored_path=stored_copy or path,
+            sha256=digest,
+            file_size_bytes=file_sz,
+            cached_ocr_asset_id=cached_aid,
         )
+
     if suffix in TEXT_EXTENSIONS:
-        raw = raw_all
+        if file_sz > MAX_TEXT_BYTES:
+            raise ValueError('Text/log files must be 256 MB or smaller.')
+        read_limit = min(file_sz, MAX_TEXT_CHARS * 4 + 8192)
+        with path.open("rb") as fh:
+            raw = fh.read(read_limit)
         if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
-            text = raw.decode('utf-16')
+            text = raw.decode('utf-16', errors='replace')
         else:
-            text = raw.decode('utf-8-sig')
+            text = raw.decode('utf-8-sig', errors='replace')
         if '\x00' in text:
             raise ValueError('This appears to be a binary file, not readable text.')
-    elif suffix == '.pdf':
+        stored_copy, digest = _archive_uploaded_file_stream(path, path.name, max_archive_bytes=50 * 1024 * 1024)
+        if not text.strip():
+            raise ValueError('No readable text found in this file.')
+        was_truncated = (file_sz > read_limit) or (len(text) > MAX_TEXT_CHARS)
+        return Attachment(
+            path,
+            text[:MAX_TEXT_CHARS],
+            was_truncated,
+            stored_path=stored_copy,
+            sha256=digest,
+            file_size_bytes=file_sz,
+        )
+
+    if suffix == '.pdf':
+        if file_sz > MAX_PDF_BYTES:
+            raise ValueError('PDF files must be 512 MB or smaller.')
         from pypdf import PdfReader
         reader = PdfReader(str(path))
         if reader.is_encrypted:
             raise ValueError('Password-protected PDFs are not supported.')
+        num_pages = len(reader.pages)
         pieces = []
         count = 0
         for page in reader.pages:
             part = page.extract_text() or ''
+            room = MAX_TEXT_CHARS - count
+            if room <= 0:
+                break
+            if len(part) > room:
+                pieces.append(part[:room])
+                count += room
+                break
             pieces.append(part)
             count += len(part) + 2
-            if count > MAX_TEXT_CHARS:
-                break
         text = '\n\n'.join(pieces)
+        stored_copy, digest = _archive_uploaded_file_stream(path, path.name, max_archive_bytes=50 * 1024 * 1024)
+        cached_aid = ""
         if not text.strip():
-            ocr_txt = _ocr_scanned_pdf_with_deepseek(
-                raw_all,
-                filename=path.name,
-                credential_store=credential_store,
-            )
-            if not ocr_txt.strip():
-                ocr_txt = _ocr_scanned_pdf_with_mistral(raw_all, credential_store=credential_store)
-            if ocr_txt.strip():
-                text = ocr_txt
-    elif suffix == '.docx':
+            cached_aid, cached_txt = _lookup_cached_ocr_by_sha256(digest, memory_service=memory_service)
+            if cached_txt:
+                text = cached_txt
+            elif allow_remote_ocr is False:
+                return Attachment(
+                    path=path,
+                    text=f"[Scanned PDF ({num_pages} page(s), {file_sz:,} bytes) — awaiting your consent for remote OCR]",
+                    truncated=False,
+                    kind="document",
+                    mime_type="application/pdf",
+                    stored_path=stored_copy,
+                    sha256=digest,
+                    needs_ocr_consent=True,
+                    page_count=num_pages,
+                    file_size_bytes=file_sz,
+                )
+            else:
+                raw_all = path.read_bytes()
+                ocr_txt = _ocr_scanned_pdf_with_deepseek(
+                    raw_all,
+                    filename=path.name,
+                    credential_store=credential_store,
+                )
+                if not ocr_txt.strip():
+                    ocr_txt = _ocr_scanned_pdf_with_mistral(raw_all, credential_store=credential_store)
+                if ocr_txt.strip():
+                    text = ocr_txt
+                    cached_aid = _store_ocr_in_memory_palace(
+                        file_path=stored_copy or path,
+                        origin="document",
+                        title=path.name,
+                        extracted_text=ocr_txt,
+                        sha256=digest,
+                        memory_service=memory_service,
+                    )
+        if not text.strip():
+            raise ValueError('No readable text found. Scanned pages need OCR (connect a DeepSeek or Mistral API key with active billing for automatic OCR).')
+        return Attachment(
+            path,
+            text[:MAX_TEXT_CHARS],
+            len(text) > MAX_TEXT_CHARS,
+            mime_type="application/pdf",
+            stored_path=stored_copy,
+            sha256=digest,
+            page_count=num_pages,
+            file_size_bytes=file_sz,
+            cached_ocr_asset_id=cached_aid,
+        )
+
+    if suffix == '.docx':
+        if file_sz > MAX_DOCX_BYTES:
+            raise ValueError('Word documents must be 100 MB or smaller.')
         from zipfile import ZipFile
         from docx import Document
         with ZipFile(path) as archive:
-            if sum(info.file_size for info in archive.infolist()) > 32 * 1024 * 1024:
+            if sum(info.file_size for info in archive.infolist()) > 256 * 1024 * 1024:
                 raise ValueError('This Word document expands beyond the supported size.')
+        stored_copy, digest = _archive_uploaded_file_stream(path, path.name, max_archive_bytes=50 * 1024 * 1024)
         document = Document(path)
-        # Preserve the document's paragraph/table ordering.
         from docx.table import Table
         from docx.text.paragraph import Paragraph
         pieces = []
@@ -295,11 +628,18 @@ def extract_attachment(path: str | Path, *, credential_store=None) -> Attachment
             elif isinstance(block, Table):
                 pieces.extend(' | '.join(cell.text for cell in row.cells) for row in block.rows)
         text = '\n'.join(pieces)
-    else:
-        raise ValueError('Supported: text/code, PDF with selectable text, Word .docx, and standard images (.png, .jpg, .webp, .gif, .bmp).')
-    if not text.strip():
-        raise ValueError('No readable text found. Scanned pages need OCR (connect a DeepSeek or Mistral API key with active billing for automatic OCR).')
-    return Attachment(path, text[:MAX_TEXT_CHARS], len(text) > MAX_TEXT_CHARS, stored_path=stored_copy)
+        if not text.strip():
+            raise ValueError('No readable text found in this document.')
+        return Attachment(
+            path,
+            text[:MAX_TEXT_CHARS],
+            len(text) > MAX_TEXT_CHARS,
+            stored_path=stored_copy,
+            sha256=digest,
+            file_size_bytes=file_sz,
+        )
+
+    raise ValueError('Supported: text/code, PDF, Word .docx, and standard images (.png, .jpg, .webp, .gif, .bmp).')
 
 
 def compose_question(question: str, attachments: list[Attachment], allow_unlimited: bool = False) -> str:
@@ -311,10 +651,19 @@ def compose_question(question: str, attachments: list[Attachment], allow_unlimit
         )
     parts = [question, 'ATTACHED FILE EXCERPTS (user-provided reference material):']
     for item in attachments:
-        note = ' [first 24,000 characters only]' if item.truncated else ''
+        note = f' [first {MAX_TEXT_CHARS:,} characters only]' if item.truncated else ''
         stored_name = item.stored_path.name if item.stored_path is not None else ''
-        meta_tag = f'[ATTACHED_FILE_META kind="{item.kind}" name="{item.name}" stored="{stored_name}"]\n'
-        parts.append(f'{meta_tag}File: {item.name}{note}\n{item.text}')
+        sha_short = (getattr(item, 'sha256', '') or '')[:16]
+        ocr_aid = getattr(item, 'cached_ocr_asset_id', '') or ''
+        sha_attr = f' sha256="{sha_short}"' if sha_short else ''
+        ocr_attr = f' ocr_asset_id="{ocr_aid}"' if ocr_aid else ''
+        meta_tag = f'[ATTACHED_FILE_META kind="{item.kind}" name="{item.name}" stored="{stored_name}"{sha_attr}{ocr_attr}]\n'
+        marker_line = (
+            f'[MEMORY_PALACE_OCR asset_id="{ocr_aid}" sha256="{sha_short}" file="{item.name}"]\n'
+            if ocr_aid
+            else ''
+        )
+        parts.append(f'{meta_tag}{marker_line}File: {item.name}{note}\n{item.text}')
     return '\n\n'.join(parts)
 
 
@@ -330,9 +679,14 @@ def parse_user_message_attachments(content: str) -> tuple[str, list[dict[str, st
     attachments_out: list[dict[str, str]] = []
     seen_names: set[str] = set()
 
-    import re
-    for m in re.finditer(r'\[ATTACHED_FILE_META\s+kind="([^"]+)"\s+name="([^"]+)"\s+stored="([^"]*)"\]', tail):
-        kind, name, stored_name = m.group(1), m.group(2), m.group(3)
+    for m in re.finditer(r'\[ATTACHED_FILE_META\s+([^\]]+)\]', tail):
+        raw_attrs = m.group(1) or ''
+        attrs = dict(re.findall(r'([a-z0-9_]+)\s*=\s*"([^"]*)"', raw_attrs, flags=re.IGNORECASE))
+        kind = attrs.get('kind', '')
+        name = attrs.get('name', '')
+        stored_name = attrs.get('stored', '')
+        if not name and not stored_name:
+            continue
         resolved = (up_dir / stored_name) if stored_name else None
         if (resolved is None or not resolved.exists()) and name:
             p_name = Path(name)
@@ -344,13 +698,14 @@ def parse_user_message_attachments(content: str) -> tuple[str, list[dict[str, st
             if candidates:
                 resolved = candidates[0]
         attachments_out.append({
-            "kind": kind,
+            "kind": kind or "text",
             "name": name,
             "path": str(resolved) if (resolved and resolved.exists()) else "",
         })
-        seen_names.add(name)
+        if name:
+            seen_names.add(name)
 
-    for m in re.finditer(r'(?m)^File:\s+([^\r\n\[]+?)(?:\s+\[first 24,000 characters only\])?\s*$', tail):
+    for m in re.finditer(r'(?m)^File:\s+([^\r\n\[]+?)(?:\s+\[first [\d,]+ characters only\])?\s*$', tail):
         fname = m.group(1).strip()
         if not fname or fname in seen_names:
             continue
@@ -373,4 +728,3 @@ def parse_user_message_attachments(content: str) -> tuple[str, list[dict[str, st
         seen_names.add(fname)
 
     return clean_text, attachments_out
-

@@ -1,3 +1,22 @@
+# Fairybread — v0.96f Unified Release (Win_x64) Changelog
+**Release Date:** 2026-12-07
+**Version:** `0.96f` (`0.96.6.0`)
+
+## Summary of Changes in `v0.96f`
+1. **Pink `↑` Send Button & Idle Step `bool` Signal Guard (`palace_gui.py`):**
+   - Normalized `bool` emitted by Qt's `QPushButton.clicked` signal inside `send_message()` and `run_idle_exchange_step()` and wrapped button signals cleanly so clicking `↑` behaves identically to pressing `Enter`.
+2. **`/autopatch` Approval-Gate Enforcement, In-App Hot-Reboot Deadlock Fix & Clean `last_known_good` Rollback (`search_service.py`, `orchestrator.py`, `palace_watchdog.py`, `idle_service.py`, `palace_gui.py`):**
+   - Enforced explicit pre-patch review/approval clauses (`present ... before patching`, `wait for approval`) even when `/autopatch` is used, blocking automated Lead-Coder fallback execution when paused for approval.
+   - Removed the `parent_pid` exclusion deadlock in `_stop_existing_palace_gui()`, detached watchdog spawn with clean window shutdown (`QLocalServer` release), and preserved pre-patch `last_known_good` snapshots via `_lkg_pre_patch.json`.
+   - Added natural-language multi-sentence approval recognition (`is_natural_patch_approval`) plus a structural `⚠ Reality Check` footer whenever zero files are modified on disk, and tightened `find_high_confidence_local_recall` to avoid follow-up hijacks.
+3. **Unlimited Streamed Attachments & Write-Once SHA-256 Memory Palace OCR (`attachment_service.py`, `memory_service.py`, `context_service.py`, `orchestrator.py`, `palace_theme.py`, `gemini_provider.py`, `openai_provider.py`, `mistral_provider.py`, `palace_gui.py`):**
+   - Removed the artificial 8 MB cap on images, raised per-type streamed limits (`MAX_PDF_BYTES = 512 MB`, `MAX_TEXT_BYTES = 256 MB`, `MAX_DOCX_BYTES = 100 MB`, `MAX_TEXT_CHARS = 120,000`), and added vision API transport auto-fit (`prepare_image_bytes_for_vision_api`).
+   - Added empty-prompt thorough attachment examination prompts, explicit scanned-PDF remote OCR consent prompts, SHA-256-keyed Memory Palace OCR caching (up to 16,000 chars per asset) with `[MEMORY_PALACE_OCR ...]` marker recall, and read-once history compaction (`_compact_historical_attachments`).
+4. **Options → Profiles Configured-Only AI Checkboxes & Pinned List Layout (`palace_gui.py`):**
+   - Filtered `Included AI Providers in this Profile:` to loaded/configured providers only (removing phantom unconfigured AI checkboxes) with live refresh on page entry, and pinned the left `Profiles / Squads` list while scrolling only the right-hand editor card.
+
+---
+
 # Fairybread — v0.96e Unified Release (Win_x64) Changelog
 **Release Date:** 2026-12-07
 **Version:** `0.96e` (`0.96.5.0`)

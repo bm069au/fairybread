@@ -56,11 +56,10 @@ def _log(msg: str, *, err: bool = False) -> None:
 def _stop_existing_palace_gui() -> None:
     """Stop any running `pythonw.exe` / `python.exe` executing `palace_gui.py`."""
     cur_pid = int(os.getpid())
-    parent_pid = int(os.getppid()) if hasattr(os, "getppid") else -1
     ps_cmd = (
-        f"$ex1 = {cur_pid}; $ex2 = {parent_pid}; $me = $PID; "
+        f"$ex1 = {cur_pid}; $me = $PID; "
         "Get-CimInstance Win32_Process -Filter \"Name LIKE 'python%' AND CommandLine LIKE '%palace_gui.py%'\" | "
-        "Where-Object { $_.ProcessId -ne $me -and $_.ProcessId -ne $ex1 -and $_.ProcessId -ne $ex2 } | "
+        "Where-Object { $_.ProcessId -ne $me -and $_.ProcessId -ne $ex1 } | "
         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
     )
     try:
@@ -140,12 +139,24 @@ def perform_hot_reboot(
         _log(f"[Watchdog] {msg}", err=True)
         return False, msg
 
-    # 2. Ensure golden baseline v0001 exists and backup current live files to last_known_good/
+    # 2. Ensure golden baseline v0001 exists and preserve pre-patch last_known_good/
     try:
         ensure_golden_baseline_edition()
     except Exception:
         pass
-    backup_live_to_last_known_good()
+    lkg_marker = SANDBOX_ROOT / "last_known_good" / "_lkg_pre_patch.json"
+    _preserve_pre_patch_lkg = False
+    if lkg_marker.exists():
+        try:
+            _mk = json.loads(lkg_marker.read_text(encoding="utf-8"))
+            if (time.time() - float(_mk.get("ts") or 0.0)) <= 180.0:
+                _preserve_pre_patch_lkg = True
+        except Exception:
+            _preserve_pre_patch_lkg = False
+    if _preserve_pre_patch_lkg:
+        _log("[Watchdog] Preserving pre-patch last_known_good snapshot taken before Live sync.")
+    else:
+        backup_live_to_last_known_good()
 
     # 3. Write atomic handoff with Circuit Breaker check (L4 & L6), preserving pre-written Experimental continuity
     preserved_handoff = False
@@ -218,6 +229,10 @@ def perform_hot_reboot(
                 hb = json.loads(READY_HEARTBEAT_PATH.read_text(encoding="utf-8"))
                 if float(hb.get("timestamp", 0)) >= launch_ts - 0.5 and hb.get("status") == "READY":
                     try:
+                        lkg_marker.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    try:
                         create_code_edition_snapshot(
                             author=reason,
                             summary=diff_summary,
@@ -236,6 +251,10 @@ def perform_hot_reboot(
     _log("[Watchdog] ERROR: READY heartbeat timed out! Rolling back to last_known_good...", err=True)
     _stop_existing_palace_gui()
     rollback_to_last_known_good()
+    try:
+        lkg_marker.unlink(missing_ok=True)
+    except OSError:
+        pass
     rollback_reason = f"Startup failed READY heartbeat within 10s — rolled back to last_known_good ({diff_summary})"
     if HANDOFF_PATH.exists():
         try:

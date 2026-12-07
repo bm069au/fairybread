@@ -220,9 +220,14 @@ class OpenAIProvider(AIProvider):
                 events.check()
             try:
                 path = Path(raw_path)
-                if path.is_file() and 0 < path.stat().st_size <= 6 * 1024 * 1024:
-                    b64 = base64.b64encode(path.read_bytes()).decode("ascii")
-                    urls.append(f"data:{_guess_image_mime(path)};base64,{b64}")
+                if path.is_file() and path.stat().st_size > 0:
+                    try:
+                        from attachment_service import prepare_image_bytes_for_vision_api
+                        img_bytes, img_mime = prepare_image_bytes_for_vision_api(path)
+                    except Exception:
+                        img_bytes, img_mime = path.read_bytes(), _guess_image_mime(path)
+                    b64 = base64.b64encode(img_bytes).decode("ascii")
+                    urls.append(f"data:{img_mime};base64,{b64}")
             except OSError:
                 pass
 

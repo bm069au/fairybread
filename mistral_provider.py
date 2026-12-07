@@ -169,10 +169,15 @@ class MistralProvider(AIProvider):
             parts: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
             for path in valid_imgs:
                 try:
-                    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+                    try:
+                        from attachment_service import prepare_image_bytes_for_vision_api
+                        img_bytes, img_mime = prepare_image_bytes_for_vision_api(path)
+                    except Exception:
+                        img_bytes, img_mime = path.read_bytes(), _guess_image_mime(path)
+                    encoded = base64.b64encode(img_bytes).decode("ascii")
                     parts.append({
                         "type": "image_url",
-                        "image_url": f"data:{_guess_image_mime(path)};base64,{encoded}",
+                        "image_url": f"data:{img_mime};base64,{encoded}",
                     })
                 except OSError:
                     continue

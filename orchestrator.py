@@ -454,6 +454,15 @@ def _last_assistant_has_patch_proposal(session_context: str) -> bool:
             "APPLY THIS PATCH",
             "STAGE THIS PATCH",
             "STAGED PATCH",
+            "STAGED PLAN",
+            "HOLD OFF UNTIL YOU SAY GO",
+            "UNTIL YOU SAY GO",
+            "NOTHING HAS BEEN PATCHED",
+            "BEFORE WE HOT-RESTART",
+            'SAY "PROCEED"',
+            "SAY “PROCEED”",
+            "WANT ME TO SCOPE IT",
+            "BEFORE PATCHING",
         )
     ):
         return True
@@ -1788,6 +1797,7 @@ Instructions:
         self_code_intent = False
         output_detail_override = ""
         explicit_autopatch_requested = False
+        approval_gated_request = False
 
         try:
             from search_service import parse_turn_commands, run_multi_tier_search
@@ -1798,12 +1808,13 @@ Instructions:
             cmd_info = parse_turn_commands(question, effective_ui_depth)
             resolved_search_depth = cmd_info["search_depth"]
             cleaned_q = cmd_info["cleaned_question"]
-            explicit_autopatch_requested = bool(cmd_info.get("autopatch", False))
-            auto_approved = bool(cmd_info.get("auto_approved", False))
-            self_code_intent = bool(cmd_info.get("self_code_change_intent", False))
+            approval_gated_request = bool(cmd_info.get("approval_gated", False))
+            explicit_autopatch_requested = bool(cmd_info.get("autopatch", False)) and not approval_gated_request
+            auto_approved = bool(cmd_info.get("auto_approved", False)) and not approval_gated_request
+            self_code_intent = bool(cmd_info.get("self_code_change_intent", False)) and not approval_gated_request
             output_detail_override = str(cmd_info.get("output_detail_override") or "")
             is_autopatch = explicit_autopatch_requested and can_patch
-            if (is_autopatch or cmd_info.get("include_code")) and IS_DEVELOPER_EDITION:
+            if (is_autopatch or cmd_info.get("include_code") or approval_gated_request) and IS_DEVELOPER_EDITION:
                 include_palace_code = True
             if cmd_info.get("tangent"):
                 include_context = False
@@ -1892,6 +1903,14 @@ Instructions:
                 )
 
         effective_question = cleaned_q or question
+        if approval_gated_request:
+            effective_question += (
+                "\n\n[APPROVAL GATE ACTIVE — INSPECT & PROPOSE ONLY]:\n"
+                "The user explicitly asked to review findings/plans BEFORE patching. "
+                "Use read-only `[TOOL: read_source_file ...]`, `[TOOL: read_symbol ...]`, or `[TOOL: search_source_code ...]` if needed, "
+                "present exact verified findings and proposed fixes, do NOT emit `[IDLE_PATCH]`, do NOT modify files, "
+                "and conclude with `⏸ [PAUSED — WAITING FOR USER INPUT: say \"proceed\" to apply]`."
+            )
         if is_full_render and not (_NEGATED_DRAW_INTENT_RE.search(cleaned_q or "") or _EXPLICIT_NO_MEDIA_RE.search(cleaned_q or "")):
             effective_question += "\n[IMAGE RENDER OVERRIDE: /fullrender requested — emit 1 finished full-resolution quality=\"high\" image instead of 3 small drafts.]"
         if is_autopatch:
@@ -1977,11 +1996,22 @@ Instructions:
                 write_context = None
 
         # Organic Approval & Auto-Deploy promotion (no /autopatch technical switches needed!)
+        natural_patch_approval = False
+        _explicit_advisory_q = False
+        try:
+            from search_service import is_explicit_advisory_only as _is_exp_adv, is_natural_patch_approval as _is_nat_ap
+            _explicit_advisory_q = bool(_is_exp_adv(cleaned_q))
+            natural_patch_approval = bool(_is_nat_ap(cleaned_q)) and not approval_gated_request and not _explicit_advisory_q
+        except Exception:
+            natural_patch_approval = False
         is_discussion_or_visual_query = bool(
-            re.search(
-                r"\b(?:give\s+me\s+solutions|solutions\s+and\s+options|options\s+and\s+solutions|what\s+do\s+you\s+think|why\s+is|how\s+does|mock[- ]?up|graphic\s+mode|show\s+me\s+a\s+graphic|do\s+not\s+apply|don't\s+apply|hold\s+off\s+on\s+applying|wait\s+for\s+confirmation|do\s+not\s+patch|review[- ]only|read[- ]only|take\s+a\s+look\s+at|find\s+a\s+solution)\b",
-                cleaned_q or "",
-                re.IGNORECASE,
+            (
+                not natural_patch_approval
+                and re.search(
+                    r"\b(?:give\s+me\s+solutions|solutions\s+and\s+options|options\s+and\s+solutions|what\s+do\s+you\s+think|why\s+is|how\s+does|mock[- ]?up|graphic\s+mode|show\s+me\s+a\s+graphic|do\s+not\s+apply|don't\s+apply|hold\s+off\s+on\s+applying|wait\s+for\s+confirmation|do\s+not\s+patch|review[- ]only|read[- ]only|take\s+a\s+look\s+at|find\s+a\s+solution)\b",
+                    cleaned_q or "",
+                    re.IGNORECASE,
+                )
             )
             or classify_drawing_request(question) != "none"
         )
@@ -2017,7 +2047,7 @@ Instructions:
             except Exception:
                 pending_prop = None
 
-        if can_patch and not is_autopatch and not is_discussion_or_visual_query and not targets_external_repo_only:
+        if can_patch and not approval_gated_request and not is_autopatch and not is_discussion_or_visual_query and not targets_external_repo_only:
             if (approval_policy == "auto_deploy" or permission_mode in {"auto", "turbo"}) and self_code_intent:
                 is_autopatch = True
                 include_palace_code = True
@@ -2031,10 +2061,10 @@ Instructions:
                 if pending_prop is not None:
                     consumed_pending_proposal = True
 
-        if can_patch and not is_autopatch and (session_context or pending_prop is not None):
+        if can_patch and not approval_gated_request and not is_autopatch and not targets_external_repo_only and (session_context or pending_prop is not None):
             try:
                 from search_service import is_terse_patch_confirmation
-                if is_terse_patch_confirmation(effective_question) and (
+                if (is_terse_patch_confirmation(effective_question) or natural_patch_approval) and (
                     pending_prop is not None or _last_assistant_has_patch_proposal(session_context)
                 ):
                     is_autopatch = True
@@ -2283,24 +2313,26 @@ Instructions:
         direct_user_refs: list[Any] = []
         user_refs: list[Any] = []
         prior_rendered: list[Any] = []
+        _explicit_reinspect = bool(
+            re.search(
+                r"\b(?:re-?inspect|look\s+(?:again|closer|closely)\s+at|zoom\s+in\s+on|"
+                r"examine\s+(?:the\s+)?(?:image|picture|photo)\s+again)\b",
+                q_no_att,
+                re.IGNORECASE,
+            )
+        )
+        _want_prior_pixels = bool(
+            (drawing_mode != "none" or _explicit_reinspect)
+            and not is_soft_tangent
+            and not _NEGATED_DRAW_INTENT_RE.search(q_no_att)
+        )
         try:
             from palace_theme import extract_reference_image_paths, extract_rendered_image_paths_from_text
             direct_user_refs = list(extract_reference_image_paths(question) or [])
             user_refs = list(direct_user_refs)
-            if not user_refs and (
-                drawing_mode != "none"
-                or (
-                    has_prior_image_context
-                    and not is_soft_tangent
-                    and not _NEGATED_DRAW_INTENT_RE.search(q_no_att)
-                )
-            ):
+            if not user_refs and _want_prior_pixels and (drawing_mode != "none" or has_prior_image_context):
                 user_refs = list(extract_reference_image_paths(_extract_last_exchange_text(session_context)) or [])
-            if (
-                has_prior_image_context
-                and not is_soft_tangent
-                and not _NEGATED_DRAW_INTENT_RE.search(q_no_att)
-            ):
+            if has_prior_image_context and _want_prior_pixels:
                 prior_rendered = list(
                     extract_rendered_image_paths_from_text(
                         _extract_last_exchange_text(session_context),
@@ -2446,10 +2478,30 @@ Instructions:
                     else session_context
                 )
             if ai_mode in {"new_image", "edit_image", "retry_image"} and not _is_negated_media:
-                if ai_mode in {"edit_image", "retry_image"} and is_soft_tangent:
-                    is_soft_tangent = False
-                    effective_session_context = session_context
-                    has_prior_image_context = _last_turn_has_image_context(session_context)
+                if ai_mode in {"edit_image", "retry_image"}:
+                    if is_soft_tangent:
+                        is_soft_tangent = False
+                        effective_session_context = session_context
+                        has_prior_image_context = _last_turn_has_image_context(session_context)
+                    if not prior_rendered and has_prior_image_context:
+                        try:
+                            from palace_theme import extract_reference_image_paths, extract_rendered_image_paths_from_text
+                            prior_rendered = list(
+                                extract_rendered_image_paths_from_text(
+                                    _extract_last_exchange_text(session_context),
+                                    preferred_draft_num=selected_draft_num,
+                                    max_images=1,
+                                )
+                                or []
+                            )
+                            if not attached_images:
+                                attached_images = list(
+                                    prior_rendered
+                                    or extract_reference_image_paths(_extract_last_exchange_text(session_context))
+                                    or []
+                                )[:2]
+                        except Exception:
+                            pass
                 # Bind validated source_asset_ids from Memory Palace media_assets
                 if ai_intent.get("source_asset_ids") and self.memory_service is not None and hasattr(self.memory_service, "get_media_asset"):
                     resolved_assets: list[Any] = []
@@ -2509,6 +2561,48 @@ Instructions:
 
         if media_manifest and (drawing_mode != "none" or bool(attached_images) or has_prior_image_context):
             extra_blocks.append(f"[MEMORY PALACE MEDIA ASSETS (PERMANENT REFERENCES)]:\n{media_manifest}")
+
+        # One-time OCR / Visual Scrape Cache Lookup & Marker Recall (never re-OCR or re-upload bytes)
+        if self.memory_service is not None:
+            _cached_ocr_lines: list[str] = []
+            if direct_user_refs and hasattr(self.memory_service, "find_media_asset_by_sha256"):
+                try:
+                    from attachment_service import _hash_file_sha256
+                except Exception:
+                    _hash_file_sha256 = None
+                for _dup_p in direct_user_refs:
+                    try:
+                        _p_obj = Path(str(_dup_p))
+                        if not _p_obj.is_file() or _hash_file_sha256 is None:
+                            continue
+                        _sha_d = _hash_file_sha256(_p_obj)
+                        _rec_c = self.memory_service.find_media_asset_by_sha256(_sha_d)
+                        _ext_c = str((_rec_c or {}).get("extracted_text") or "").strip()
+                        if _ext_c:
+                            _cached_ocr_lines.append(
+                                f"- {_p_obj.name} (asset_id={_rec_c.get('asset_id')}, sha256={_sha_d[:12]}):\n{_ext_c[:6000]}"
+                            )
+                    except Exception:
+                        pass
+            if _cached_ocr_lines:
+                extra_blocks.append(
+                    "[MEMORY PALACE CACHED OCR / VISUAL SCRAPE (ALREADY READ ONCE — DO NOT RE-OCR)]:\n"
+                    + "\n\n".join(_cached_ocr_lines)
+                )
+            elif session_context and "MEMORY_PALACE_OCR" in session_context and hasattr(self.memory_service, "get_ocr_text_for_markers"):
+                try:
+                    _marker_hits = self.memory_service.get_ocr_text_for_markers(session_context)
+                    if _marker_hits:
+                        _m_lines = [
+                            f"- {mh['file']} (asset_id={mh['asset_id']}):\n{mh['extracted_text'][:6000]}"
+                            for mh in _marker_hits[:3]
+                        ]
+                        extra_blocks.append(
+                            "[MEMORY PALACE STORED OCR / ATTACHMENT READOUTS (FROM PRIOR READ)]:\n"
+                            + "\n\n".join(_m_lines)
+                        )
+                except Exception:
+                    pass
         weather_turn = False
         weather_map_tag = ""
         local_recall_footer = ""
@@ -2519,6 +2613,15 @@ Instructions:
             weather_turn = False
 
         # Feature #7: Free-Agent Local Memory Fast-Recall ($0.00) when memory.db already holds a strong direct answer
+        _is_followup_correction = bool(
+            session_context
+            and re.search(
+                r"\b(?:you\s+did\s+not|you\s+didn['’]?t|the\s+instruction\s+was|wait\s+for\s+my\s+approval|"
+                r"i\s+told\s+you|i\s+asked\s+you\s+to|why\s+did\s+you|not\s+what\s+i\s+asked)\b",
+                q_no_att,
+                re.IGNORECASE,
+            )
+        )
         local_recall_hit_list: list[dict[str, Any]] = []
         if (
             include_memory
@@ -2527,6 +2630,7 @@ Instructions:
             and not is_autopatch
             and not attached_images
             and not weather_turn
+            and not _is_followup_correction
             and not _EXPLICIT_ALL_AGENTS_RE.search(q_no_att)
             and not _CODE_OR_ARCH_EXCLUSION_RE.search(q_no_att)
             and not _RECHECK_OR_FRESH_RE.search(q_no_att)
@@ -4787,7 +4891,19 @@ Instructions:
                     for v in active_results.values()
                     if v.succeeded and v.response is not None
                 )
-                if (not applied_files or rejection_notes or has_unapplied_r2_tools) and (is_autopatch or explicit_autopatch_requested or rejection_notes) and succeeded_initial:
+                _synthesis_paused_for_user = bool(
+                    synthesis and synthesis.text and (
+                        "PAUSED — WAITING FOR USER INPUT" in synthesis.text.upper()
+                        or "[PAUSED" in synthesis.text.upper()
+                    )
+                )
+                if (
+                    not approval_gated_request
+                    and not _synthesis_paused_for_user
+                    and (not applied_files or rejection_notes or has_unapplied_r2_tools)
+                    and (is_autopatch or explicit_autopatch_requested or rejection_notes)
+                    and succeeded_initial
+                ):
                     pref_order = ["deepseek", "gemini", "openai", "mistral", "qwen", "groq", "cerebras", "cohere"]
                     if _health_reg is not None and hasattr(_health_reg, "is_tightly_limited"):
                         non_lim_s = [c for c in succeeded_initial if not _health_reg.is_tightly_limited(c)]
@@ -5355,6 +5471,32 @@ Instructions:
                         )
             except Exception:
                 pass
+        if (
+            not applied_files
+            and result.final_answer
+            and (is_autopatch or self_code_intent or natural_patch_approval)
+            and "REALITY CHECK" not in result.final_answer.upper()
+            and re.search(
+                r"(?i)\b(?:what['’]?s\s+in\s+now|is\s+now\s+in\s+place\s+across|"
+                r"i['’]?ve\s+(?:patched|applied|updated)\s+(?:the\s+)?(?:code|files?|two\s+areas)|"
+                r"patches?\s+(?:are|is)\s+now\s+applied|"
+                r"applied\s+(?:to|the)\s+(?:live|codebase|files?))\b",
+                result.final_answer,
+            )
+        ):
+            _rc_text = (
+                result.final_answer.rstrip()
+                + "\n\n---\n⚠ **Reality Check:** 0 code files were modified on disk in this turn. No patch was staged or applied."
+            )
+            if result.synthesis is not None and result.synthesis.succeeded:
+                result.synthesis.text = _rc_text
+            else:
+                result.synthesis = SynthesisResult(
+                    text=_rc_text,
+                    provider_name="palace",
+                    contributors=tuple(result.contributors) or ("palace",),
+                    error=None,
+                )
         if write_context is not None and result.final_answer:
             turn_metadata: dict[str, Any] | None = None
             try:
@@ -5387,9 +5529,7 @@ Instructions:
                     and not consumed_pending_proposal
                     and not targets_external_repo_only
                     and drawing_mode == "none"
-                    and not _explicit_advisory
-                    and _mod_topic
-                    and _looks_like_plan_offer
+                    and (approval_gated_request or (not _explicit_advisory and _mod_topic and _looks_like_plan_offer))
                 ):
                     turn_metadata = {
                         "pending_proposal": {
@@ -5402,6 +5542,53 @@ Instructions:
                     }
             except Exception:
                 turn_metadata = None
+            saved_question = question
+            if (
+                direct_user_refs
+                and result.final_answer
+                and hasattr(self, "memory_service")
+                and self.memory_service is not None
+                and hasattr(self.memory_service, "register_media_asset")
+            ):
+                try:
+                    from attachment_service import _hash_file_sha256
+                except Exception:
+                    _hash_file_sha256 = None
+                _ocr_markers_to_save: list[str] = []
+                for _up_img in direct_user_refs:
+                    try:
+                        _p_up = Path(str(_up_img))
+                        if not _p_up.is_file():
+                            continue
+                        _sha_up = _hash_file_sha256(_p_up) if _hash_file_sha256 is not None else ""
+                        _existing_up = (
+                            self.memory_service.find_media_asset_by_sha256(_sha_up)
+                            if (_sha_up and hasattr(self.memory_service, "find_media_asset_by_sha256"))
+                            else None
+                        )
+                        _aid_up = str((_existing_up or {}).get("asset_id") or "")
+                        _already_scraped = bool(str((_existing_up or {}).get("extracted_text") or "").strip())
+                        if not _already_scraped:
+                            _aid_up = str(
+                                self.memory_service.register_media_asset(
+                                    _p_up,
+                                    origin="upload",
+                                    session_id=str(getattr(write_context, "session_id", "") or ""),
+                                    title=_p_up.name,
+                                    extracted_text=str(result.final_answer or "")[:12000],
+                                    sha256=_sha_up,
+                                )
+                                or _aid_up
+                            )
+                        if _aid_up:
+                            _m_str = f'[MEMORY_PALACE_OCR asset_id="{_aid_up}" sha256="{_sha_up[:16]}" file="{_p_up.name}"]'
+                            if _m_str not in saved_question:
+                                _ocr_markers_to_save.append(_m_str)
+                    except Exception:
+                        pass
+                if _ocr_markers_to_save:
+                    saved_question = saved_question.rstrip() + "\n" + "\n".join(_ocr_markers_to_save)
+
             try:
                 persist_speakers = (
                     speaker_messages
@@ -5410,7 +5597,7 @@ Instructions:
                 )
                 try:
                     write_context.append_exchange(
-                        question,
+                        saved_question,
                         result.final_answer,
                         speaker_messages=persist_speakers,
                         contributors=result.contributors,
@@ -5418,7 +5605,7 @@ Instructions:
                     )
                 except TypeError:
                     write_context.append_exchange(
-                        question,
+                        saved_question,
                         result.final_answer,
                         speaker_messages=persist_speakers,
                         contributors=result.contributors,

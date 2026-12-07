@@ -210,10 +210,13 @@ class GeminiProvider(AIProvider):
                 events.check()
             try:
                 path = Path(raw_path)
-                if path.is_file() and 0 < path.stat().st_size <= 6 * 1024 * 1024:
-                    parts.append(types.Part.from_bytes(
-                        data=path.read_bytes(), mime_type=_guess_image_mime(path)
-                    ))
+                if path.is_file() and path.stat().st_size > 0:
+                    try:
+                        from attachment_service import prepare_image_bytes_for_vision_api
+                        img_bytes, img_mime = prepare_image_bytes_for_vision_api(path)
+                    except Exception:
+                        img_bytes, img_mime = path.read_bytes(), _guess_image_mime(path)
+                    parts.append(types.Part.from_bytes(data=img_bytes, mime_type=img_mime))
             except OSError:
                 pass
         return parts

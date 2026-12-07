@@ -4177,7 +4177,7 @@ class V092fConformanceWeatherAndIntegrityTests(unittest.TestCase):
         self.assertEqual(version_to_windows_4part("0.95"), "0.95.0.0")
         self.assertEqual(version_to_windows_4part("0.95a"), "0.95.1.0")
         self.assertEqual(version_to_windows_4part("0.95b"), "0.95.2.0")
-        self.assertEqual(FAIRYBREAD_WINDOWS_VERSION, "0.96.5.0")
+        self.assertEqual(FAIRYBREAD_WINDOWS_VERSION, "0.96.6.0")
         self.assertEqual(version_to_windows_4part("0.9.1a"), "0.9.1.1")
         self.assertFalse(DEFAULT_UI_SETTINGS["close_to_tray"])
         self.assertTrue((Path(__file__).with_name("PRIVACY.md")).is_file())
@@ -4760,8 +4760,8 @@ class V093ReleaseFeaturesTests(unittest.TestCase):
 
     def test_7_installer_iss_v093_and_update_only(self):
         iss = (Path(__file__).with_name("fairybread_setup.iss")).read_text(encoding="utf-8")
-        self.assertIn('AppDispVer "0.96e"', iss)
-        self.assertIn('AppWinVer "0.96.5.0"', iss)
+        self.assertIn('AppDispVer "0.96f"', iss)
+        self.assertIn('AppWinVer "0.96.6.0"', iss)
         self.assertIn("1. Update only (Recommended", iss)
         self.assertIn("/UPDATEONLY", iss)
         self.assertIn("ShouldAutoRelaunchUpdateOnly", iss)
@@ -6620,6 +6620,397 @@ class GraphicsOpenAIAndDeepChatProfileTests(unittest.TestCase):
             self.assertEqual(cat_rec["parent_asset_id"], "")
             self.assertEqual(cat_rec["parent_asset_ids"], [])
             self.assertEqual(captured_refs[-1], [])
+
+
+class ForensicBugFixesAToETests(unittest.TestCase):
+    def test_fix_a_send_button_click_does_not_pass_false_as_queue_entry(self):
+        from PySide6.QtWidgets import QApplication
+        from palace_gui import PalaceWindow
+        from session_store import SessionStore
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_p = root / "palace_config.json"
+            win = PalaceWindow(
+                store=SessionStore(root / "sessions"),
+                palace_factory=lambda _ctx: PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(ProviderRegistry())),
+                provider_states={"gemini": True},
+                config_path=cfg_p,
+            )
+            try:
+                submitted: list[tuple[str, bool]] = []
+                # Intercept _launch_session_turn so we verify send_message() reached dispatch without network calls
+                def _capture_turn(*, question='', **_kw):
+                    submitted.append((question, True))
+
+                win._launch_session_turn = _capture_turn
+                win.composer.setPlainText("/fullrender Draft 3 high-res")
+                win.send_button.click()
+                app.processEvents()
+                self.assertEqual(submitted, [("/fullrender Draft 3 high-res", True)])
+                self.assertNotIn(
+                    "Enter a question or instructions for the attached files.",
+                    win.status_label.text(),
+                )
+                # Direct bool arg (Qt clicked(bool)) must also treat composer text as prompt
+                win.composer.setPlainText("second send via explicit bool")
+                win.send_message(False)
+                self.assertEqual(submitted[-1], ("second send via explicit bool", True))
+                # Sibling idle step handler ignores bool gracefully
+                win.worker = object()
+                win.run_idle_exchange_step(False)
+                win.worker = None
+            finally:
+                win.worker = None
+                win._force_quit = True
+                win.close()
+
+    def test_fix_b_approval_gate_respected_even_with_slash_autopatch(self):
+        from search_service import has_explicit_approval_gate, is_explicit_advisory_only
+
+        q89 = (
+            "/autopatch Independence check. Monday No.1. Your task is to look at the Fairybread source code "
+            "and see if you can optimize anything, locate and fix any bugs, and then present them to me before patching. "
+            'Once I say "proceed" you will patch Fairybread then hot restart.'
+        )
+        self.assertTrue(has_explicit_approval_gate(q89))
+        self.assertTrue(is_explicit_advisory_only(q89))
+        parsed = parse_turn_commands(q89)
+        self.assertTrue(parsed["approval_gated"])
+        self.assertFalse(parsed["autopatch"])
+        self.assertTrue(parsed["include_code"])
+        self.assertFalse(parsed["auto_approved"])
+
+        reg = ProviderRegistry()
+        calls: list[str] = []
+        reg.register("deepseek", _StubProvider("deepseek", lambda p: (calls.append(p), "Findings only.\n⏸ [PAUSED — WAITING FOR USER INPUT: say \"proceed\"]")[1]))
+        reg.register("gemini", _StubProvider("gemini", lambda p: (calls.append(p), "Confirmed read-only.\n⏸ [PAUSED — WAITING FOR USER INPUT: say \"proceed\"]")[1]))
+        orch = PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(reg), synthesizer=None)
+        with patch("orchestrator._route_turn_with_ai", return_value=None), patch(
+            "idle_service.execute_live_autopatches_in_text",
+            side_effect=AssertionError("Must NOT apply patches when user asked to review before patching!"),
+        ):
+            res = orch.run(q89, include_memory=False, include_context=False, search_depth="none", max_rounds=1)
+        self.assertEqual(res.applied_autopatch_files, [])
+        self.assertTrue(any("APPROVAL GATE ACTIVE" in c for c in calls))
+
+    def test_fix_c_watchdog_stop_does_not_exclude_parent_and_lkg_preserves_pre_patch(self):
+        import idle_service
+        import palace_ouroboros
+        import palace_watchdog
+
+        captured_ps: list[list[str]] = []
+        with patch.object(
+            palace_watchdog.subprocess,
+            "run",
+            side_effect=lambda cmd, **_kw: (captured_ps.append(cmd), SimpleNamespace(returncode=0))[1],
+        ):
+            palace_watchdog._stop_existing_palace_gui()
+        self.assertTrue(captured_ps)
+        ps_text = captured_ps[0][-1]
+        self.assertIn("Name LIKE 'python%'", ps_text)
+        self.assertIn(str(os.getpid()), ps_text)
+        self.assertNotIn("$ex2", ps_text)
+
+        # Verify perform_hot_reboot skips overwriting last_known_good when fresh _lkg_pre_patch.json exists
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sandbox = root / "sandbox"
+            staging = sandbox / "staging"
+            live = root / "live"
+            repo = root / "repo"
+            for d in (sandbox / "last_known_good", staging, live, repo):
+                d.mkdir(parents=True, exist_ok=True)
+            (staging / "palace_gui.py").write_text("print('new')\n", encoding="utf-8")
+            (live / "palace_gui.py").write_text("print('new')\n", encoding="utf-8")
+            (sandbox / "last_known_good" / "palace_gui.py").write_text("print('clean_pre_patch')\n", encoding="utf-8")
+            marker = sandbox / "last_known_good" / "_lkg_pre_patch.json"
+            marker.write_text(json.dumps({"ts": time.time(), "author": "test"}), encoding="utf-8")
+            handoff_path = sandbox / "reboot_handoff.json"
+            hb_path = sandbox / "palace_ready_heartbeat.json"
+
+            with patch.object(palace_ouroboros, "SANDBOX_ROOT", sandbox), \
+                 patch.object(palace_ouroboros, "STAGING_DIR", staging), \
+                 patch.object(palace_ouroboros, "LIVE_DIR", live), \
+                 patch.object(palace_ouroboros, "SOURCE_REPO_DIR", repo), \
+                 patch.object(palace_ouroboros, "LAST_KNOWN_GOOD_DIR", sandbox / "last_known_good"), \
+                 patch.object(palace_ouroboros, "HANDOFF_PATH", handoff_path), \
+                 patch.object(palace_ouroboros, "READY_HEARTBEAT_PATH", hb_path), \
+                 patch.object(palace_watchdog, "SANDBOX_ROOT", sandbox), \
+                 patch.object(palace_watchdog, "STAGING_DIR", staging), \
+                 patch.object(palace_watchdog, "LIVE_DIR", live), \
+                 patch.object(palace_watchdog, "SOURCE_REPO_DIR", repo), \
+                 patch.object(palace_watchdog, "HANDOFF_PATH", handoff_path), \
+                 patch.object(palace_watchdog, "READY_HEARTBEAT_PATH", hb_path), \
+                 patch.object(palace_watchdog, "WATCHDOG_LOG_PATH", sandbox / "wd.log"), \
+                 patch.object(palace_watchdog, "validate_staged_palace", return_value={"passed": True, "py_compile": "pass", "unittest_passed": True}), \
+                 patch.object(palace_watchdog, "ensure_golden_baseline_edition"), \
+                 patch.object(palace_watchdog, "create_code_edition_snapshot"), \
+                 patch.object(palace_watchdog, "_stop_existing_palace_gui"):
+                with patch.object(palace_watchdog, "backup_live_to_last_known_good", side_effect=AssertionError("Must preserve pre-patch LKG!")):
+                    def _fake_launch():
+                        hb_path.write_text(json.dumps({"pid": 88888, "status": "READY", "timestamp": time.time() + 1.0}), encoding="utf-8")
+                    with patch.object(palace_watchdog, "_launch_palace_on_interactive_desktop", side_effect=_fake_launch):
+                        ok_r, msg_r = palace_watchdog.perform_hot_reboot(diff_summary="test", skip_tests=True)
+                self.assertTrue(ok_r, msg_r)
+                self.assertFalse(marker.exists())
+
+    def test_fix_d_natural_patch_approval_and_reality_check_guard(self):
+        from orchestrator import _last_assistant_has_patch_proposal
+        from search_service import is_natural_patch_approval
+
+        q119 = (
+            "Yes this makes a lot of sense and is the correct flow for graphic arts and photoshop. "
+            "Work on a low res to achieve the right look, then when its accepted, replay on the larger file. "
+            "Proceed with this update and let me know if there are any problems applying. "
+            "If you encounter any problems applying the patch, analyse what went wrong and give me solutions for approval."
+        )
+        self.assertTrue(is_natural_patch_approval(q119))
+        self.assertFalse(is_natural_patch_approval("Do not proceed with this update yet."))
+
+        prior_118 = "Nothing has been patched. This is just the direction I'd take. Want me to scope it into a proper staged plan and hold off until you say go?"
+        ctx_118 = f"USER:\nThoughts?\n\nASSISTANT:\n{prior_118}"
+        self.assertTrue(_last_assistant_has_patch_proposal(ctx_118))
+
+        class _Ctx118:
+            def load_recent(self, max_chars=12000):
+                return ctx_118
+            def append_exchange(self, *_a, **_kw):
+                pass
+
+        seen_prompts: list[str] = []
+        reg = ProviderRegistry()
+        reg.register(
+            "gemini",
+            _StubProvider(
+                "gemini",
+                lambda p: (seen_prompts.append(p), "What’s in now\nThe working-artist flow is now in place across the two areas I could patch cleanly.")[1],
+            ),
+        )
+        orch = PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(reg), synthesizer=None, context_service=_Ctx118())
+        with patch("orchestrator._route_turn_with_ai", return_value=None):
+            res = orch.run(q119, provider_names=["gemini"], include_memory=False, include_context=True, save_to_context=False, max_rounds=1)
+        self.assertTrue(any("[OPERATOR CONFIRMATION RECEIVED — EXECUTE AUTOPATCH NOW]" in p for p in seen_prompts))
+        self.assertEqual(res.applied_autopatch_files, [])
+        self.assertIn("Reality Check:", res.final_answer or "")
+
+    def test_fix_e_tightened_local_recall_avoids_correction_hijack(self):
+        from memory_service import MemoryService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ms = MemoryService(db_path=root / "mem.db")
+            ms.index.upsert(
+                "Antigravity Foreman Test",
+                "Brett and Max wait for approval instruction when testing council.",
+            )
+            ms.index.upsert("Home Router Gateway Address", "Home router gateway LAN IP address is 10.0.0.1")
+
+            self.assertEqual(
+                ms.find_high_confidence_local_recall("you did not wait for my approval. The instruction was to wait for my approval"),
+                [],
+            )
+            self.assertTrue(ms.find_high_confidence_local_recall("What is my home router gateway address?"))
+
+
+class AttachmentAndProfilesFixesFToGTests(unittest.TestCase):
+    def test_fix_f1_unlimited_image_and_512mb_pdf_limits_plus_vision_autofit(self):
+        import struct
+        import zlib
+        import attachment_service
+
+        self.assertEqual(attachment_service.MAX_PDF_BYTES, 512 * 1024 * 1024)
+        self.assertEqual(attachment_service.MAX_TEXT_CHARS, 120_000)
+
+        def _png_chunk(tag: bytes, data: bytes) -> bytes:
+            return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Build a real >9 MB valid PNG using pure Python stdlib (no Pillow dependency)
+            large_png = root / "huge_master.png"
+            w_px, h_px = 1850, 1850
+            stride = 1 + w_px * 3
+            raw_rows = bytearray(os.urandom(stride * h_px))
+            for y in range(h_px):
+                raw_rows[y * stride] = 0
+            comp = zlib.compress(bytes(raw_rows), level=1)
+            ihdr = struct.pack("!IIBBBBB", w_px, h_px, 8, 2, 0, 0, 0)
+            large_png.write_bytes(
+                b"\x89PNG\r\n\x1a\n"
+                + _png_chunk(b"IHDR", ihdr)
+                + _png_chunk(b"IDAT", comp)
+                + _png_chunk(b"IEND", b"")
+            )
+            self.assertGreater(large_png.stat().st_size, 8 * 1024 * 1024)
+
+            up_dir = root / "uploads"
+            up_dir.mkdir()
+            with patch("attachment_service.get_uploaded_files_dir", return_value=up_dir):
+                att = attachment_service.extract_attachment(large_png)
+            self.assertEqual(att.kind, "image")
+            self.assertEqual(att.image_base64, "")
+            self.assertTrue(att.sha256)
+            self.assertTrue(att.stored_path and att.stored_path.exists())
+
+            # Transport helper fits oversized >2MB limit cleanly via QImage/Pillow fallback
+            fitted, f_mime = attachment_service.prepare_image_bytes_for_vision_api(
+                large_png,
+                max_bytes=2 * 1024 * 1024,
+                max_dim=1024,
+            )
+            self.assertEqual(f_mime, "image/jpeg")
+            self.assertLessEqual(len(fitted), 2 * 1024 * 1024)
+
+    def test_fix_f2_empty_prompt_with_attachment_examines_and_asks(self):
+        from PySide6.QtWidgets import QApplication
+        from attachment_service import Attachment
+        from palace_gui import PalaceWindow
+        from session_store import SessionStore
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_p = root / "palace_config.json"
+            img_p = root / "pic.png"
+            img_p.write_bytes(b"\x89PNG\r\n\x1a\n" + (10).to_bytes(4, "big") + (10).to_bytes(4, "big") + b"\x08\x02\x00\x00\x00")
+            win = PalaceWindow(
+                store=SessionStore(root / "sessions"),
+                palace_factory=lambda _ctx: PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(ProviderRegistry())),
+                provider_states={"gemini": True},
+                config_path=cfg_p,
+            )
+            try:
+                submitted: list[str] = []
+                win._launch_session_turn = lambda *, question="", **_kw: submitted.append(question)
+                win.attachments = [
+                    Attachment(path=img_p, text="[Attached Image: pic.png]", kind="image", mime_type="image/png", stored_path=img_p)
+                ]
+                win.composer.setPlainText("")
+                win.send_button.click()
+                app.processEvents()
+                self.assertEqual(len(submitted), 1)
+                self.assertIn("Examine the attached image", submitted[0])
+                self.assertIn("ask what I would like to do with it", submitted[0])
+                self.assertEqual(win.attachments, [])
+            finally:
+                win.worker = None
+                win._force_quit = True
+                win.close()
+
+    def test_fix_f3_read_once_context_and_one_time_ocr_marker_recall(self):
+        from context_service import ContextService
+        from memory_service import MemoryService
+        from palace_theme import format_markdown_and_drawings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctx_path = root / "session.jsonl"
+            cs = ContextService(ctx_path, session_id="s_readonce")
+            ms = MemoryService(db_path=root / "mem.db")
+            img_p = root / "receipt.png"
+            img_p.write_bytes(b"\x89PNG\r\n\x1a\n" + (20).to_bytes(4, "big") + (20).to_bytes(4, "big") + b"\x08\x02\x00\x00\x00")
+
+            aid = ms.register_media_asset(
+                img_p,
+                origin="upload",
+                session_id="s_readonce",
+                title="receipt.png",
+                extracted_text="INVOICE #9942 Total: $420.50 Paid in full. " + ("detail " * 80),
+            )
+            self.assertTrue(aid)
+            # Full extracted_text > 240 chars is preserved and retrievable by SHA-256
+            rec_by_id = ms.get_media_asset(aid)
+            self.assertGreater(len(rec_by_id["extracted_text"]), 300)
+            rec_by_sha = ms.find_media_asset_by_sha256(rec_by_id["sha256"])
+            self.assertEqual(rec_by_sha["asset_id"], aid)
+
+            big_dump = (
+                'Examine receipt\n\nATTACHED FILE EXCERPTS (user-provided reference material):\n\n'
+                f'[ATTACHED_FILE_META kind="image" name="receipt.png" stored="{img_p.name}" sha256="{rec_by_id["sha256"][:16]}" ocr_asset_id="{aid}"]\n'
+                f'[MEMORY_PALACE_OCR asset_id="{aid}" sha256="{rec_by_id["sha256"][:16]}" file="receipt.png"]\n'
+                'File: receipt.png\n' + ("VERY_LONG_DUMP_LINE\n" * 60)
+            )
+            cs.append_exchange(big_dump, "It shows Invoice #9942 for $420.50.")
+
+            recent = cs.load_recent(max_chars=12000)
+            self.assertNotIn("VERY_LONG_DUMP_LINE", recent)
+            self.assertIn("Previously attached & read once: receipt.png", recent)
+            self.assertIn("MEMORY_PALACE_OCR", recent)
+
+            # Rendered HTML hides internal MEMORY_PALACE_OCR marker
+            html_out = format_markdown_and_drawings(f'Hello\n[MEMORY_PALACE_OCR asset_id="{aid}" sha256="abc" file="receipt.png"]\nWorld')
+            self.assertNotIn("MEMORY_PALACE_OCR", html_out)
+
+            # Follow-up ordinary text turn in orchestrator must NOT re-attach pixels and must inject stored OCR readout
+            seen_calls: list[tuple[str, Any]] = []
+            reg = ProviderRegistry()
+            reg.register(
+                "gemini",
+                _StubProvider(
+                    "gemini",
+                    lambda p, **kw: (seen_calls.append((p, kw.get("images"))), "Invoice #9942 was $420.50.")[1],
+                ),
+            )
+            # Wrap _StubProvider to capture images kwarg if passed
+            class _CapProv(AIProvider):
+                def generate(self, prompt: str, **kw) -> ProviderResponse:
+                    seen_calls.append((prompt, kw.get("images")))
+                    return ProviderResponse(text="Invoice #9942 was $420.50.", provider="gemini")
+            reg2 = ProviderRegistry()
+            reg2.register("gemini", _CapProv())
+            orch = PalaceOrchestrator(ms, ProviderDispatcher(reg2), synthesizer=None, context_service=cs)
+            with patch("orchestrator._route_turn_with_ai", return_value=None):
+                res = orch.run(
+                    "What was the invoice total again?",
+                    provider_names=["gemini"],
+                    include_memory=True,
+                    include_context=True,
+                    save_to_context=False,
+                    search_depth="none",
+                    max_rounds=1,
+                )
+            self.assertTrue(seen_calls)
+            self.assertFalse(seen_calls[0][1])  # No images re-uploaded on ordinary text follow-up!
+            self.assertIn("INVOICE #9942 Total: $420.50", res.prompt)
+
+    def test_fix_g_profiles_configured_only_checkboxes_and_pinned_left_list(self):
+        from PySide6.QtWidgets import QApplication, QScrollArea
+        from palace_gui import ManageAIsDialog
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "palace_config.json"
+            cfg.write_text(
+                json.dumps(
+                    {
+                        "providers": {
+                            "gemini": {"enabled": True, "model": "gemini-3.8-flash"},
+                            "deepseek": {"enabled": True, "model": "deepseek-flash"},
+                            "openrouter": {"enabled": False, "model": ""},
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            dlg = ManageAIsDialog(config_path=cfg, initial_page="Multi-AI Squads")
+            try:
+                dlg.resize(1000, 700)
+                dlg.show()
+                app.processEvents()
+                self.assertEqual(set(dlg.squad_provider_checks.keys()), {"gemini", "deepseek"})
+                self.assertNotIn("openrouter", dlg.squad_provider_checks)
+                self.assertNotIn("anthropic", dlg.squad_provider_checks)
+                prof_idx = dlg.SETTINGS_PAGES.index("Profiles")
+                prof_pg = dlg.pages.widget(prof_idx)
+                self.assertEqual(prof_pg.objectName(), "")
+                right_scroll = prof_pg.findChild(QScrollArea, "profileRightScroll")
+                self.assertIsNotNone(right_scroll)
+                # Ensure squad_list_widget is NOT inside the right scroll area (stays pinned)
+                self.assertIsNone(right_scroll.findChild(type(dlg.squad_list_widget)))
+            finally:
+                dlg.deleteLater()
 
 
 if __name__ == "__main__":

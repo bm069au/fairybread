@@ -418,6 +418,7 @@ class SQLiteMemoryIndex:
                     draft_index INTEGER NOT NULL DEFAULT 0,
                     extracted_text TEXT NOT NULL DEFAULT '',
                     is_pinned INTEGER NOT NULL DEFAULT 0,
+                    sha256 TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
                 """
@@ -432,6 +433,7 @@ class SQLiteMemoryIndex:
                 ("draft_index", "INTEGER NOT NULL DEFAULT 0"),
                 ("extracted_text", "TEXT NOT NULL DEFAULT ''"),
                 ("is_pinned", "INTEGER NOT NULL DEFAULT 0"),
+                ("sha256", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if col_name not in existing_cols:
                     conn.execute(f"ALTER TABLE media_assets ADD COLUMN {col_name} {col_def};")
@@ -440,6 +442,9 @@ class SQLiteMemoryIndex:
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_media_assets_path ON media_assets(file_path, origin);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_media_assets_sha256 ON media_assets(sha256);"
             )
             try:
                 conn.execute(
@@ -782,6 +787,7 @@ class SQLiteMemoryIndex:
         draft_index: int = 0,
         extracted_text: str = "",
         is_pinned: bool | None = None,
+        sha256: str = "",
     ) -> str:
         raw_p = str(file_path or "").strip()
         if not raw_p:
@@ -790,7 +796,8 @@ class SQLiteMemoryIndex:
             norm_p = str(Path(raw_p).resolve())
         except OSError:
             norm_p = raw_p
-        clean_origin = "upload" if str(origin or "").strip().lower() == "upload" else "generated"
+        _orig_low = str(origin or "").strip().lower()
+        clean_origin = _orig_low if _orig_low in {"upload", "document", "generated"} else "generated"
         clean_title = str(title or "")[:160]
         clean_prompt = str(prompt or "")[:1200]
         merged_pids = list(
@@ -802,7 +809,19 @@ class SQLiteMemoryIndex:
         pids_json = json.dumps(merged_pids)
         eff_batch = str(batch_id or "")[:40]
         eff_draft_idx = int(draft_index or _infer_draft_index(clean_title) or 0)
-        eff_extracted = (str(extracted_text or "").strip() or _extract_quoted_visual_text(clean_prompt, clean_title))[:240]
+        eff_extracted = (str(extracted_text or "").strip() or _extract_quoted_visual_text(clean_prompt, clean_title))[:16000]
+        clean_sha = str(sha256 or "").strip().lower()[:64]
+        if not clean_sha and clean_origin in {"upload", "document"}:
+            try:
+                _fp_obj = Path(norm_p)
+                if _fp_obj.is_file():
+                    _h = hashlib.sha256()
+                    with _fp_obj.open("rb") as _fh:
+                        for _chunk in iter(lambda: _fh.read(1024 * 1024), b""):
+                            _h.update(_chunk)
+                    clean_sha = _h.hexdigest()
+            except OSError:
+                clean_sha = ""
         now_iso = datetime.now().isoformat(timespec="seconds")
         with self._connect() as conn:
             existing = conn.execute(
@@ -820,6 +839,7 @@ class SQLiteMemoryIndex:
                 fin_parent = primary_parent or str(ex_dict.get("parent_asset_id") or "")
                 fin_batch = eff_batch or str(ex_dict.get("batch_id") or "")
                 fin_pinned = (1 if is_pinned else 0) if is_pinned is not None else int(ex_dict.get("is_pinned") or 0)
+                fin_sha = clean_sha or str(ex_dict.get("sha256") or "")
                 conn.execute(
                     """
                     UPDATE media_assets
@@ -834,7 +854,8 @@ class SQLiteMemoryIndex:
                         batch_id = ?,
                         draft_index = ?,
                         extracted_text = ?,
-                        is_pinned = ?
+                        is_pinned = ?,
+                        sha256 = CASE WHEN ? != '' THEN ? ELSE sha256 END
                     WHERE asset_id = ?;
                     """,
                     (
@@ -850,6 +871,7 @@ class SQLiteMemoryIndex:
                         fin_draft,
                         fin_extracted,
                         fin_pinned,
+                        fin_sha, fin_sha,
                         aid,
                     ),
                 )
@@ -869,8 +891,8 @@ class SQLiteMemoryIndex:
                     asset_id, origin, session_id, message_id, file_path,
                     title, prompt, size, engine, parent_asset_id,
                     parent_asset_ids, batch_id, draft_index, extracted_text, is_pinned,
-                    created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    sha256, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     aid,
@@ -888,6 +910,7 @@ class SQLiteMemoryIndex:
                     eff_draft_idx,
                     eff_extracted,
                     (1 if is_pinned else 0) if is_pinned is not None else 0,
+                    clean_sha,
                     now_iso,
                 ),
             )
@@ -900,6 +923,66 @@ class SQLiteMemoryIndex:
                 origin=clean_origin,
             )
             return aid
+
+    def find_media_asset_by_sha256(self, sha256: str) -> dict[str, Any] | None:
+        clean_sha = str(sha256 or "").strip().lower()
+        if not clean_sha:
+            return None
+        with self._connect() as conn:
+            if len(clean_sha) >= 64:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM media_assets
+                    WHERE sha256 = ?
+                    ORDER BY (CASE WHEN extracted_text != '' THEN 0 ELSE 1 END), rowid DESC
+                    LIMIT 1;
+                    """,
+                    (clean_sha,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM media_assets
+                    WHERE sha256 LIKE ?
+                    ORDER BY (CASE WHEN extracted_text != '' THEN 0 ELSE 1 END), rowid DESC
+                    LIMIT 1;
+                    """,
+                    (clean_sha + "%",),
+                ).fetchall()
+            if not rows:
+                return None
+            return self._hydrate_media_row(rows[0])
+
+    def get_ocr_text_for_markers(self, text: str) -> list[dict[str, str]]:
+        """Resolve [MEMORY_PALACE_OCR ...] markers to stored Memory Palace extracted_text."""
+        if not text or "MEMORY_PALACE_OCR" not in text:
+            return []
+        results: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for m in re.finditer(r"\[MEMORY_PALACE_OCR\s+([^\]]+)\]", text):
+            raw_attrs = m.group(1) or ""
+            attrs = dict(re.findall(r'([a-z0-9_]+)\s*=\s*"([^"]*)"', raw_attrs, flags=re.IGNORECASE))
+            aid = str(attrs.get("asset_id") or "").strip()
+            sha = str(attrs.get("sha256") or "").strip()
+            rec = self.get_media_asset(aid) if aid else None
+            if (rec is None or not str(rec.get("extracted_text") or "").strip()) and sha:
+                rec = self.find_media_asset_by_sha256(sha)
+            if rec is None:
+                continue
+            ext = str(rec.get("extracted_text") or "").strip()
+            if not ext:
+                continue
+            key = str(rec.get("asset_id") or sha or attrs.get("file") or "")
+            if key in seen:
+                continue
+            seen.add(key)
+            results.append({
+                "asset_id": str(rec.get("asset_id") or aid),
+                "sha256": str(rec.get("sha256") or sha),
+                "file": str(attrs.get("file") or rec.get("title") or Path(str(rec.get("file_path") or "file")).name),
+                "extracted_text": ext,
+            })
+        return results
 
     def set_media_asset_pinned(self, asset_id: str, pinned: bool = True) -> bool:
         clean_id = str(asset_id or "").strip()
@@ -1088,7 +1171,7 @@ class SQLiteMemoryIndex:
         d_idx = int(it.get("draft_index") or 0)
         d_tag = f", draft#{d_idx}" if d_idx > 0 else ""
         meta = f"{orig}{', ' + sz if sz else ''}{d_tag}"
-        ext = str(it.get("extracted_text") or "").strip()
+        ext = re.sub(r"\s+", " ", str(it.get("extracted_text") or "")).strip()[:220]
         ext_bit = f' text="{ext}"' if ext else ""
         pr = re.sub(r"\s+", " ", str(it.get("prompt") or "")).strip()[:180] if rich else ""
         pr_bit = f" — {pr}" if pr else ""
@@ -1879,6 +1962,7 @@ class MemoryService:
         draft_index: int = 0,
         extracted_text: str = "",
         is_pinned: bool | None = None,
+        sha256: str = "",
     ) -> str:
         return self.index.register_media_asset(
             file_path,
@@ -1895,7 +1979,14 @@ class MemoryService:
             draft_index=draft_index,
             extracted_text=extracted_text,
             is_pinned=is_pinned,
+            sha256=sha256,
         )
+
+    def find_media_asset_by_sha256(self, sha256: str) -> dict[str, Any] | None:
+        return self.index.find_media_asset_by_sha256(sha256)
+
+    def get_ocr_text_for_markers(self, text: str) -> list[dict[str, str]]:
+        return self.index.get_ocr_text_for_markers(text)
 
     def set_media_asset_pinned(self, asset_id: str, pinned: bool = True) -> bool:
         return self.index.set_media_asset_pinned(asset_id, pinned=pinned)
@@ -2107,6 +2198,8 @@ class MemoryService:
             "the", "and", "for", "with", "that", "this", "from", "into", "about",
             "have", "does", "did", "was", "were", "will", "would", "could", "should",
             "can", "you", "your", "please", "tell", "give", "show", "make", "need",
+            "wait", "waiting", "approval", "instruction", "instructions", "told",
+            "asked", "said", "didn't", "didnt", "wrong",
         }
         tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9_'-]{4,}", raw) if t.lower() not in stop]
         if len(tokens) < 2:
@@ -2123,7 +2216,7 @@ class MemoryService:
             matched_tokens = sum(1 for tok in set(tokens) if tok in body_l)
             cov = matched_tokens / float(max(1, len(set(tokens))))
             sc = float(h.get("score") or 0.0)
-            if (sc >= float(min_score) and matched_tokens >= 2) or (cov >= 0.65 and matched_tokens >= 2 and sc >= 0.48):
+            if (sc >= float(min_score) and matched_tokens >= 2) or (cov >= 0.70 and matched_tokens >= 3 and sc >= 0.48):
                 strong.append(h)
         return strong[:3]
 

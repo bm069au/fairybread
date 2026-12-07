@@ -235,15 +235,69 @@ _EXPLICIT_ADVISORY_AUDIT_RE = re.compile(
 )
 
 
+def has_explicit_approval_gate(text: str) -> bool:
+    """Return True when the user explicitly asks to see findings/plans before any code patch or restart."""
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    clean = raw.split("\n\nATTACHED FILE EXCERPTS (user-provided reference material):", 1)[0].strip()
+    return bool(_APPROVAL_GATE_RE.search(clean))
+
+
+_APPROVAL_GATE_RE = re.compile(
+    r"\b(?:"
+    r"present\s+(?:them|it|findings|issues|bugs|changes|fixes|the\s+plan|proposed\s+(?:changes|fixes))\s+(?:to\s+me\s+)?before\s+(?:patching|applying|editing|modifying|restarting|rebooting)|"
+    r"wait\s+for\s+(?:my\s+)?(?:approval|confirmation|go[- ]?ahead|green\s+light)|"
+    r"(?:once|when|after)\s+i\s+say\s+[\"'“”]?proceed[\"'“”]?|"
+    r"(?:do\s+not|don'?t)\s+(?:patch|apply|edit|modify|restart|reboot)\s+(?:yet|until\s+i)|"
+    r"before\s+patching\b.*\b(?:proceed|approv\w*|confirm\w*)|"
+    r"approval[- ]?gated"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
 def is_explicit_advisory_only(text: str) -> bool:
     """Return True only when the user explicitly requests a read-only/advisory audit forbidding implementation."""
     raw = (text or "").strip()
     if not raw:
         return False
     clean = raw.split("\n\nATTACHED FILE EXCERPTS (user-provided reference material):", 1)[0].strip()
+    if _APPROVAL_GATE_RE.search(clean):
+        return True
     if _START_AUTOPATCH_RE.search(clean):
         return False
     return bool(_EXPLICIT_ADVISORY_AUDIT_RE.search(clean))
+
+
+_NATURAL_PATCH_APPROVAL_RE = re.compile(
+    r"\b(?:"
+    r"proceed\s+with\s+(?:this|the|that)\s+(?:update|patch|fix|change|plan|upgrade|implementation)|"
+    r"go\s+ahead\s+(?:and\s+)?(?:apply|patch|implement|update|build|do\s+it|make\s+the\s+change)|"
+    r"apply\s+(?:this|the|that)\s+(?:update|patch|fix|change)|"
+    r"implement\s+(?:this|the|that)\s+(?:update|plan|fix|change)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_natural_patch_approval(text: str) -> bool:
+    """Return True for multi-sentence imperative approvals of a prior plan (e.g. 'Proceed with this update...')."""
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    clean = raw.split("\n\nATTACHED FILE EXCERPTS (user-provided reference material):", 1)[0].strip()
+    if not clean or is_explicit_advisory_only(clean) or has_explicit_approval_gate(clean):
+        return False
+    for m in _NATURAL_PATCH_APPROVAL_RE.finditer(clean):
+        prefix = clean[max(0, m.start() - 32):m.start()]
+        if not re.search(
+            r"\b(?:do\s+not|don['’]?t|hold\s+off(?:\s+on)?|never|wait\s+to|before\s+(?:you|we))\s*$",
+            prefix,
+            re.IGNORECASE,
+        ):
+            return True
+    return False
 
 
 def has_palace_modification_topic(text: str) -> bool:
@@ -344,13 +398,17 @@ def parse_turn_commands(
     if not cleaned_user and user_part.strip():
         cleaned_user = user_part.strip()
 
+    approval_gated = has_explicit_approval_gate(raw_user_part)
     autopatch = ("autopatch" in found_cmds) or bool(_NATURAL_AUTOPATCH_RE.search(cleaned_user))
-    if autopatch and not start_slash_autopatch and bool(_READ_ONLY_ADVISORY_RE.search(raw_user_part)):
+    if approval_gated:
+        autopatch = False
+        found_cmds.discard("autopatch")
+    elif autopatch and not start_slash_autopatch and bool(_READ_ONLY_ADVISORY_RE.search(raw_user_part)):
         autopatch = False
         found_cmds.discard("autopatch")
     elif autopatch:
         found_cmds.add("autopatch")
-    include_code = autopatch or ("code" in found_cmds)
+    include_code = autopatch or ("code" in found_cmds) or (approval_gated and start_slash_autopatch)
     tangent = "tangent" in found_cmds
     full_render = bool(found_cmds & {"fullrender", "single"})
     if full_render and not start_slash_fullrender and bool(_READ_ONLY_ADVISORY_RE.search(raw_user_part)):
@@ -371,14 +429,15 @@ def parse_turn_commands(
         "cleaned_question": final_q,
         "search_depth": resolved_depth,
         "autopatch": autopatch,
+        "approval_gated": approval_gated,
         "include_code": include_code,
         "tangent": tangent,
         "full_render": full_render,
         "restore_target": restore_target,
         "multiple_restores": len(restore_targets) > 1,
         "commands": sorted(found_cmds),
-        "auto_approved": organic["auto_approved"],
-        "self_code_change_intent": organic["self_code_change_intent"],
+        "auto_approved": False if approval_gated else organic["auto_approved"],
+        "self_code_change_intent": False if approval_gated else organic["self_code_change_intent"],
         "output_detail_override": organic["output_detail_override"],
     }
 

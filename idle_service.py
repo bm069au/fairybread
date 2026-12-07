@@ -818,6 +818,9 @@ def execute_live_autopatches_in_text(
     # and never copy partial changes to LIVE_DIR.
     import os as _os
     import tempfile as _tempfile
+    import time as _time
+
+    _pre_patch_lkg_saved = False
 
     for rel_f in sorted(failed_files):
         prior_rec = pending_sync.pop(rel_f, None)
@@ -866,6 +869,28 @@ def execute_live_autopatches_in_text(
             if live_dir == source_repo_dir.resolve():
                 live_copy_skip = "live runtime is the source repository; live copy skipped"
             else:
+                if not _pre_patch_lkg_saved:
+                    try:
+                        lkg_marker = sandbox_root / "last_known_good" / "_lkg_pre_patch.json"
+                        need_lkg = True
+                        if lkg_marker.exists():
+                            try:
+                                _mk = json.loads(lkg_marker.read_text(encoding="utf-8"))
+                                if (_time.time() - float(_mk.get("ts") or 0.0)) <= 180.0:
+                                    need_lkg = False
+                            except Exception:
+                                need_lkg = True
+                        if need_lkg:
+                            from palace_ouroboros import backup_live_to_last_known_good as _backup_lkg
+                            _backup_lkg()
+                            lkg_marker.parent.mkdir(parents=True, exist_ok=True)
+                            lkg_marker.write_text(
+                                json.dumps({"ts": _time.time(), "author": str(author or "")}),
+                                encoding="utf-8",
+                            )
+                        _pre_patch_lkg_saved = True
+                    except Exception:
+                        _pre_patch_lkg_saved = True
                 live_dst = live_dir / rel_file
                 live_dst.parent.mkdir(parents=True, exist_ok=True)
                 with _tempfile.NamedTemporaryFile(

@@ -1422,12 +1422,16 @@ def extract_reference_image_paths(text: str, max_images: int = 2) -> list[Path]:
     seen: set[str] = set()
     matches = list(
         re.finditer(
-            r'\[ATTACHED_FILE_META\s+kind="([^"]+)"\s+name="([^"]+)"\s+stored="([^"]*)"\]',
+            r'\[ATTACHED_FILE_META\s+([^\]]+)\]',
             text,
         )
     )
     for m in reversed(matches):
-        kind, name, stored_name = m.group(1), m.group(2), m.group(3)
+        raw_attrs = m.group(1) or ""
+        attrs = dict(re.findall(r'([a-z0-9_]+)\s*=\s*"([^"]*)"', raw_attrs, flags=re.IGNORECASE))
+        kind = attrs.get("kind", "")
+        name = attrs.get("name", "")
+        stored_name = attrs.get("stored", "")
         if kind.lower() != "image":
             continue
         cand: Path | None = (up_dir / stored_name) if stored_name else None
@@ -3570,6 +3574,7 @@ def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
         return ""
 
     processed = _WEATHER_MAP_TAG_PATTERN.sub(_replace_weather_map, processed)
+    processed = re.sub(r"(?m)^[ \t]*\[MEMORY_PALACE_OCR\s+[^\]]+\][ \t]*\r?\n?", "", processed)
 
     # 4. Escape remaining text and format Markdown tables, headings, bold, inline code, and horizontal rules
     escaped = html.escape(processed)
