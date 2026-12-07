@@ -21,6 +21,32 @@ const LEGACY_KEYS_TO_CLEAR = [
 
 const DEFAULT_NEWS = [
   {
+    id: 'news-v096f-release',
+    title: 'Fairybread v0.96f: Unlimited Local Images & 512 MB PDFs, Write-Once Memory Palace OCR, Configured-Only Profiles & Hardened /autopatch',
+    tag: 'Release v0.96f',
+    date: '2026-12-07',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Fairybread v0.96f (Win_x64 Unified Release) removes artificial attachment limits, polishes AI profile setup, and hardens self-patching and hot-reboots:
+
+• Unlimited Local Images, 512 MB PDFs & Read-Once Attachments: Removes the 8 MB image cap so local master images attach without artificial ceilings (auto-fitted only for cloud vision API transport), raises PDFs to 512 MB, text/code to 256 MB, and DOCX to 100 MB. Dropping a file with no prompt triggers smart examination, attachments are read once instead of re-submitted on every Enter press, scanned image-only PDFs ask explicit consent before DeepSeek/Mistral OCR, and OCR/visual scrapes cache once by SHA-256 in Memory Palace (media_assets) for later recall.
+• Configured-Only AI Profile Checkboxes & Pinned Profiles List: Options → Profiles now displays only the AI providers actually configured/loaded in your system (eliminating phantom unconfigured checkboxes) and wraps the right panel in an independent scroll area so the Profiles / Squads list stays pinned.
+• Approval-Gated /autopatch, Reality Check Guard & Clean Hot-Reboot: Enforces explicit user approval gates before self-patching, recognizes natural multi-sentence patch approvals, stamps a Reality Check footer if 0 files were changed on disk, preserves clean pre-patch rollback snapshots, and fixes an in-app hot-reboot deadlock.
+• Pink Send Button & Memory Recall Accuracy: Fixes a Qt clicked(bool) signal conflict on the composer Send button and tightens high-confidence local Memory Palace recall so follow-up corrections are never hijacked.`,
+  },
+  {
+    id: 'news-v096e-release',
+    title: 'Fairybread v0.96e: 3-Drafts vs. Final Graphic Studio UX, Unified 1-AI Fast Routing, 3-Path Vision Relay & Always-on-Top Avatar Pin',
+    tag: 'Release v0.96e',
+    date: '2026-12-06',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Fairybread v0.96e (Win_x64 Unified Release) streamlines visual creation, single-AI fast routing, multi-model vision collaboration, and media lineage:
+
+• 3-Drafts vs. Final Graphic Studio UX: Introduces the 🎨 Auto / 3× / 1× composer pill, a 2-button draft choice bar, inline [ ✎ Tweak ] links, Vision Framing QC, and anti-phantom asset verification for high-res 300-DPI and banner creation.
+• Unified 1-AI Fast Turn Router & 3-Path Vision Relay: Fast single-AI turns route cleanly without council overhead, while Vision-Caption Relay lets non-vision text AIs collaborate on attached images through a vision captioner.
+• Permanent Partitioned FTS5 media_assets & Multi-Parent Lineage: Tracks generated images, edits, and visual derivations in Memory Palace with multi-parent lineage across revisions.
+• Optional Always-on-Top Voice Avatar Pin (📌): Lets you keep the 60 FPS Avatar Stage unpinned behind other windows by default, or pin it above windows on demand.`,
+  },
+  {
     id: 'news-v096d-release',
     title: 'Fairybread v0.96d: Parallel Multi-Tab Execution, Movable Alt+Drag Sidebar, Automations, Outbound & Async MCP + Website Features Tab',
     tag: 'Release v0.96d',
@@ -955,6 +981,9 @@ async function autoUpdateLatestRelease() {
 
     document.querySelectorAll('.brand-tag.dynamic-version-tag').forEach((el) => {
       el.textContent = labelVersion;
+    });
+    document.querySelectorAll('.dynamic-version-text').forEach((el) => {
+      el.textContent = cleanTag;
     });
 
     document.querySelectorAll('.dynamic-download-btn').forEach((btn) => {
