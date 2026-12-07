@@ -80,8 +80,9 @@ class ServiceTests(unittest.TestCase):
         writer.add_blank_page(width=100, height=100)
         path = self.root / 'blank.pdf'
         writer.write(path)
+        self.assertTrue(extract_attachment(path).needs_ocr_consent)
         with self.assertRaisesRegex(ValueError, 'No readable text'):
-            extract_attachment(path)
+            extract_attachment(path, allow_remote_ocr=True)
         writer.encrypt('test-password')
         writer.write(path)
         with self.assertRaisesRegex(ValueError, 'Password-protected'):
@@ -2960,7 +2961,7 @@ class VoiceUpgradeTests(unittest.TestCase):
             stt_txt = transcribe_audio_file(audio_wav_path, credential_store=cred)
             self.assertEqual(stt_txt, 'Voxtral heard this clearly')
 
-            att = extract_attachment(blank_pdf, credential_store=cred)
+            att = extract_attachment(blank_pdf, credential_store=cred, allow_remote_ocr=True)
             self.assertIn('OCR extracted text cleanly.', att.text)
 
         # 4. Verify Ctrl+V QPixmap clipboard picture paste in PySide6 / Python 3.13

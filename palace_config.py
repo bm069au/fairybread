@@ -7,6 +7,7 @@ import sys
 import threading
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 
 def is_frozen_app() -> bool:
@@ -717,11 +718,26 @@ def _read_raw_config(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
         return {"providers": {}}
 
 
+_CONFIG_WRITE_LOCK = threading.Lock()
+
+
 def _write_raw_config(data: dict[str, Any], config_path: Path = CONFIG_PATH) -> None:
-    config_path.write_text(
-        json.dumps(data, indent=2) + "\n",
-        encoding="utf-8"
-    )
+    payload = json.dumps(data, indent=2) + "\n"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    with _CONFIG_WRITE_LOCK:
+        tmp_path = config_path.with_name(f"{config_path.name}.{os.getpid()}.{uuid4().hex[:8]}.tmp")
+        try:
+            with tmp_path.open("w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(str(tmp_path), str(config_path))
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
 
 
 def load_provider_configs(

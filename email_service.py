@@ -7,6 +7,7 @@ from email.header import decode_header
 from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
 import html
+from html.parser import HTMLParser
 import imaplib
 import json
 import mimetypes
@@ -228,6 +229,52 @@ def _sanitize_untrusted_email_body(body_text: str, max_chars: int = 2400) -> str
     return txt
 
 
+class _HTMLTextExtractor(HTMLParser):
+    """Stdlib HTML-to-text converter that skips script/style blocks and preserves block line breaks."""
+
+    _SKIP_TAGS = frozenset({"script", "style", "noscript", "head"})
+    _BLOCK_TAGS = frozenset({"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "hr"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self._chunks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = (tag or "").lower()
+        if t in self._SKIP_TAGS:
+            self._skip_depth += 1
+        elif t in self._BLOCK_TAGS and self._skip_depth == 0:
+            self._chunks.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = (tag or "").lower()
+        if t in self._SKIP_TAGS:
+            self._skip_depth = max(0, self._skip_depth - 1)
+        elif t in self._BLOCK_TAGS and self._skip_depth == 0:
+            self._chunks.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0 and data:
+            self._chunks.append(data)
+
+
+def _html_to_plain_text(raw_html: str) -> str:
+    """Extract clean, readable plain text from HTML email parts using Python's stdlib HTMLParser."""
+    parser = _HTMLTextExtractor()
+    parser.feed(raw_html or "")
+    parser.close()
+    text = html.unescape("".join(parser._chunks))
+    lines = [" ".join(ln.split()) for ln in text.splitlines()]
+    collapsed: list[str] = []
+    for ln in lines:
+        if ln:
+            collapsed.append(ln)
+        elif collapsed and collapsed[-1] != "":
+            collapsed.append("")
+    return "\n".join(collapsed).strip()
+
+
 def _extract_plain_body(msg: email.message.Message) -> str:
     plain_parts: list[str] = []
     html_parts: list[str] = []
@@ -265,10 +312,7 @@ def _extract_plain_body(msg: email.message.Message) -> str:
     if plain_parts:
         return "\n".join(plain_parts).strip()
     if html_parts:
-        raw_html = "\n".join(html_parts)
-        no_scripts = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", raw_html, flags=re.IGNORECASE | re.DOTALL)
-        no_tags = re.sub(r"<[^>]+>", " ", no_scripts)
-        return html.unescape(re.sub(r"\s+", " ", no_tags)).strip()
+        return _html_to_plain_text("\n".join(html_parts))
     return ""
 
 

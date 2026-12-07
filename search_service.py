@@ -249,7 +249,7 @@ _APPROVAL_GATE_RE = re.compile(
     r"present\s+(?:them|it|findings|issues|bugs|changes|fixes|the\s+plan|proposed\s+(?:changes|fixes))\s+(?:to\s+me\s+)?before\s+(?:patching|applying|editing|modifying|restarting|rebooting)|"
     r"wait\s+for\s+(?:my\s+)?(?:approval|confirmation|go[- ]?ahead|green\s+light)|"
     r"(?:once|when|after)\s+i\s+say\s+[\"'“”]?proceed[\"'“”]?|"
-    r"(?:do\s+not|don'?t)\s+(?:patch|apply|edit|modify|restart|reboot)\s+(?:yet|until\s+i)|"
+    r"(?:do\s+not|don'?t)\s+(?:patch|apply|edit|modify|restart|reboot)\b(?:\s+(?:yet|until|without|before|unless|anything))?|"
     r"before\s+patching\b.*\b(?:proceed|approv\w*|confirm\w*)|"
     r"approval[- ]?gated"
     r")\b",

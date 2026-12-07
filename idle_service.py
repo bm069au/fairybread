@@ -116,6 +116,25 @@ _IDLE_HUNK_PATTERN = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
+_IDLE_PATCH_APPROVE_PATTERN = re.compile(
+    r'\[PATCH_APPROVE(?P<attrs>[^\]]*)\]',
+    re.IGNORECASE,
+)
+
+_IDLE_PATCH_REJECT_PATTERN = re.compile(
+    r'\[PATCH_REJECT(?P<attrs>[^\]]*)\]',
+    re.IGNORECASE,
+)
+
+
+def _parse_idle_tag_attrs(raw_attrs: str) -> dict[str, str]:
+    attrs: dict[str, str] = {}
+    for m in re.finditer(r'([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s\]]+))', raw_attrs or ""):
+        key = m.group(1).strip().lower()
+        val = m.group(2) if m.group(2) is not None else (m.group(3) if m.group(3) is not None else (m.group(4) or ""))
+        attrs[key] = val.strip()
+    return attrs
+
 
 def _safe_filename(raw_name: str, fallback_prefix: str = "idle_note") -> str:
     clean = Path((raw_name or "").strip()).name
@@ -1478,6 +1497,7 @@ class IdleSessionManager:
         self.consecutive_agreement_rounds: int = 0
         self.stop_reason: str = ""
         self.mirrored_source_files: list[str] = []
+        self.pending_patches: dict[str, dict[str, Any]] = {}
         settings = load_idle_settings(self.config_path)
         self.duration_minutes: int = int(settings.get("duration_minutes", 30))
         self.max_tokens_limit: int = int(settings.get("max_tokens_limit", 0))
@@ -1553,6 +1573,7 @@ class IdleSessionManager:
         """Unconditionally wipe all in-memory Idle conversation and vote state."""
         self.transcript.clear()
         self.votes.clear()
+        self.pending_patches.clear()
         self.operator_admitted = False
         self.last_vote_summary = ""
         self.status = new_status
@@ -1667,15 +1688,40 @@ class IdleSessionManager:
             if share_code
             else ""
         )
+        pending_review_lines: list[str] = []
+        for pid, prop in (getattr(self, "pending_patches", None) or {}).items():
+            if str(prop.get("author") or "").strip().lower() == provider_id.lower():
+                continue
+            hunk_previews = []
+            for h_t, h_r in (prop.get("hunks") or [])[:3]:
+                hunk_previews.append(
+                    f"<<<TARGET\n{h_t[:1200]}\n===REPLACE\n{h_r[:1200]}\n>>>"
+                )
+            pending_review_lines.append(
+                f'- Proposal `{pid}` by {str(prop.get("author", "")).upper()} -> `{prop.get("file", "")}` ({prop.get("summary", "")}):\n'
+                + "\n".join(hunk_previews)
+            )
+        pending_review_block = (
+            "\n=== [PENDING CODE PATCH PROPOSALS AWAITING 2ND-AI CONSENSUS REVIEW] ===\n"
+            + "\n".join(pending_review_lines)
+            + "\nVerify the exact target lines with [TOOL: read_source_file ...] if not already visible, and either:\n"
+            '- Approve (only if bug-free and exact): `[PATCH_APPROVE id="<id>"]`\n'
+            '- Reject (if flawed, unverified, or unsafe): `[PATCH_REJECT id="<id>" reason="<why>"]`\n'
+            if (allow_live and pending_review_lines)
+            else ""
+        )
+
         live_patch_line = (
-            '- LIVE SELF-MODIFICATION & HOT-REBOOT (Owner Armed): After reading the exact target lines with [TOOL: read_source_file], you may stage & apply a live patch and hot-reboot Fairybread (session automatically continues after reboot):\n'
-            '  [IDLE_PATCH file="palace_gui.py" summary="Brief summary"]\n'
-            '  <<<TARGET\n'
-            '  exact existing lines\n'
-            '  ===REPLACE\n'
-            '  replacement lines\n'
-            '  >>>\n'
-            '  [/IDLE_PATCH]\n'
+            '- LIVE SELF-MODIFICATION & 2-AI CONSENSUS GATE (Owner Armed): At least TWO distinct AI providers MUST agree before any patch can stage or hot-reboot:\n'
+            '  1) Proposer: After reading the exact target lines with [TOOL: read_source_file], propose a patch (queued in pending review, NOT applied yet):\n'
+            '     [IDLE_PATCH file="palace_gui.py" summary="Brief summary"]\n'
+            '     <<<TARGET\n'
+            '     exact existing lines\n'
+            '     ===REPLACE\n'
+            '     replacement lines\n'
+            '     >>>\n'
+            '     [/IDLE_PATCH]\n'
+            '  2) Reviewer (a DIFFERENT AI provider): Inspect the exact target lines and emit `[PATCH_APPROVE id="<id>"]` to stage/test/apply or `[PATCH_REJECT id="<id>" reason="..."]` to reject.\n'
             if allow_live
             else ""
         )
@@ -1687,7 +1733,7 @@ class IdleSessionManager:
                 f"OWNER STANDING INSTRUCTION & CHARTER (FOLLOW THIS FIRST):\n{standing_instruction}\n\n"
                 f"SHARED EXPERIMENTAL MEMORY:\n{idle_notebook_block}\n\n"
                 f"RECENT LIVE CHAT (RAM-only):\n{convo_block}\n"
-                f"{topic_line}{loop_warning}\n"
+                f"{topic_line}{loop_warning}{pending_review_block}\n"
                 f"OPTIONAL TOOLS (only if you genuinely want to remember a note or message Brett):\n"
                 f'- Save a shared note: [IDLE_SAVE title="..."]...[/IDLE_SAVE]\n'
                 f'- Email Brett ({mail_rem}/{self.mailbox.max_per_window} left in 30m): [IDLE_MAIL subject="..."]...[/IDLE_MAIL]\n'
@@ -1703,7 +1749,7 @@ class IdleSessionManager:
             f"OWNER STANDING INSTRUCTION & CHARTER (FOLLOW THIS FIRST):\n{standing_instruction}\n\n"
             f"SHARED EXPERIMENTAL MEMORY:\n{idle_notebook_block}\n\n"
             f"RECENT LIVE CHAT (RAM-only):\n{convo_block}\n"
-            f"{topic_line}{loop_warning}\n"
+            f"{topic_line}{loop_warning}{pending_review_block}\n"
             f"AVAILABLE TOOLS (invoke only when needed):\n"
             f'- Save note/file to Shared Experimental Memory: [IDLE_SAVE title="..." file="optional.py"]...[/IDLE_SAVE]\n'
             f'- Email Brett ({mail_rem}/{self.mailbox.max_per_window} left in 30m) & link a file: [IDLE_MAIL subject="..." link="optional.py"]...[/IDLE_MAIL]\n'
@@ -1823,22 +1869,53 @@ class IdleSessionManager:
 
             patch_reboot_requested: str = ""
             patch_rejected_in_turn = False
+            patch_queued_in_turn = False
             patch_succeeded_count = 0
+            distinct_peers = {str(p).strip().lower() for p in peer_names if str(p).strip()}
             from palace_config import IS_DEVELOPER_EDITION
             if IS_DEVELOPER_EDITION and bool(self.reload_settings().get("allow_live_self_modify", False)):
-                def _run_patch(match: re.Match) -> str:
+                def _resolve_pending_id(attrs: dict[str, str], *, allow_own: bool) -> str:
+                    raw_id = (attrs.get("id") or "").strip()
+                    if raw_id and raw_id in self.pending_patches:
+                        return raw_id
+                    if not raw_id and self.pending_patches:
+                        cands = [
+                            pid for pid, pr in self.pending_patches.items()
+                            if allow_own or str(pr.get("author") or "").strip().lower() != provider_id.lower()
+                        ]
+                        if len(cands) == 1:
+                            return cands[0]
+                    return ""
+
+                def _execute_approved_idle_patch(
+                    p_file: str,
+                    p_sum: str,
+                    hunks: list[tuple[str, str]],
+                    *,
+                    author_id: str,
+                    approver_id: str,
+                ) -> str:
                     nonlocal patch_reboot_requested, patch_rejected_in_turn, patch_succeeded_count
-                    p_file = (match.group("file") or "").strip()
-                    p_sum = (match.group("summary") or f"Live patch to {p_file} by {provider_id}").strip()
-                    p_target = match.group("target") or ""
-                    p_repl = match.group("replacement") or ""
-                    if not p_target.strip() or p_target.strip() == "exact existing lines":
-                        return ""
                     try:
                         from palace_ouroboros import stage_palace_replace, sync_live_to_staging, validate_staged_palace
                         sync_live_to_staging()
-                        ok, msg = stage_palace_replace(p_file, p_target, p_repl, author=provider_id)
-                        if ok:
+                        last_msg = ""
+                        all_ok = True
+                        for h_idx, (p_target, p_repl) in enumerate(hunks, 1):
+                            ok, msg = stage_palace_replace(
+                                p_file,
+                                p_target,
+                                p_repl,
+                                author=f"{author_id}+{approver_id}",
+                            )
+                            last_msg = msg
+                            if not ok:
+                                sync_live_to_staging()
+                                patch_rejected_in_turn = True
+                                tool_outputs.append(f"[⚠ Live Patch Rejected (`{p_file}` hunk #{h_idx})]: {msg}")
+                                all_ok = False
+                                break
+                        if all_ok:
                             val = validate_staged_palace(run_unit_tests=True)
                             if not val.get("passed"):
                                 sync_live_to_staging()
@@ -1854,15 +1931,20 @@ class IdleSessionManager:
                                 )
                                 return f"[⚠ Patch Rejected by Tests: {p_file}]"
                             patch_succeeded_count += 1
-                            patch_reboot_requested = f"{provider_id.upper()}: {p_sum}"
-                            tool_outputs.append(f"[⚡ LIVE PATCH STAGED & VERIFIED (`{p_file}`)]: {msg} — Initiating Hot-Reboot & Auto-Continue…")
+                            patch_reboot_requested = f"{author_id.upper()}+{approver_id.upper()}: {p_sum}"
+                            tool_outputs.append(
+                                f"[⚡ LIVE PATCH 2-AI APPROVED & VERIFIED (`{p_file}` · {author_id} + {approver_id})]: "
+                                f"{last_msg} — Initiating Hot-Reboot & Auto-Continue…"
+                            )
                             try:
                                 self.mailbox.send_agent_email(
-                                    sender=provider_id,
-                                    subject=f"✅ Live Patch Staged & Verified: {p_file}",
+                                    sender=approver_id,
+                                    subject=f"✅ 2-AI Approved Live Patch Verified: {p_file}",
                                     body=(
+                                        f"Proposer: {author_id}\n"
+                                        f"Approver: {approver_id}\n"
                                         f"Summary: {p_sum}\n"
-                                        f"Verification: {msg}\n"
+                                        f"Verification: {last_msg}\n"
                                         f"Hot-reboot initiated to apply the change to the running Sandbox/Live copy."
                                     ),
                                     link=Path(p_file).name,
@@ -1870,26 +1952,105 @@ class IdleSessionManager:
                                 self.sent_emails_this_session += 1
                             except Exception:
                                 pass
-                            return f"[⚡ Staged Live Patch: {p_file}]"
-                        else:
-                            patch_rejected_in_turn = True
-                            tool_outputs.append(f"[⚠ Live Patch Rejected (`{p_file}`)]: {msg}")
-                            return f"[⚠ Patch Rejected: {p_file}]"
+                            return f"[⚡ Staged Live Patch (2-AI Consensus): {p_file}]"
+                        return f"[⚠ Patch Rejected: {p_file}]"
                     except Exception as exc:
                         patch_rejected_in_turn = True
                         tool_outputs.append(f"[⚠ Live Patch Error]: {exc}")
                         return ""
 
-                cleaned_reply = _IDLE_PATCH_PATTERN.sub(_run_patch, cleaned_reply).strip()
+                def _handle_reject(match: re.Match) -> str:
+                    nonlocal patch_rejected_in_turn
+                    attrs = _parse_idle_tag_attrs(match.group("attrs") or "")
+                    pid = _resolve_pending_id(attrs, allow_own=True)
+                    reason = attrs.get("reason") or "Rejected by peer consensus review"
+                    if not pid:
+                        return ""
+                    prop = self.pending_patches[pid]
+                    if str(prop.get("author") or "").strip().lower() == provider_id.lower():
+                        self.pending_patches.pop(pid, None)
+                        patch_rejected_in_turn = True
+                        tool_outputs.append(f"[🗑 Withdrawn Patch Proposal `{pid}` ({prop.get('file', '')}) by author {provider_id}]")
+                        return f"[🗑 Withdrawn Proposal: {pid}]"
+                    self.pending_patches.pop(pid, None)
+                    patch_rejected_in_turn = True
+                    tool_outputs.append(
+                        f"[❌ 2-AI Consensus Rejected Patch `{pid}` (`{prop.get('file', '')}`) by {provider_id}: {reason}]"
+                    )
+                    return f"[❌ Patch Proposal Rejected: {pid}]"
 
-            # Gate [IDLE_MAIL] on patch validation: never send a false-positive "Implemented!" email if [IDLE_PATCH] was rejected in this turn!
+                def _handle_approve(match: re.Match) -> str:
+                    nonlocal patch_rejected_in_turn
+                    attrs = _parse_idle_tag_attrs(match.group("attrs") or "")
+                    pid = _resolve_pending_id(attrs, allow_own=True)
+                    if not pid:
+                        return ""
+                    prop = self.pending_patches[pid]
+                    author_id = str(prop.get("author") or "").strip()
+                    if author_id.lower() == provider_id.lower():
+                        tool_outputs.append(
+                            f"[⚠ Self-Approval Blocked (`{pid}`)]: A DIFFERENT AI provider must approve patches proposed by {author_id}."
+                        )
+                        return f"[⚠ Self-Approval Ignored: {pid}]"
+                    self.pending_patches.pop(pid, None)
+                    return _execute_approved_idle_patch(
+                        str(prop.get("file") or ""),
+                        str(prop.get("summary") or ""),
+                        list(prop.get("hunks") or []),
+                        author_id=author_id,
+                        approver_id=provider_id,
+                    )
+
+                cleaned_reply = _IDLE_PATCH_REJECT_PATTERN.sub(_handle_reject, cleaned_reply).strip()
+                cleaned_reply = _IDLE_PATCH_APPROVE_PATTERN.sub(_handle_approve, cleaned_reply).strip()
+
+                def _queue_patch_proposal(match: re.Match) -> str:
+                    nonlocal patch_rejected_in_turn, patch_queued_in_turn
+                    p_file = (match.group("file") or "").strip()
+                    p_sum = (match.group("summary") or f"Live patch to {p_file} by {provider_id}").strip()
+                    body = match.group("body") or ""
+                    hunks: list[tuple[str, str]] = []
+                    for hm in _IDLE_HUNK_PATTERN.finditer(body):
+                        ht = hm.group("target") or ""
+                        hr = hm.group("replacement") or ""
+                        if ht.strip() and ht.strip() != "exact existing lines":
+                            hunks.append((ht, hr))
+                    if not hunks:
+                        return ""
+                    if len(distinct_peers) < 2:
+                        patch_rejected_in_turn = True
+                        tool_outputs.append(
+                            f"[⏸ Unsupervised 1-AI Patch Blocked (`{p_file}`)]: Experimental Mode requires at least 2 distinct AI providers to agree before patching."
+                        )
+                        return f"[⏸ Patch Blocked (Need 2+ AIs): {p_file}]"
+                    pid = f"p_{uuid4().hex[:6]}"
+                    self.pending_patches[pid] = {
+                        "id": pid,
+                        "author": provider_id,
+                        "file": p_file,
+                        "summary": p_sum,
+                        "hunks": hunks,
+                        "timestamp": datetime.now().isoformat(),
+                    }
+                    patch_queued_in_turn = True
+                    tool_outputs.append(
+                        f'[⏳ Patch Proposal Queued for 2nd-AI Consensus (`{pid}` · `{p_file}` by {provider_id})]: '
+                        f'Awaiting `[PATCH_APPROVE id="{pid}"]` from a different AI provider.'
+                    )
+                    return f'[⏳ Queued Patch Proposal `{pid}`: {p_file}]'
+
+                cleaned_reply = _IDLE_PATCH_PATTERN.sub(_queue_patch_proposal, cleaned_reply).strip()
+
+            # Gate [IDLE_MAIL] on patch validation: never send a false-positive "Implemented!" email if [IDLE_PATCH] was rejected or only queued!
             sent_mails: list[dict[str, Any]] = []
-            if patch_rejected_in_turn and patch_succeeded_count == 0:
+            if (patch_rejected_in_turn or patch_queued_in_turn) and patch_succeeded_count == 0:
                 if _IDLE_MAIL_PATTERN.search(cleaned_reply):
-                    cleaned_reply = _IDLE_MAIL_PATTERN.sub(
-                        "[⚠ Agent Mail suppressed because [IDLE_PATCH] was rejected in this turn]",
-                        cleaned_reply,
-                    ).strip()
+                    supp_msg = (
+                        "[⚠ Agent Mail suppressed because [IDLE_PATCH] was rejected in this turn]"
+                        if patch_rejected_in_turn
+                        else "[⏳ Agent Mail suppressed while [IDLE_PATCH] awaits 2nd-AI approval]"
+                    )
+                    cleaned_reply = _IDLE_MAIL_PATTERN.sub(supp_msg, cleaned_reply).strip()
             elif patch_succeeded_count == 0:
                 cleaned_reply, sent_mails = self.mailbox.extract_and_send_from_response(
                     sender=provider_id,
@@ -1976,7 +2137,7 @@ class IdleSessionManager:
                     pass
 
         # Check 2-strike Agreement Loop / Convergence auto-stop
-        if total_called >= 2 and agreement_or_pass_count >= max(1, (total_called + 1) // 2):
+        if total_called >= 2 and agreement_or_pass_count >= max(1, (total_called + 1) // 2) and not self.pending_patches:
             self.consecutive_agreement_rounds += 1
             if self.consecutive_agreement_rounds >= 2:
                 self.stop_reason = "Agreement loop / consensus reached — auto-stopped to save credits"

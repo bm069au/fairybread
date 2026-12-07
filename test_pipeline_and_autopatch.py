@@ -2352,7 +2352,10 @@ class ExperimentalModeAutoResumeTests(unittest.TestCase):
                      return_value={"passed": False, "unittest_output": "NameError: name '_SYNONYMS' is not defined"},
                  ) as mock_val, \
                  patch.object(subprocess, "Popen") as mock_popen:
-                msgs = mgr.run_exchange_round({"cohere": lambda _p: bad_reply})
+                msgs = mgr.run_exchange_round({
+                    "cohere": lambda _p: bad_reply,
+                    "deepseek": lambda _p: "[PATCH_APPROVE]" if "PENDING CODE PATCH" in _p else "[PASS]",
+                })
 
             self.assertEqual(mock_sync.call_count, 2)
             mock_val.assert_called_once_with(run_unit_tests=True)
@@ -7011,6 +7014,220 @@ class AttachmentAndProfilesFixesFToGTests(unittest.TestCase):
                 self.assertIsNone(right_scroll.findChild(type(dlg.squad_list_widget)))
             finally:
                 dlg.deleteLater()
+
+
+class ConsensusAntiHallucinationAndScan1FixesTests(unittest.TestCase):
+    def test_experimental_mode_blocks_single_ai_and_self_approval_requires_two_distinct_ais(self):
+        from idle_service import IdleMailboxStore, IdleMemoryStore, IdleSessionManager
+        import palace_config
+        import palace_ouroboros
+        import subprocess
+
+        patch_msg = (
+            '[IDLE_PATCH file="memory_service.py" summary="Safe tweak"]\n'
+            '<<<TARGET\nreturn x\n===REPLACE\nreturn x or ""\n>>>\n'
+            '[/IDLE_PATCH]'
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            cfg_p = root / "palace_config.json"
+            palace_config.save_idle_settings(
+                {"allow_live_self_modify": True, "share_source_code": True, "idle_submode": "self_improve"},
+                config_path=cfg_p,
+            )
+            mgr = IdleSessionManager(
+                idle_memory=IdleMemoryStore(root / "idle_mem.md"),
+                mailbox=IdleMailboxStore(root / "mailbox.json"),
+                config_path=cfg_p,
+            )
+            mgr.is_idle_mode = True
+            mgr.status = "Active"
+
+            # 1) Unsupervised 1-AI provider is blocked outright
+            with patch("palace_config.IS_DEVELOPER_EDITION", True), \
+                 patch.object(palace_ouroboros, "stage_palace_replace") as mock_stage:
+                msgs1 = mgr.run_exchange_round({"gemini": lambda _p: patch_msg})
+            mock_stage.assert_not_called()
+            self.assertEqual(mgr.pending_patches, {})
+            self.assertIn("Unsupervised 1-AI Patch Blocked", "\n".join(m["content"] for m in msgs1))
+
+            # 2) Propose in 2-AI session -> queued, NOT staged yet; self-approval rejected
+            with patch("palace_config.IS_DEVELOPER_EDITION", True), \
+                 patch.object(palace_ouroboros, "stage_palace_replace") as mock_stage:
+                msgs2 = mgr.run_exchange_round({
+                    "gemini": lambda _p: patch_msg,
+                    "openai": lambda _p: "[PASS]",
+                })
+            mock_stage.assert_not_called()
+            self.assertEqual(len(mgr.pending_patches), 1)
+            pid = next(iter(mgr.pending_patches))
+            with patch("palace_config.IS_DEVELOPER_EDITION", True), \
+                 patch.object(palace_ouroboros, "stage_palace_replace") as mock_stage:
+                msgs_self = mgr.run_exchange_round({
+                    "gemini": lambda _p: f'[PATCH_APPROVE id="{pid}"]',
+                    "openai": lambda _p: "[PASS]",
+                })
+            mock_stage.assert_not_called()
+            self.assertIn(pid, mgr.pending_patches)
+            self.assertIn("Self-Approval Blocked", "\n".join(m["content"] for m in msgs_self))
+
+            # 3) Distinct 2nd AI can reject cleanly
+            with patch("palace_config.IS_DEVELOPER_EDITION", True), \
+                 patch.object(palace_ouroboros, "stage_palace_replace") as mock_stage:
+                msgs_rej = mgr.run_exchange_round({
+                    "gemini": lambda _p: "[PASS]",
+                    "openai": lambda _p: f'[PATCH_REJECT id="{pid}" reason="unsafe target"]',
+                })
+            mock_stage.assert_not_called()
+            self.assertEqual(mgr.pending_patches, {})
+            self.assertIn("Rejected Patch", "\n".join(m["content"] for m in msgs_rej))
+
+            # 4) Distinct 2nd AI approval stages & validates cleanly
+            with patch("palace_config.IS_DEVELOPER_EDITION", True), \
+                 patch.object(palace_ouroboros, "sync_live_to_staging"), \
+                 patch.object(palace_ouroboros, "stage_palace_replace", return_value=(True, "ok")) as mock_stage, \
+                 patch.object(palace_ouroboros, "validate_staged_palace", return_value={"passed": True}), \
+                 patch.object(palace_ouroboros, "write_reboot_handoff", return_value=(False, "skip", {})), \
+                 patch.object(subprocess, "Popen"):
+                msgs_ok = mgr.run_exchange_round({
+                    "gemini": lambda _p: patch_msg,
+                    "openai": lambda _p: f'[PATCH_APPROVE]' if "PENDING CODE PATCH" in _p else "[PASS]",
+                })
+            mock_stage.assert_called_once()
+            self.assertEqual(mgr.pending_patches, {})
+            self.assertIn("2-AI APPROVED & VERIFIED", "\n".join(m["content"] for m in msgs_ok))
+
+    def test_normal_autopatch_two_ai_consensus_and_not_verified_rejection(self):
+        patch_block = (
+            '[IDLE_PATCH file="palace_config.py" summary="Test tweak"]\n'
+            '<<<TARGET\nreturn {"providers": {}}\n===REPLACE\nreturn {"providers": {}}\n>>>\n'
+            '[/IDLE_PATCH]'
+        )
+        reg = ProviderRegistry()
+        # Gemini proposes a patch + hallucinated claim; OpenAI explicitly says "not verified" and emits HOLD
+        reg.register("gemini", _StubProvider("gemini", lambda _p: patch_block))
+        reg.register(
+            "openai",
+            _StubProvider(
+                "openai",
+                lambda _p: '[PATCH_REVIEW file="palace_config.py" verdict="HOLD" reason="not verified against exact source"]\nThis is not verified — hold application.',
+            ),
+        )
+        synth_calls: list[str] = []
+
+        class _FakeSynth:
+            provider_name = "gemini"
+            def synthesize(self, question, results, **kwargs):
+                from synthesizer import SynthesisResult
+                synth_calls.append(question)
+                return SynthesisResult(text=f"Synthesized reply\n{patch_block}", provider_name="gemini", contributors=("gemini", "openai"))
+
+        orch = PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(reg), synthesizer=_FakeSynth())
+        with patch("orchestrator._route_turn_with_ai", return_value=None), \
+             patch("idle_service.execute_live_autopatches_in_text", side_effect=AssertionError("1-AI unconfirmed patch must NEVER execute!")):
+            res = orch.run("/autopatch fix config saving", include_memory=False, include_context=False, search_depth="none", max_rounds=2)
+
+        self.assertEqual(res.applied_autopatch_files, [])
+        self.assertIn("2-AI Patch Consensus Gate", res.synthesis.text)
+        self.assertNotIn("Autopatch Notice", res.synthesis.text)
+        self.assertTrue(synth_calls)
+        self.assertIn("BINDING COUNCIL VERDICT & EVIDENCE LEDGER", synth_calls[0])
+        self.assertIn("HOLD=1", synth_calls[0])
+
+    def test_lead_coder_fallback_requires_second_ai_confirmation(self):
+        patch_block = (
+            '[IDLE_PATCH file="palace_config.py" summary="Lead fix"]\n'
+            '<<<TARGET\na = 1\n===REPLACE\na = 2\n>>>\n'
+            '[/IDLE_PATCH]'
+        )
+        reg = ProviderRegistry()
+        reg.register("deepseek", _StubProvider("deepseek", lambda p: patch_block if "Lead Coding Architect" in p else "Need a code read first."))
+        reg.register("openai", _StubProvider("openai", lambda p: '[PATCH_REVIEW file="palace_config.py" verdict="REJECTED" reason="target mismatch"]' if "independent 2nd-AI Code Reviewer" in p else "Cannot confirm yet."))
+        orch = PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(reg), synthesizer=None)
+        with patch("orchestrator._route_turn_with_ai", return_value=None), \
+             patch("idle_service.execute_live_autopatches_in_text", side_effect=AssertionError("Unconfirmed lead-coder patch must NOT apply!")):
+            res = orch.run("/autopatch patch palace_config.py", include_memory=False, include_context=False, search_depth="none", max_rounds=1)
+        self.assertEqual(res.applied_autopatch_files, [])
+        self.assertIn("2-AI Patch Consensus Gate", res.synthesis.text)
+
+    def test_approval_gate_regex_read_tools_and_verdict_ledger_anti_hallucination(self):
+        from search_service import has_explicit_approval_gate, parse_turn_commands
+        q = "/autopatch Run a deeper scan. DO NOT PATCH without showing me what you want to do first."
+        self.assertTrue(has_explicit_approval_gate(q))
+        parsed = parse_turn_commands(q)
+        self.assertTrue(parsed["approval_gated"])
+        self.assertFalse(parsed["autopatch"])
+
+        # Verify _execute_internal_agent_tools actually returns code excerpts on read-only turns
+        out, did = __import__("orchestrator")._execute_internal_agent_tools(
+            '[TOOL: read_symbol file="palace_config.py" query="_write_raw_config"]',
+            allow_code_tools=True,
+        )
+        self.assertTrue(did)
+        self.assertIn("def _write_raw_config", out)
+        self.assertNotIn("Autopatch Notice", out)
+
+    def test_scan1_fixes_atomic_config_optin_ocr_htmlparser_and_scaled_thumb(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import attachment_service
+        import email_service
+        import palace_config
+        from PySide6.QtGui import QImage, QImageReader, QPixmap
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import QSize
+
+        app = QApplication.instance() or QApplication([])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1) Atomic locked config save under concurrency
+            cfg_p = root / "palace_config.json"
+            def _save_worker(i: int):
+                palace_config._write_raw_config({"providers": {"gemini": {"enabled": True}}, "seq": i}, config_path=cfg_p)
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                list(pool.map(_save_worker, range(24)))
+            loaded = json.loads(cfg_p.read_text(encoding="utf-8"))
+            self.assertIn("providers", loaded)
+            self.assertEqual(list(root.glob("*.tmp")), [])
+
+            # 2) Strict opt-in remote OCR (default None -> awaits consent; >50 MB rejected)
+            fake_pdf = root / "scan.pdf"
+            fake_pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+            fake_page = SimpleNamespace(extract_text=lambda: "")
+            with patch("pypdf.PdfReader", return_value=SimpleNamespace(is_encrypted=False, pages=[fake_page])), \
+                 patch("attachment_service._ocr_scanned_pdf_with_deepseek", side_effect=AssertionError("Must not auto-OCR!")):
+                att_default = attachment_service.extract_attachment(fake_pdf)
+            self.assertTrue(att_default.needs_ocr_consent)
+
+            with patch("pypdf.PdfReader", return_value=SimpleNamespace(is_encrypted=False, pages=[fake_page])), \
+                 patch.object(attachment_service, "MAX_REMOTE_OCR_BYTES", 5):
+                with self.assertRaises(ValueError) as ctx:
+                    attachment_service.extract_attachment(fake_pdf, allow_remote_ocr=True)
+                self.assertIn("remote OCR upload safety limit", str(ctx.exception))
+
+            # 3) HTMLParser email text extraction
+            cleaned = email_service._html_to_plain_text(
+                "<html><head><style>.x{color:red}</style></head>"
+                "<body><script>alert(1)</script><p>Hello <b>Brett</b> &amp; team,</p>"
+                "<div>Invoice #42 is ready.</div></body></html>"
+            )
+            self.assertNotIn("alert", cleaned)
+            self.assertNotIn("color:red", cleaned)
+            self.assertIn("Hello Brett & team,", cleaned)
+            self.assertIn("Invoice #42 is ready.", cleaned)
+
+            # 4) Scaled QImageReader thumbnail load
+            big_png = root / "big.png"
+            img = QImage(320, 160, QImage.Format.Format_RGBA8888)
+            img.fill(0xFF3B82F6)
+            self.assertTrue(img.save(str(big_png), "PNG"))
+            reader = QImageReader(str(big_png))
+            reader.setScaledSize(QSize(116, 58))
+            thumb = reader.read()
+            del reader
+            self.assertFalse(thumb.isNull())
+            self.assertEqual(thumb.height(), 58)
+            self.assertFalse(QPixmap.fromImage(thumb.copy(29, 0, 58, 58)).isNull())
 
 
 if __name__ == "__main__":

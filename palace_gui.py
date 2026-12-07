@@ -19,7 +19,7 @@ from uuid import uuid4
 import webbrowser
 
 from PySide6.QtCore import QBuffer, QEvent, QIODevice, QMimeData, QObject, QPoint, QRect, QRectF, QSize, QStringListModel, QThread, QTimer, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QAction, QActionGroup, QBrush, QCloseEvent, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QShortcut, QSyntaxHighlighter, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QAction, QActionGroup, QBrush, QCloseEvent, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QImageReader, QKeySequence, QPainter, QPen, QPixmap, QShortcut, QSyntaxHighlighter, QTextCharFormat, QTextCursor
 try:
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
 except Exception:
@@ -22387,11 +22387,32 @@ class PalaceWindow(QMainWindow):
                     )
                     thumb_lbl = QLabel(chip)
                     thumb_lbl.setGeometry(2, 2, 58, 58)
-                    pix = QPixmap(str(stored_p))
+                    pix = QPixmap()
+                    try:
+                        reader = QImageReader(str(stored_p))
+                        reader.setAutoTransform(True)
+                        orig_sz = reader.size()
+                        if orig_sz.isValid() and orig_sz.width() > 0 and orig_sz.height() > 0:
+                            ow, oh = orig_sz.width(), orig_sz.height()
+                            scale = max(58.0 / ow, 58.0 / oh)
+                            sw = max(58, int(round(ow * scale)))
+                            sh = max(58, int(round(oh * scale)))
+                            reader.setScaledSize(QSize(sw, sh))
+                        img = reader.read()
+                        if not img.isNull():
+                            if img.width() != 58 or img.height() != 58:
+                                x0 = max(0, (img.width() - 58) // 2)
+                                y0 = max(0, (img.height() - 58) // 2)
+                                img = img.copy(x0, y0, min(58, img.width()), min(58, img.height()))
+                            pix = QPixmap.fromImage(img)
+                    except Exception:
+                        pix = QPixmap()
+                    if pix.isNull():
+                        raw_pix = QPixmap(str(stored_p))
+                        if not raw_pix.isNull():
+                            pix = raw_pix.scaled(58, 58, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
                     if not pix.isNull():
-                        thumb_lbl.setPixmap(
-                            pix.scaled(58, 58, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
-                        )
+                        thumb_lbl.setPixmap(pix)
                     thumb_lbl.setStyleSheet('border-radius: 8px; border: none;')
                     rm_btn = QPushButton('✕', chip)
                     rm_btn.setGeometry(40, 2, 20, 20)

@@ -88,6 +88,7 @@ def _archive_uploaded_file_stream(src: Path, original_name: str, *, max_archive_
 
 
 MAX_PDF_BYTES = 512 * 1024 * 1024
+MAX_REMOTE_OCR_BYTES = 50 * 1024 * 1024
 MAX_TEXT_BYTES = 256 * 1024 * 1024
 MAX_DOCX_BYTES = 100 * 1024 * 1024
 MAX_FILE_BYTES = MAX_PDF_BYTES
@@ -563,7 +564,7 @@ def extract_attachment(
             cached_aid, cached_txt = _lookup_cached_ocr_by_sha256(digest, memory_service=memory_service)
             if cached_txt:
                 text = cached_txt
-            elif allow_remote_ocr is False:
+            elif allow_remote_ocr is not True:
                 return Attachment(
                     path=path,
                     text=f"[Scanned PDF ({num_pages} page(s), {file_sz:,} bytes) — awaiting your consent for remote OCR]",
@@ -577,6 +578,11 @@ def extract_attachment(
                     file_size_bytes=file_sz,
                 )
             else:
+                if file_sz > MAX_REMOTE_OCR_BYTES:
+                    raise ValueError(
+                        f"Scanned PDF ({file_sz / (1024 * 1024):.1f} MB) exceeds the {MAX_REMOTE_OCR_BYTES // (1024 * 1024)} MB "
+                        "remote OCR upload safety limit. Split the scanned PDF into smaller chunks or run local OCR first."
+                    )
                 raw_all = path.read_bytes()
                 ocr_txt = _ocr_scanned_pdf_with_deepseek(
                     raw_all,
