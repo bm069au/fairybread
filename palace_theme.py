@@ -134,20 +134,61 @@ def _load_cached_attributions(config_path: Path | None = None) -> dict[str, dict
         return {}
 
 
+_CUSTOM_AI_COLORS: tuple[str, ...] = (
+    "#38bdf8",  # Sky
+    "#34d399",  # Emerald
+    "#fb7185",  # Coral
+    "#facc15",  # Gold
+    "#c084fc",  # Lavender
+    "#60a5fa",  # Cornflower
+    "#fb923c",  # Tangerine
+    "#2dd4bf",  # Teal
+)
+_CUSTOM_AI_ICONS: tuple[str, ...] = ("◈", "✦", "⬡", "◇", "❖", "⬢", "✧", "⟐")
+
+
+def _is_ollama_like_provider(clean: str, config_path: Path | None = None) -> bool:
+    if not clean:
+        return False
+    if clean == "ollama" or "ollama" in clean:
+        return True
+    try:
+        from palace_config import CONFIG_PATH as _DEFAULT_CFG_PATH, is_local_or_lan_endpoint, load_provider_configs
+        eff_cfg = config_path if config_path is not None else _DEFAULT_CFG_PATH
+        entry = load_provider_configs(eff_cfg).get(clean, {})
+        if isinstance(entry, dict) and is_local_or_lan_endpoint(clean, str(entry.get("base_url") or "")):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _stable_custom_idx(clean: str, size: int) -> int:
+    return sum((idx + 1) * ord(ch) for idx, ch in enumerate(clean)) % max(1, size)
+
+
 def provider_icon(name: str, *, config_path: Path | None = None) -> str:
     clean = (name or "").lower()
-    custom = _load_cached_attributions(config_path).get(clean, {}).get("icon")
-    if custom:
-        return str(custom)
-    return AI_ICONS.get(clean, "•")
+    custom = str(_load_cached_attributions(config_path).get(clean, {}).get("icon") or "").strip()
+    if custom and custom not in {"•", ".", "·"}:
+        return custom
+    if clean in AI_ICONS:
+        return AI_ICONS[clean]
+    if _is_ollama_like_provider(clean, config_path=config_path):
+        return AI_ICONS.get("ollama", "⌂")
+    return _CUSTOM_AI_ICONS[_stable_custom_idx(clean, len(_CUSTOM_AI_ICONS))]
 
 
 def provider_color(name: str, *, config_path: Path | None = None) -> str:
     clean = (name or "").lower()
-    custom = _load_cached_attributions(config_path).get(clean, {}).get("color")
-    if custom and re.fullmatch(r"#[0-9a-fA-F]{6}", custom):
+    custom = str(_load_cached_attributions(config_path).get(clean, {}).get("color") or "").strip()
+    if custom and re.fullmatch(r"#[0-9a-fA-F]{6}", custom) and custom.lower() != NEUTRAL_GREY.lower():
         return custom
-    return AI_COLORS.get(clean, NEUTRAL_GREY)
+    if clean in AI_COLORS:
+        return AI_COLORS[clean]
+    if _is_ollama_like_provider(clean, config_path=config_path):
+        return AI_COLORS.get("ollama", "#a3e635")
+    return _CUSTOM_AI_COLORS[_stable_custom_idx(clean, len(_CUSTOM_AI_COLORS))]
 
 
 def provider_bg_color(name: str) -> str:
@@ -2948,7 +2989,20 @@ def generate_comfyui_video_file(
         safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", (title or "video").strip())[:24] or "video"
         digest = hashlib.sha1(f"{clean_prompt}|{w_lat}x{h_lat}|{f_cnt}".encode("utf-8", errors="replace")).hexdigest()[:10]
         out_path = get_generated_images_dir() / f"{safe_slug}_{w_lat}x{h_lat}_{digest}{ext}"
-        out_path.write_bytes(raw_bytes)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = out_path.with_name(f"{out_path.name}.{uuid4().hex[:6]}.tmp{ext}")
+        try:
+            with tmp_path.open("wb") as vfh:
+                vfh.write(raw_bytes)
+                vfh.flush()
+                os.fsync(vfh.fileno())
+            os.replace(str(tmp_path), str(out_path))
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
         return out_path
     except Exception:
         return None

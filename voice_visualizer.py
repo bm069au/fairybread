@@ -4426,7 +4426,34 @@ class ThinkingRangeSliderWidget(QFrame):
         self._refresh_explainer()
 
     def set_provider_ladder(self, provider_slug: str = "auto") -> None:
+        self._squad_mode = False
+        self.title_label.setText("<b>🧠 AI Thinking Range</b>")
+        self.lock_single_chk.setText("Lock Single Model")
         self.track.set_provider_ladder(provider_slug)
+        self._refresh_explainer()
+
+    def set_squad_mode(self, squad_mode: bool = True) -> None:
+        """Use universal Tier 1..6 captions for Multi-AI Squads so it's clear the range applies to EVERY AI in the squad."""
+        self._squad_mode = bool(squad_mode)
+        if self._squad_mode:
+            self.title_label.setText("<b>🧠 Squad Thinking Tier Range (All AIs in Squad)</b>")
+            self.lock_single_chk.setText("Lock Fixed Tier")
+            self.lock_single_chk.setToolTip(
+                "Lock every AI in this squad to a single fixed tier (no automatic escalation to heavier models)."
+            )
+            self.track._tick_labels = [
+                "Tier 1\nFast",
+                "Tier 2\nLight",
+                "Tier 3\nBalanced",
+                "Tier 4\nSmart",
+                "Tier 5\nDeep",
+                "Tier 6\nFlagship",
+            ]
+            self.track.update()
+        else:
+            self.title_label.setText("<b>🧠 AI Thinking Range</b>")
+            self.lock_single_chk.setText("Lock Single Model")
+            self.track.set_provider_ladder("auto")
         self._refresh_explainer()
 
     def set_values(self, min_tick: int, max_tick: int, locked_single: bool = False) -> None:
@@ -4456,14 +4483,25 @@ class ThinkingRangeSliderWidget(QFrame):
         labels = [lbl.replace("\n", " ") for lbl in self.track._tick_labels]
         lo_txt = labels[lo - 1] if 1 <= lo <= len(labels) else f"Tick {lo}"
         hi_txt = labels[hi - 1] if 1 <= hi <= len(labels) else f"Tick {hi}"
+        is_sq = bool(getattr(self, "_squad_mode", False))
         if locked or lo == hi:
-            self.explainer_label.setText(
-                f"🔒 <b>Locked (Tick {lo}: {lo_txt})</b> — fixed model, no auto-switching."
-            )
+            if is_sq:
+                self.explainer_label.setText(
+                    f"🔒 <b>Locked ({lo_txt})</b> — every AI in this squad stays at this tier (no auto-escalation)."
+                )
+            else:
+                self.explainer_label.setText(
+                    f"🔒 <b>Locked (Tick {lo}: {lo_txt})</b> — fixed model, no auto-switching."
+                )
         else:
-            self.explainer_label.setText(
-                f"⚡ <b>Tick {lo} ({lo_txt}) → Tick {hi} ({hi_txt})</b> — floor to auto-escalation ceiling."
-            )
+            if is_sq:
+                self.explainer_label.setText(
+                    f"⚡ <b>{lo_txt} → {hi_txt}</b> — applies to every AI in this squad using each provider's own tier ladder."
+                )
+            else:
+                self.explainer_label.setText(
+                    f"⚡ <b>Tick {lo} ({lo_txt}) → Tick {hi} ({hi_txt})</b> — floor to auto-escalation ceiling."
+                )
 
 
 class MemoryDepthSliderTrack(QWidget):

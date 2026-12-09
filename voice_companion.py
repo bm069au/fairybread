@@ -404,6 +404,7 @@ _SET_VOICE_SENSITIVITY_TAG_RE = re.compile(r"\[SET_VOICE_SENSITIVITY\s+([^\]]+)\
 _SET_MODEL_TIER_TAG_RE = re.compile(r"\[SET_MODEL_TIER\s+([^\]]+)\]", re.IGNORECASE)
 _ADD_IGNORED_NOISE_TAG_RE = re.compile(r"\[ADD_IGNORED_NOISE\s+([^\]]+)\]", re.IGNORECASE)
 _ALWAYS_INCLUDE_WORD_TAG_RE = re.compile(r"\[ALWAYS_INCLUDE_WORD\s+([^\]]+)\]", re.IGNORECASE)
+_REMOVE_IGNORED_NOISE_TAG_RE = re.compile(r"\[REMOVE_IGNORED_NOISE\s+([^\]]+)\]", re.IGNORECASE)
 _ADD_VOICE_SUBMIT_PHRASE_TAG_RE = re.compile(r"\[ADD_VOICE_SUBMIT_PHRASE\s+([^\]]+)\]", re.IGNORECASE)
 _KV_ATTR_RE = re.compile(r'([a-zA-Z_]+)\s*=\s*"([^"]*)"|([a-zA-Z_]+)\s*=\s*\'([^\']*)\'')
 
@@ -487,6 +488,15 @@ def parse_voice_sensitivity_and_noise_tags(text: str) -> tuple[str, list[dict[st
                 upd["silence_timeout_ms"] = max(800, min(3000, int(float(raw_sil))))
             except (TypeError, ValueError):
                 pass
+        raw_hl = (
+            parsed.get("highlight_fillers")
+            or parsed.get("highlight_spoken_fillers")
+            or parsed.get("show_skipped_fillers")
+            or parsed.get("show_fillers")
+            or ""
+        ).lower()
+        if raw_hl in {"true", "false", "1", "0", "on", "off", "yes", "no"}:
+            upd["highlight_spoken_fillers"] = raw_hl in {"true", "1", "on", "yes"}
         if upd:
             sens_updates.append(upd)
         return ""
@@ -526,6 +536,7 @@ def parse_voice_sensitivity_and_noise_tags(text: str) -> tuple[str, list[dict[st
     cleaned = _SET_VOICE_SENSITIVITY_TAG_RE.sub(_repl_sens, raw)
     cleaned = _ADD_IGNORED_NOISE_TAG_RE.sub(_repl_noise, cleaned)
     cleaned = _ALWAYS_INCLUDE_WORD_TAG_RE.sub(_repl_always_inc, cleaned)
+    cleaned = _REMOVE_IGNORED_NOISE_TAG_RE.sub(_repl_always_inc, cleaned)
     cleaned = _ADD_VOICE_SUBMIT_PHRASE_TAG_RE.sub(_repl_submit_ph, cleaned)
     if always_included:
         sens_updates.append({"_always_included_words": always_included})
@@ -1553,6 +1564,7 @@ class VoiceCompanion:
         living_profile_text: str = "",
         extra_quorum_context: str = "",
         include_palace_code: bool = False,
+        recent_skipped_words: list[str] | None = None,
     ) -> VoiceCompanionDecision:
         utterance = (user_utterance or "").strip()
         if not utterance:
@@ -1692,14 +1704,25 @@ class VoiceCompanion:
         code_ctx_block = f"{code_ctx}\n\n" if code_ctx else ""
         cur_sens = int(v_cfg.get("interruption_sensitivity", 35))
         cur_ign = bool(v_cfg.get("ignore_vocal_noises", True))
+        cur_show_skipped = bool(v_cfg.get("highlight_spoken_fillers", True))
+        recent_skip_clean = [str(w).strip() for w in (recent_skipped_words or []) if str(w or "").strip()]
+        recent_skip_block = (
+            f"RECENTLY SKIPPED/STRUCK-OUT WORDS OR NOISES (shown in red strikethrough): {', '.join(recent_skip_clean[-10:])}\n"
+            if recent_skip_clean
+            else ""
+        )
         voice_sens_tool_rule = (
-            f"MICROPHONE & INTERRUPTION SENSITIVITY TOOL (Current sensitivity: {cur_sens}% [0%=Maximum noise immunity/hard to interrupt, 35%=Relaxed default, 50%=Balanced, 100%=Hair-trigger], Ignore vocal noises/ums/ahs: {cur_ign}):\n"
-            "- If the user asks you to lower/raise microphone or interruption sensitivity, stop cutting off when they make noises/coughs/sighs, or ignore their 'ums', 'ahs', or specific sounds:\n"
-            "  • Emit `[SET_VOICE_SENSITIVITY level=\"20\" ignore_fillers=\"true\"]` (pick 15-25 for low sensitivity/high noise immunity, 35 for relaxed, 50 for balanced, or add `barge_in=\"false\"` if they want zero interruption while you speak, or `silence_ms=\"1800\"` to wait longer after pauses).\n"
-            "  • If they mention a specific word/sound to ignore, also emit `[ADD_IGNORED_NOISE phrase=\"word or sound\"]`.\n"
-            "  • If a word was highlighted/ignored as a filler (`[word]`) and the user tells you to include that word or always include that word, emit `[ALWAYS_INCLUDE_WORD phrase=\"word\"]`.\n"
-            "  • If the user asks to add a custom 2+ word vocal command phrase to submit/send voice input (e.g. 'fire away' or 'ship it now'), emit `[ADD_VOICE_SUBMIT_PHRASE phrase=\"two words\"]`.\n"
-            "  • Place these tags at the very end of your reply (Fairybread applies them live and strips the tags before speaking) and confirm naturally out loud.\n"
+            f"MICROPHONE & VOICE CUSTOMIZATION TOOLS (Sensitivity: {cur_sens}% [0%=Max noise immunity, 35%=Relaxed, 50%=Balanced, 100%=Hair-trigger], Ignore vocal noises/fillers: {cur_ign}, Show skipped words in red strikethrough: {cur_show_skipped}):\n"
+            "- Understand the user's natural language — NEVER require exact keywords — when they customize voice behavior:\n"
+            "  • Lower/raise sensitivity, change pause length, stop interruptions, or turn red-strikethrough display of skipped words ON/OFF:\n"
+            "    Emit `[SET_VOICE_SENSITIVITY level=\"20\" ignore_fillers=\"true\" highlight_fillers=\"true|false\" barge_in=\"true|false\" silence_ms=\"1500\"]` (omit attributes that aren't changing).\n"
+            "  • Rescue a word/phrase that was mistakenly struck out/skipped (or 'stop crossing out that last word' / 'keep saying uh-huh'):\n"
+            "    Emit `[ALWAYS_INCLUDE_WORD phrase=\"word or phrase\"]` (use RECENTLY SKIPPED WORDS above if they refer to the last word without repeating it).\n"
+            "  • Add a word, filler, or sound to ignore/cross out:\n"
+            "    Emit `[ADD_IGNORED_NOISE phrase=\"word or phrase\"]`.\n"
+            "  • Add a custom 2+ word vocal command phrase to send voice input (e.g. 'fire away' or 'ship it now'):\n"
+            "    Emit `[ADD_VOICE_SUBMIT_PHRASE phrase=\"two words\"]`.\n"
+            "  • Place tags at the very end of your reply (Fairybread applies them live and strips them before speaking) and confirm naturally out loud.\n"
         )
 
         cur_tier = "auto" if bool(v_cfg.get("auto_model_tiering", False)) else str(v_cfg.get("voice_model_tier") or "intermediate")
@@ -1738,11 +1761,12 @@ class VoiceCompanion:
                 f"RECENT VOICE HISTORY:\n{hist_block}\n"
                 f"RECENT WORKSPACE CONTEXT:\n{(recent_chat_snippet or '(none)')[:500]}\n\n"
                 f"{topic_lock_block}"
+                f"{recent_skip_block}"
                 f"USER JUST SAID: {utterance}\n\n"
                 "SPOKEN STYLE RULES:\n"
                 "- Reply in plain natural conversational sentences only (1-3 crisp spoken sentences, contractions okay).\n"
                 "- Engage directly with the substance of what the user just said; follow genuine topic shifts, jokes, and side tangents naturally while staying locked onto the active subject when the user challenges your style.\n"
-                "- ZERO JSON, ZERO markdown, ZERO asterisks, ZERO bullet lists, ZERO URLs, ZERO code blocks, and ZERO [bracket tags] OTHER than optional trailing `[SAVE_MEMORY ...]`, `[SET_AGENT_NAME ...]`, `[SET_VOICE_SENSITIVITY ...]`, `[SET_MODEL_TIER ...]`, or `[ADD_IGNORED_NOISE ...]`."
+                "- ZERO JSON, ZERO markdown, ZERO asterisks, ZERO bullet lists, ZERO URLs, ZERO code blocks, and ZERO [bracket tags] OTHER than optional trailing `[SAVE_MEMORY ...]`, `[SET_AGENT_NAME ...]`, `[SET_VOICE_SENSITIVITY ...]`, `[SET_MODEL_TIER ...]`, `[ADD_IGNORED_NOISE ...]`, `[ALWAYS_INCLUDE_WORD ...]`, `[REMOVE_IGNORED_NOISE ...]`, or `[ADD_VOICE_SUBMIT_PHRASE ...]`."
             )
             try:
                 raw_out, pname, m_used, req_p, fell_back, fb_reason = self._invoke_fast_llm_detailed(
@@ -1872,9 +1896,10 @@ class VoiceCompanion:
             f"RECENT VOICE HISTORY:\n{hist_block}\n"
             f"RECENT WORKSPACE CONTEXT:\n{(recent_chat_snippet or '(none)')[:500]}\n\n"
             f"{topic_lock_block}"
+            f"{recent_skip_block}"
             f"USER JUST SAID: {utterance}\n\n"
             "Respond ONLY with a single valid JSON object matching this exact schema:\n"
-            '{"action": "chat|delegate|steer|status", "spoken_reply": "...", "delegated_task": "...", "steer_note": "...", "save_memory": null, "set_agent_name": null, "set_voice_sensitivity": null, "add_ignored_noise": null}\n\n'
+            '{"action": "chat|delegate|steer|status", "spoken_reply": "...", "delegated_task": "...", "steer_note": "...", "save_memory": null, "set_agent_name": null, "set_voice_sensitivity": null, "add_ignored_noise": null, "always_include_word": null}\n\n'
             "ROUTING RULES:\n"
             f"{mem_json_rule}"
             + (
@@ -1882,7 +1907,7 @@ class VoiceCompanion:
                 if code_ctx
                 else ""
             )
-            + f"- Microphone / Interruption Sensitivity & Noise Filter (Current sensitivity: {cur_sens}%): If the user asks to lower/raise sensitivity so their noises don't cut you off, or to ignore 'ums', 'ahs', or specific sounds, keep `action=\"chat\"` and set optional `\"set_voice_sensitivity\": {{\"level\": 20, \"ignore_fillers\": true}}` (and/or `\"add_ignored_noise\": \"phrase\"`) in the JSON (or include `[SET_VOICE_SENSITIVITY level=\"20\" ignore_fillers=\"true\"]` in `spoken_reply`) and confirm naturally out loud.\n"
+            + f"- Voice Customization in Natural Language (Sensitivity: {cur_sens}%, Ignore noises: {cur_ign}, Show skipped words in red strikethrough: {cur_show_skipped}): Keep `action=\"chat\"` and set `\"set_voice_sensitivity\"` (with optional `level`, `ignore_fillers`, `highlight_fillers`, `barge_in`, `silence_ms`), `\"add_ignored_noise\": \"phrase\"`, and/or `\"always_include_word\": \"word or phrase\"` (use this whenever the user says a struck-out/skipped word or phrase was a mistake or shouldn't be skipped, including referring to the recent skipped words above). Confirm naturally out loud.\n"
             + f"- Custom AI Name: If the user gives you (or another AI) a name to go by (e.g. 'call yourself Ash' or 'your name is Max'), set optional "
             f'`"set_agent_name": {{"provider": "{eff_prov or "auto"}", "name": "NewName"}}` in the JSON (keeping `action="chat"`) and adopt it naturally in `spoken_reply`.\n'
             "1. 'chat': Casual talk, debate, roleplay, follow-up banter, quick questions, memory recalls/saves, brainstorming, or simple explanations you can answer directly right now (even if the background crew is BUSY).\n"
@@ -2021,6 +2046,9 @@ class VoiceCompanion:
                 upd_s["barge_in_enabled"] = bool(raw_svs["barge_in"])
             if "ignore_fillers" in raw_svs and raw_svs["ignore_fillers"] is not None:
                 upd_s["ignore_vocal_noises"] = bool(raw_svs["ignore_fillers"])
+            for hk in ("highlight_fillers", "highlight_spoken_fillers", "show_skipped_fillers", "show_fillers"):
+                if hk in raw_svs and raw_svs[hk] is not None:
+                    upd_s["highlight_spoken_fillers"] = bool(raw_svs[hk])
             if "silence_ms" in raw_svs and raw_svs["silence_ms"] is not None:
                 try:
                     upd_s["silence_timeout_ms"] = max(800, min(3000, int(float(raw_svs["silence_ms"]))))
@@ -2037,6 +2065,16 @@ class VoiceCompanion:
             for x_n in raw_ain:
                 if str(x_n or "").strip():
                     json_noise_updates.append(str(x_n).strip())
+        raw_aiw = obj.get("always_include_word") if "always_include_word" in obj else obj.get("remove_ignored_noise")
+        aiw_items: list[str] = []
+        if isinstance(raw_aiw, str) and raw_aiw.strip():
+            aiw_items.append(raw_aiw.strip())
+        elif isinstance(raw_aiw, list):
+            for x_w in raw_aiw:
+                if str(x_w or "").strip():
+                    aiw_items.append(str(x_w).strip())
+        if aiw_items:
+            json_sens_updates.append({"_always_included_words": aiw_items})
         applied_json_voice_cfg = self._persist_voice_sensitivity_and_noise_updates(json_sens_updates, json_noise_updates)
         raw_smt = obj.get("set_model_tier")
         if isinstance(raw_smt, dict):
@@ -2161,6 +2199,7 @@ class VoiceCompanion:
         max_volleys: int | None = None,
         living_profile_text: str = "",
         include_palace_code: bool = False,
+        recent_skipped_words: list[str] | None = None,
     ) -> list[VoiceCompanionDecision]:
         """Run a 1-AI Roleplay turn or a 2-4 AI Table Quorum volley with peer reactions and anti-loop brake."""
         utterance = (user_utterance or "").strip()
@@ -2261,6 +2300,7 @@ class VoiceCompanion:
                 fallback_provider=fallback_provider,
                 living_profile_text=living_profile_text,
                 include_palace_code=include_palace_code,
+                recent_skipped_words=recent_skipped_words,
             )
             return [single]
 
@@ -2286,6 +2326,7 @@ class VoiceCompanion:
                 slot_index=s0["slot_index"],
                 living_profile_text=living_profile_text,
                 include_palace_code=include_palace_code,
+                recent_skipped_words=recent_skipped_words,
             )
             return [single]
 
@@ -2332,6 +2373,7 @@ class VoiceCompanion:
             living_profile_text=living_profile_text,
             extra_quorum_context=quorum_roster_txt,
             include_palace_code=include_palace_code,
+            recent_skipped_words=recent_skipped_words,
         )
 
         beats: list[VoiceCompanionDecision] = [beat1]

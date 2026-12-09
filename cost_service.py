@@ -71,6 +71,10 @@ MODEL_TOKEN_RATES_PER_1M: dict[str, tuple[float, float]] = {
 
 # Approximate per-minute audio & per-render image rates (USD)
 TTS_COST_PER_MINUTE_USD: dict[str, float] = {
+    "openai:gpt-realtime-2.1-mini": 0.028,
+    "openai:gpt-realtime-2.1": 0.080,
+    "openai:gpt-audio-1.5": 0.040,
+    "openai:gpt-audio-mini": 0.020,
     "openai:gpt-4o-mini-tts": 0.015,
     "openai:tts-1": 0.015,
     "openrouter:gpt-audio-mini": 0.015,
@@ -225,12 +229,21 @@ def extract_sdk_usage_tokens(
     return max(0, in_tok), max(0, out_tok)
 
 
+_MODEL_RATE_KEYS_CACHE: tuple[tuple[str, ...], tuple[str, ...]] = ((), ())
+
+
 def _lookup_model_rates(provider: str, model: str = "") -> tuple[float, float]:
+    global _MODEL_RATE_KEYS_CACHE
     m_low = (model or "").strip().lower()
     if m_low:
         if m_low in MODEL_TOKEN_RATES_PER_1M:
             return MODEL_TOKEN_RATES_PER_1M[m_low]
-        for key in sorted(MODEL_TOKEN_RATES_PER_1M.keys(), key=len, reverse=True):
+        raw_keys = tuple(MODEL_TOKEN_RATES_PER_1M.keys())
+        cached_raw, sorted_keys = _MODEL_RATE_KEYS_CACHE
+        if raw_keys != cached_raw:
+            sorted_keys = tuple(sorted(raw_keys, key=len, reverse=True))
+            _MODEL_RATE_KEYS_CACHE = (raw_keys, sorted_keys)
+        for key in sorted_keys:
             if m_low.startswith(key):
                 return MODEL_TOKEN_RATES_PER_1M[key]
     p_low = (provider or "").strip().lower()

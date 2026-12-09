@@ -1322,11 +1322,11 @@ class WindowTests(unittest.TestCase):
             self.window.tangent_btn,
             self.window.palace_code_btn,
             self.window.search_depth_btn,
-            self.window.mic_button,
             self.window.live_voice_button,
             self.window.send_button,
         ):
             self.assertTrue(bool(btn.toolTip().strip()), f'Missing tooltip on {btn}')
+        self.assertFalse(hasattr(self.window, 'mic_button'))
 
         from memory_service import load_memory_summary, save_memory_summary
         sum_init = load_memory_summary(mem_db_path)
@@ -1345,7 +1345,7 @@ class WindowTests(unittest.TestCase):
         from palace_config import FAIRYBREAD_VERSION, bump_minor_letter_version
         from search_service import is_terse_patch_confirmation, parse_turn_commands
 
-        self.assertEqual(FAIRYBREAD_VERSION, '0.96f')
+        self.assertEqual(FAIRYBREAD_VERSION, '0.96g')
         gui_src = Path(__file__).with_name('palace_gui.py').read_text(encoding='utf-8')
         self.assertIn('Proprietary Source-Available Donationware (NOT Open Source)', gui_src)
         self.assertNotIn('open-source', gui_src.lower())
@@ -3166,17 +3166,21 @@ class VoiceUpgradeTests(unittest.TestCase):
             strip_physical_non_speech_noises('[cough] (sniff) Check the dispatcher timeout *clears throat*', config_path=svc_cfg),
             'Check the dispatcher timeout',
         )
-        # Spoken hesitation fillers (um, ahh, uh) are bracketed as [um], [ahh] in display_text and stripped from clean_prompt
+        # Spoken hesitation fillers (um, ahh) AND physical noises ([cough], clears throat) appear inline as ~~word~~ when toggle is ON and are stripped from clean_prompt
         disp_h, clean_h, flagged_h = process_spoken_input_with_visual_haptics(
             'Um, [cough] check the, ahh, timeout in dispatcher.py',
             config_path=svc_cfg,
         )
-        self.assertEqual(disp_h, '[Um], check the, [ahh], timeout in dispatcher.py')
+        self.assertEqual(disp_h, '~~Um~~, ~~cough~~ check the, ~~ahh~~, timeout in dispatcher.py')
         self.assertEqual(clean_h, 'check the, timeout in dispatcher.py')
-        self.assertEqual(flagged_h, ['um', 'ahh'])
+        self.assertEqual(flagged_h, ['um', 'cough', 'ahh'])
         self.assertEqual(strip_visual_haptic_filler_tags(disp_h), 'check the, timeout in dispatcher.py')
+        self.assertEqual(
+            strip_visual_haptic_filler_tags('Check dict[key] ~~ummm~~ now'),
+            'Check dict[key] now',
+        )
 
-        # If user tells AI to always include a word (e.g. 'ahh'), it is no longer filtered as a filler
+        # If user tells AI to always include a word (e.g. 'ahh'), it is no longer filtered or struck out
         vc_inc = VoiceCompanion(
             config_path=svc_cfg,
             credential_store=svc_cred,
@@ -3193,7 +3197,7 @@ class VoiceUpgradeTests(unittest.TestCase):
             'Um, check the ahh timeout',
             config_path=svc_cfg,
         )
-        self.assertEqual(disp_h2, '[Um], check the ahh timeout')
+        self.assertEqual(disp_h2, '~~Um~~, check the ahh timeout')
         self.assertEqual(clean_h2, 'check the ahh timeout')
         self.assertEqual(flagged_h2, ['um'])
 
@@ -3641,6 +3645,319 @@ class VoiceUpgradeTests(unittest.TestCase):
                 self.assertIn('Voice && Audio', menu_titles)
                 tools_texts = [act.text() for act in win._top_menus['tools'].actions()]
                 self.assertIn('🧪 Experimental Mode', tools_texts)
+            finally:
+                win._force_quit = True
+                win.close()
+                win.deleteLater()
+                app.processEvents()
+
+    def test_voice_composer_order_skipped_strikethrough_and_llm_tools(self):
+        from credential_store import CredentialStore
+        from orchestrator import _execute_internal_agent_tools
+        from palace_gui import VoiceCompanionWorker
+        from voice_companion import VoiceCompanion, parse_voice_sensitivity_and_noise_tags
+        from voice_service import (
+            add_always_included_word,
+            load_voice_settings,
+            process_spoken_input_with_visual_haptics,
+            save_voice_settings,
+        )
+
+        # 1. Worker exposes immediate transcript_ready & noise_skipped signals
+        self.assertTrue(hasattr(VoiceCompanionWorker, 'transcript_ready'))
+        self.assertTrue(hasattr(VoiceCompanionWorker, 'noise_skipped'))
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / 'palace_config.json'
+            cred = CredentialStore(root / 'creds.json')
+            save_voice_settings(
+                {
+                    'physical_noises_list': '"cough", "sniff", "clears throat"',
+                    'spoken_fillers_list': '"um", "uh", "ahh"',
+                    'highlight_spoken_fillers': True,
+                },
+                config_path=cfg,
+            )
+
+            # 2. Multi-word physical noise ('clears throat') + filler -> struck out in display, omitted when toggle OFF
+            disp1, clean1, skipped1 = process_spoken_input_with_visual_haptics(
+                'Ummm clears throat check flights',
+                config_path=cfg,
+            )
+            self.assertEqual(disp1, '~~Ummm~~ ~~clears throat~~ check flights')
+            self.assertEqual(clean1, 'check flights')
+            self.assertEqual(skipped1, ['ummm', 'clears throat'])
+
+            save_voice_settings({'highlight_spoken_fillers': False}, config_path=cfg)
+            disp_off, clean_off, skipped_off = process_spoken_input_with_visual_haptics(
+                'Ummm cough check flights',
+                config_path=cfg,
+            )
+            self.assertEqual(disp_off, 'check flights')
+            self.assertEqual(clean_off, 'check flights')
+            self.assertEqual(skipped_off, ['ummm', 'cough'])
+            save_voice_settings({'highlight_spoken_fillers': True}, config_path=cfg)
+
+            # 3. add_always_included_word removes rescued phrase from physical_noises_list too
+            add_always_included_word('clears throat', config_path=cfg)
+            v_after = load_voice_settings(config_path=cfg)
+            self.assertIn('clears throat', v_after.get('always_included_words', ''))
+            self.assertNotIn('clears throat', v_after.get('physical_noises_list', ''))
+            disp_rescued, clean_rescued, skipped_rescued = process_spoken_input_with_visual_haptics(
+                'Note when she clears throat before speaking',
+                config_path=cfg,
+            )
+            self.assertEqual(disp_rescued, 'Note when she clears throat before speaking')
+            self.assertEqual(clean_rescued, 'Note when she clears throat before speaking')
+            self.assertEqual(skipped_rescued, [])
+
+            # 4. Natural-language LLM tags work in both orchestrator & VoiceCompanion (JSON + plain text)
+            _clean_t, sens_t, _n_t = parse_voice_sensitivity_and_noise_tags(
+                'Done [REMOVE_IGNORED_NOISE phrase="cough"] [SET_VOICE_SENSITIVITY highlight_fillers="false"]'
+            )
+            self.assertEqual(sens_t[0].get('highlight_spoken_fillers'), False)
+            self.assertIn('cough', sens_t[1].get('_always_included_words', []))
+
+            out_msg, did_run = _execute_internal_agent_tools(
+                '[REMOVE_IGNORED_NOISE phrase="cough"] [SET_VOICE_SENSITIVITY highlight_fillers="false"]',
+                config_path=cfg,
+            )
+            self.assertTrue(did_run)
+            self.assertIn('cough', load_voice_settings(config_path=cfg).get('always_included_words', ''))
+            self.assertFalse(bool(load_voice_settings(config_path=cfg).get('highlight_spoken_fillers', True)))
+
+            vc_json = VoiceCompanion(
+                config_path=cfg,
+                credential_store=cred,
+                llm_callable=lambda _p: (
+                    '{"action": "chat", "spoken_reply": "Okay, I turned skipped highlights back on and kept ummm.", '
+                    '"set_voice_sensitivity": {"highlight_fillers": true}, '
+                    '"always_include_word": "ummm"}'
+                ),
+            )
+            dec_json = vc_json.respond('Turn skipped strikethrough back on and stop skipping ummm', talk_only=False)
+            self.assertTrue(bool(load_voice_settings(config_path=cfg).get('highlight_spoken_fillers', False)))
+            self.assertIn('ummm', dec_json.updated_voice_settings.get('always_included_words', []))
+
+            # 5. GUI button order, no mic_button, Voice Input Only live strip, and toggle sync
+            win = PalaceWindow(
+                store=SessionStore(root / 'sess'),
+                palace_factory=lambda _c: _FakePalace(),
+                provider_states={'gemini': True},
+                config_path=cfg,
+            )
+            try:
+                self.assertFalse(hasattr(win, 'mic_button'))
+                btn_row = win.send_button.parentWidget().layout()
+                # Walk child widgets in composer controls row to verify order: send_button before live_voice_button before speech_mode_expand_btn
+                controls_lay = None
+                for i in range(win.composer.parentWidget().layout().count()):
+                    it = win.composer.parentWidget().layout().itemAt(i)
+                    if it and it.layout() is not None and it.layout().indexOf(win.send_button) >= 0:
+                        controls_lay = it.layout()
+                        break
+                self.assertIsNotNone(controls_lay)
+                idx_send = controls_lay.indexOf(win.send_button)
+                idx_live = controls_lay.indexOf(win.live_voice_button)
+                idx_exp = controls_lay.indexOf(win.speech_mode_expand_btn)
+                self.assertLess(idx_send, idx_live)
+                self.assertLess(idx_live, idx_exp)
+
+                # Test red strikethrough HTML formatting (keeps regular code brackets safe)
+                html_out = win._format_skipped_fillers_html('Check dict[key] ~~ummm~~ ~~cough~~ now')
+                self.assertIn('text-decoration:line-through', html_out)
+                self.assertIn('#f87171', html_out)
+                self.assertIn('dict[key]', html_out)
+                self.assertNotIn('text-decoration:line-through;">key', html_out)
+
+                # Speak Only keeps composer clean while showing muted red strikethrough in voice_heard_strip
+                save_voice_settings({'spoken_fillers_list': '"um", "uh", "ahh"'}, config_path=cfg)
+                win._activate_voice_input_only_mode(auto_start_live_voice=False)
+                win._handle_voice_input_only_transcript('Uh [sniff] check my calendar')
+                self.assertEqual(win.composer.toPlainText(), 'check my calendar')
+                self.assertIn('line-through', win.voice_heard_strip.text())
+                self.assertIn('sniff', win.voice_heard_strip.text())
+
+                # Toggle shortcut/menu action hides & persists highlight_spoken_fillers=False, then restores True
+                self.assertFalse(win._toggle_show_skipped_fillers())
+                self.assertEqual(win.voice_heard_strip.text(), '')
+                self.assertFalse(bool(load_voice_settings(config_path=cfg).get('highlight_spoken_fillers', True)))
+                self.assertTrue(win._toggle_show_skipped_fillers())
+                self.assertTrue(bool(load_voice_settings(config_path=cfg).get('highlight_spoken_fillers', False)))
+                self.assertIn('line-through', win.voice_heard_strip.text())
+            finally:
+                win._force_quit = True
+                win.close()
+                win.deleteLater()
+                app.processEvents()
+
+    def test_live_audio_replay_adaptive_vad_truthful_badge_and_three_modes(self):
+        import struct
+        import time as _t
+        from voice_service import LiveAudioSession, load_voice_settings, save_voice_settings
+
+        class _FakeIO:
+            def __init__(self):
+                self.chunks = []
+
+            def feed(self, b: bytes):
+                self.chunks.append(b)
+
+            def readAll(self):
+                return self.chunks.pop(0) if self.chunks else b''
+
+        def _tone_pcm(amp: int, dur_ms: int = 55, *, high_zcr: bool = False) -> bytes:
+            n = max(64, int(16000 * (dur_ms / 1000.0)))
+            if high_zcr:
+                # High zero-crossing unvoiced consonant-like signal that previously failed is_voiced_human_speech_chunk
+                samples = [amp if (i % 2 == 0) else -amp for i in range(n)]
+            else:
+                samples = [amp if ((i // 8) % 2 == 0) else -amp for i in range(n)]
+            return struct.pack(f'<{n}h', *samples)
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / 'palace_config.json'
+            save_voice_settings(
+                {'interruption_sensitivity': 35, 'silence_timeout_ms': 400, 'mic_gain_percent': 100},
+                config_path=cfg,
+            )
+
+            # A. Replay Scenario 1: Quiet room (2%) + quiet speech (10%) + empty raw==b'' gap polls -> MUST flush WAV
+            flushed_a = []
+            io_a = _FakeIO()
+            sess_a = LiveAudioSession(
+                config_path=cfg,
+                live_mode=True,
+                on_utterance_ready=lambda p: flushed_a.append(Path(p)),
+            )
+            sess_a._io_device = io_a
+            sess_a._gain_percent = 100
+            sess_a._silence_timeout_ms = 350
+            sess_a._started_ts = _t.monotonic() - 1.0
+            sess_a._last_voice_ts = sess_a._started_ts
+            sess_a.active = True
+
+            for _ in range(6):
+                io_a.feed(_tone_pcm(110))  # ~2% quiet floor
+                sess_a._poll_audio()
+            self.assertTrue(sess_a._calib_done)
+            self.assertLess(sess_a._noise_floor, 4.0)
+
+            for _ in range(10):
+                io_a.feed(_tone_pcm(550, high_zcr=True))  # ~10% unvoiced consonant onset (no longer dropped!)
+                sess_a._poll_audio()
+            self.assertTrue(sess_a._speech_detected)
+
+            # Empty raw==b"" reads with simulated elapsed silence MUST still flush WAV
+            sess_a._last_voice_ts = _t.monotonic() - 0.60
+            sess_a._poll_audio()
+            self.assertEqual(len(flushed_a), 1)
+            self.assertTrue(flushed_a[0].exists() and flushed_a[0].stat().st_size > 1000)
+
+            # B. Replay Scenario 2: Steady 9% room noise floor + speech -> room hum must NOT starve silence timer!
+            flushed_b = []
+            io_b = _FakeIO()
+            sess_b = LiveAudioSession(
+                config_path=cfg,
+                live_mode=True,
+                on_utterance_ready=lambda p: flushed_b.append(Path(p)),
+            )
+            sess_b._io_device = io_b
+            sess_b._gain_percent = 100
+            sess_b._silence_timeout_ms = 350
+            sess_b._started_ts = _t.monotonic() - 1.0
+            sess_b._last_voice_ts = sess_b._started_ts
+            sess_b.active = True
+
+            for _ in range(6):
+                io_b.feed(_tone_pcm(480))  # ~9% steady room hum
+                sess_b._poll_audio()
+            self.assertGreaterEqual(sess_b._noise_floor, 7.0)
+            self.assertFalse(sess_b._speech_detected)
+
+            for _ in range(10):
+                io_b.feed(_tone_pcm(1500))  # ~28% user speech clearly above 9% floor
+                sess_b._poll_audio()
+            self.assertTrue(sess_b._speech_detected)
+
+            # Back to steady 9% room hum past hangover & silence timeout -> must flush cleanly!
+            sess_b._hangover_until_ts = _t.monotonic() - 0.5
+            sess_b._last_voice_ts = _t.monotonic() - 0.6
+            io_b.feed(_tone_pcm(480))
+            sess_b._poll_audio()
+            self.assertEqual(len(flushed_b), 1)
+
+            # C. Replay Scenario 3: >14s continuous speech -> max-duration fail-safe flush even with continuous loud audio
+            flushed_c = []
+            io_c = _FakeIO()
+            sess_c = LiveAudioSession(
+                config_path=cfg,
+                live_mode=True,
+                on_utterance_ready=lambda p: flushed_c.append(Path(p)),
+            )
+            sess_c._io_device = io_c
+            sess_c._gain_percent = 100
+            sess_c._silence_timeout_ms = 950
+            sess_c._calib_done = True
+            sess_c._noise_floor = 2.0
+            sess_c.active = True
+            for _ in range(8):
+                io_c.feed(_tone_pcm(1500))
+                sess_c._poll_audio()
+            self.assertTrue(sess_c._speech_detected)
+            sess_c._speech_onset_ts = _t.monotonic() - 14.5
+            io_c.feed(_tone_pcm(1500))
+            sess_c._poll_audio()
+            self.assertEqual(len(flushed_c), 1)
+
+            # D. Truthful UI meter + 3 speech modes + zero double-processing in auto_send_silent
+            win = PalaceWindow(
+                store=SessionStore(root / 'sess'),
+                palace_factory=lambda _c: _FakePalace(),
+                provider_states={'gemini': True},
+                config_path=cfg,
+            )
+            try:
+                win.live_voice_button.setChecked(False)
+                win._on_voice_level_update(10, '▃▃▃▃▃▃', False)
+                self.assertEqual(getattr(win, '_last_voice_badge_mode', ''), 'idle_blue')
+                self.assertNotIn('✓', win.voice_level_badge.text())
+
+                win._on_voice_level_update(10, '▃▃▃▃▃▃', True)
+                self.assertEqual(getattr(win, '_last_voice_badge_mode', ''), 'active_green')
+                self.assertIn('✓ Hearing speech', win.voice_level_badge.text())
+
+                # Verify single-pass VoiceCompanionWorker output stays raw when companion_enabled=False
+                from palace_gui import VoiceCompanionWorker
+                w_test = VoiceCompanionWorker(None, None, text_input='Um check my mail', companion_enabled=False)
+                got_tr, got_done = [], []
+                w_test.transcript_ready.connect(lambda d, c: got_tr.append((d, c)))
+                w_test.completed.connect(lambda p, r: got_done.append((p, r)))
+                w_test.run()
+                self.assertEqual(got_tr, [('~~Um~~ check my mail', 'check my mail')])
+                self.assertEqual(got_done, [(None, 'Um check my mail')])
+
+                # Verify auto_send_silent forces silent_screen_only=True
+                win.active_voice_mode = 'auto_send_silent'
+                save_voice_settings({'speech_button_mode': 'auto_send_silent'}, config_path=cfg)
+                win._voice_input_clause_stack = ['check my mail']
+                win._voice_input_heard_clauses = ['~~Um~~ check my mail']
+                win.composer.setPlainText('check my mail')
+                launched = []
+                orig_launch = win._launch_session_turn
+                win._launch_session_turn = lambda **kw: launched.append(kw)
+                try:
+                    win.send_message()
+                finally:
+                    win._launch_session_turn = orig_launch
+                self.assertEqual(len(launched), 1)
+                self.assertTrue(launched[0]['silent_screen_only'])
+                self.assertEqual(launched[0]['question'], 'check my mail')
+                self.assertIn('~~Um~~', launched[0]['display_question'])
             finally:
                 win._force_quit = True
                 win.close()

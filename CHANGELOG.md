@@ -1,3 +1,23 @@
+# Fairybread — v0.96g Unified Release (Win_x64) Changelog
+
+**Version:** `0.96g` (`0.96.7.0`)
+
+## Summary of Changes in `v0.96g`
+
+- **5-Layer Anti-Hallucination Code-Audit Engine (`orchestrator.py`, `FAIRYBREAD_INVARIANTS.json`, `palace_config.py`, `openai_provider.py`):**
+  - Stale-history & Memory Palace quarantine on code-audit turns.
+  - Deterministic Claim-to-Code Evidence Gate (`verify_bug_findings_against_disk`) verifying file existence, exact snippet match, AST symbol presence, and project design invariants.
+  - Machine-readable `FAIRYBREAD_INVARIANTS.json` (protecting intentional post-release letter versioning `0.96f < 0.96g`, disabled-only grey, keyless local/LAN Ollama, etc.).
+  - Round 2 Adversarial Falsifier directive and zero-tool-call generic-filler exclusion, plus Ollama `num_ctx=16384`.
+- **Backup Restore UX & Version-Mismatch Protection (`backup_service.py`, `setup_wizard.py`, `palace_gui.py`):**
+  - Immediate archive acceptance acknowledgement, explicit version-mismatch detection & handling guidance, non-freezing background `QThread` with live `QProgressBar`, and structured Post-Restore Report dialog.
+- **LAN / Local Ollama & Clean Grid-Aligned Options UI (`palace_gui.py`, `palace_config.py`, `provider_loader.py`, `palace_theme.py`, `voice_visualizer.py`):**
+  - Dedicated `+ Add AI Provider…` dialog with live model detection (never overwrites existing providers), visible Configured AI Providers list, strict grid-aligned Options forms, active non-grey colors + shared Ollama house icon, and Multi-AI Squads universal tier slider (`Tier 1 Fast` → `Tier 6 Flagship`).
+- **Sidebar, OpenRouter, & Hardening (`palace_gui.py`, `session_store.py`, `catalog_sync.py`, `memory_service.py`, `attachment_service.py`, `cost_service.py`, `fairybread_mcp.py`):**
+  - Antigravity-style 5-row sidebar collapse with persistent expansion, full un-truncated OpenRouter live catalog + new models (`qwen/qwen4-35b-a3b`, `minimax/minimax-m4`, `z-ai/glm-5.4`, `amazon/ergo-1.0`, `stealth/tinsel-alpha`), `catalog_sync.py` HTTPS host allowlist & schema hardening, and natural-language self-patch cleanup.
+
+---
+
 # Fairybread — v0.96f Unified Release (Win_x64) Changelog
 **Release Date:** 2026-12-07
 **Version:** `0.96f` (`0.96.6.0`)

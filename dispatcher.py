@@ -1052,7 +1052,8 @@ class ProviderDispatcher:
             wait_for_cancel = getattr(cancel_event, "wait", None)
             while not watcher_stop.is_set():
                 if _cancelled(cancel_event):
-                    self.abort_all("operator_cancelled")
+                    for s in tuple(seats.values()):
+                        s.stop("operator_cancelled")
                     return
                 if callable(wait_for_cancel):
                     wait_for_cancel(_POLL_SEC)
@@ -1099,10 +1100,12 @@ class ProviderDispatcher:
             pending = set(futures)
             while pending:
                 if _cancelled(cancel_event):
-                    self.abort_all("operator_cancelled")
+                    for s in tuple(seats.values()):
+                        s.stop("operator_cancelled")
                 done, pending = wait(pending, timeout=_POLL_SEC, return_when=FIRST_COMPLETED)
                 if _cancelled(cancel_event):
-                    self.abort_all("operator_cancelled")
+                    for s in tuple(seats.values()):
+                        s.stop("operator_cancelled")
 
                 for future in done:
                     seat = futures[future]

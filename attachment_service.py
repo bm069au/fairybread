@@ -218,14 +218,24 @@ def prepare_image_bytes_for_vision_api(
             Image.MAX_IMAGE_PIXELS = 250_000_000
             with Image.open(p) as im:
                 if max(im.size) <= max_dim:
-                    return p.read_bytes(), default_mime
+                    fmt = (im.format or "").upper()
+                    fmt_map = {
+                        "PNG": "image/png",
+                        "JPEG": "image/jpeg",
+                        "JPG": "image/jpeg",
+                        "WEBP": "image/webp",
+                        "GIF": "image/gif",
+                        "BMP": "image/bmp",
+                    }
+                    return p.read_bytes(), fmt_map.get(fmt, default_mime)
         except Exception:
             try:
                 from PySide6.QtGui import QImageReader
                 rdr = QImageReader(str(p))
                 isz = rdr.size()
                 if isz.isValid() and max(isz.width(), isz.height()) <= max_dim:
-                    return p.read_bytes(), default_mime
+                    fmt_b = bytes(rdr.format()).decode("ascii", errors="ignore").lower()
+                    return p.read_bytes(), _EXT_MIME_MAP.get(f".{fmt_b}", default_mime)
                 if not isz.isValid():
                     return p.read_bytes(), default_mime
             except Exception:
@@ -248,18 +258,18 @@ def prepare_image_bytes_for_vision_api(
             elif im.mode == "L":
                 im = im.convert("RGB")
             cur = im
-            for _ in range(4):
+            for _ in range(6):
                 for q in (92, 85, 78, 70):
                     buf = io.BytesIO()
                     cur.save(buf, format="JPEG", quality=q, optimize=True)
                     data = buf.getvalue()
                     if len(data) <= max_bytes:
                         return data, "image/jpeg"
-                nw = max(512, int(cur.width * 0.75))
-                nh = max(512, int(cur.height * 0.75))
+                nw = max(256, int(cur.width * 0.75))
+                nh = max(256, int(cur.height * 0.75))
                 cur = cur.resize((nw, nh), Image.Resampling.LANCZOS)
             buf = io.BytesIO()
-            cur.save(buf, format="JPEG", quality=68)
+            cur.save(buf, format="JPEG", quality=60)
             return buf.getvalue(), "image/jpeg"
     except Exception:
         pass
@@ -279,7 +289,7 @@ def prepare_image_bytes_for_vision_api(
                 painter.end()
                 qimg = flat
             cur = qimg
-            for _ in range(4):
+            for _ in range(6):
                 for q in (92, 85, 78, 70):
                     qbuf = QBuffer()
                     qbuf.open(QIODevice.OpenModeFlag.WriteOnly)
@@ -293,7 +303,7 @@ def prepare_image_bytes_for_vision_api(
                 cur = cur.scaled(nw, nh, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             qbuf = QBuffer()
             qbuf.open(QIODevice.OpenModeFlag.WriteOnly)
-            if cur.save(qbuf, "JPEG", 68):
+            if cur.save(qbuf, "JPEG", 60):
                 raw_out = bytes(qbuf.data())
                 qbuf.close()
                 if raw_out:

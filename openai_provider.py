@@ -247,6 +247,9 @@ class OpenAIProvider(AIProvider):
             kwargs["messages"] = messages
             if self.max_tokens is not None:
                 kwargs["max_tokens"] = self.max_tokens
+            _base_low = str(self.base_url or "").lower()
+            if ":11434" in _base_low or "ollama" in str(self.provider_name or "").lower():
+                kwargs["extra_body"] = {"options": {"num_ctx": 16384}}
         else:
             if system:
                 kwargs["instructions"] = system

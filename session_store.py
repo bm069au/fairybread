@@ -8,6 +8,22 @@ from uuid import uuid4
 
 from context_service import ContextService, normalize_message_entry
 
+_INDEX_LOCKS_GUARD = threading.Lock()
+_INDEX_PATH_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _get_index_path_lock(index_path: Path) -> threading.RLock:
+    try:
+        key = str(index_path.resolve()).lower()
+    except OSError:
+        key = str(index_path).lower()
+    with _INDEX_LOCKS_GUARD:
+        lock = _INDEX_PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _INDEX_PATH_LOCKS[key] = lock
+        return lock
+
 
 class SessionStore:
     def __init__(self, root: Path | None = None):
@@ -61,6 +77,16 @@ class SessionStore:
         selected_project = self.data.get('selected_project')
         if selected_project is not None and selected_project not in project_ids:
             raise ValueError('Selected project is missing.')
+        if isinstance(self.data.get('sidebar_expanded_projects'), list):
+            valid_p_set = set(project_ids)
+            self.data['sidebar_expanded_projects'] = [
+                pid for pid in dict.fromkeys(str(x) for x in self.data['sidebar_expanded_projects'])
+                if pid in valid_p_set
+            ]
+        elif 'sidebar_expanded_projects' in self.data:
+            self.data['sidebar_expanded_projects'] = []
+        if 'sidebar_idle_expanded' in self.data:
+            self.data['sidebar_idle_expanded'] = bool(self.data.get('sidebar_idle_expanded'))
 
         ids = []
         for item in self.data['sessions']:
@@ -187,6 +213,30 @@ class SessionStore:
                 return
         raise ValueError('Unknown conversation.')
 
+    def get_sidebar_expansion(self) -> tuple[bool, set[str]]:
+        valid_proj_ids = {p['id'] for p in self.projects}
+        idle_exp = bool(self.data.get('sidebar_idle_expanded', False))
+        raw_projs = self.data.get('sidebar_expanded_projects') or []
+        if not isinstance(raw_projs, list):
+            raw_projs = []
+        proj_exp = {str(pid) for pid in raw_projs if str(pid) in valid_proj_ids}
+        return idle_exp, proj_exp
+
+    def set_sidebar_expansion(
+        self,
+        *,
+        idle_expanded: bool | None = None,
+        expanded_projects: set[str] | list[str] | None = None,
+    ) -> None:
+        valid_proj_ids = {p['id'] for p in self.projects}
+        if idle_expanded is not None:
+            self.data['sidebar_idle_expanded'] = bool(idle_expanded)
+        if expanded_projects is not None:
+            self.data['sidebar_expanded_projects'] = sorted(
+                {str(pid) for pid in expanded_projects if str(pid) in valid_proj_ids}
+            )
+        self.save()
+
     def reorder_and_assign_sessions(self, ordered_entries: list[tuple[str, str | None]]) -> None:
         """Persist a new conversation order and project_id assignments from sidebar drag-and-drop."""
         valid_proj_ids = {p['id'] for p in self.projects}
@@ -206,14 +256,16 @@ class SessionStore:
         self.save()
 
     def save(self):
-        lock = getattr(self, '_lock', None)
-        if lock is not None:
-            lock.acquire()
-        try:
-            self._save_locked()
-        finally:
-            if lock is not None:
-                lock.release()
+        path_lock = _get_index_path_lock(self.index_path)
+        inst_lock = getattr(self, '_lock', None)
+        with path_lock:
+            if inst_lock is not None:
+                inst_lock.acquire()
+            try:
+                self._save_locked()
+            finally:
+                if inst_lock is not None:
+                    inst_lock.release()
 
     def _save_locked(self):
         self.root.mkdir(parents=True, exist_ok=True)
@@ -257,7 +309,11 @@ class SessionStore:
                 pass
         temporary = self.index_path.with_name(f'.conversations-{uuid4().hex}.tmp')
         try:
-            temporary.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), encoding='utf-8')
+            payload = json.dumps(self.data, ensure_ascii=False, indent=2)
+            with temporary.open('w', encoding='utf-8') as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
             temporary.replace(self.index_path)
         finally:
             temporary.unlink(missing_ok=True)
@@ -509,6 +565,10 @@ class SessionStore:
             raise ValueError('Unknown project.')
         self._deleted_project_ids.add(project_id)
         self.data['projects'] = [p for p in self.projects if p.get('id') != project_id]
+        if isinstance(self.data.get('sidebar_expanded_projects'), list):
+            self.data['sidebar_expanded_projects'] = [
+                pid for pid in self.data['sidebar_expanded_projects'] if pid != project_id
+            ]
         if move_sessions_to_unassigned:
             for item in self.sessions:
                 if item.get('project_id') == project_id:

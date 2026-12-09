@@ -4763,7 +4763,7 @@ class V093ReleaseFeaturesTests(unittest.TestCase):
 
     def test_7_installer_iss_v093_and_update_only(self):
         iss = (Path(__file__).with_name("fairybread_setup.iss")).read_text(encoding="utf-8")
-        self.assertIn('AppDispVer "0.96f"', iss)
+        self.assertIn('AppDispVer "0.96g"', iss)
         self.assertIn('AppWinVer "0.96.6.0"', iss)
         self.assertIn("1. Update only (Recommended", iss)
         self.assertIn("/UPDATEONLY", iss)
@@ -7228,6 +7228,1647 @@ class ConsensusAntiHallucinationAndScan1FixesTests(unittest.TestCase):
             self.assertFalse(thumb.isNull())
             self.assertEqual(thumb.height(), 58)
             self.assertFalse(QPixmap.fromImage(thumb.copy(29, 0, 58, 58)).isNull())
+
+
+class ConductorRoundFixesTests(unittest.TestCase):
+    def test_round1_palace_gui_qthread_reaper_timers_and_turn_isolation(self):
+        from types import SimpleNamespace
+        from PySide6.QtCore import QTimer, Signal, QObject
+        from PySide6.QtWidgets import QApplication
+        from palace_gui import ManageAIsDialog, PalaceWindow, VoiceSummaryWorker
+
+        app = QApplication.instance() or QApplication([])
+
+        # 1) VoiceSummaryWorker logs exceptions instead of silently passing
+        class _BoomComp:
+            def summarize_completed_work(self, *_a, **_kw):
+                raise RuntimeError("boom summary")
+        w = VoiceSummaryWorker(_BoomComp(), "q", "ans", ["gemini"])
+        with patch("palace_gui.append_runtime_error_log") as mock_log:
+            w.run()
+        mock_log.assert_called_once()
+        self.assertIn("VoiceSummaryWorker", mock_log.call_args[0][0])
+
+        # 2) ManageAIsDialog._stop_pending_debounce_timers stops all 4 timers cleanly
+        class _FakeDlg:
+            _stop_pending_debounce_timers = ManageAIsDialog._stop_pending_debounce_timers
+            def __init__(self):
+                self._autosave_timer = QTimer(); self._autosave_timer.start(5000)
+                self._vol_save_timer = QTimer(); self._vol_save_timer.start(5000)
+                self._bg_washout_timer = QTimer(); self._bg_washout_timer.start(5000)
+                self._role_attr_save_timer = QTimer(); self._role_attr_save_timer.start(5000)
+        fd = _FakeDlg()
+        fd._stop_pending_debounce_timers()
+        self.assertFalse(fd._autosave_timer.isActive())
+        self.assertFalse(fd._vol_save_timer.isActive())
+        self.assertFalse(fd._bg_washout_timer.isActive())
+        self.assertFalse(fd._role_attr_save_timer.isActive())
+
+        # 3) _retain_running_worker keeps still-running QThread alive until finished, and stop_active_turn isolates sessions
+        class _FakeWorker(QObject):
+            finished = Signal()
+            def isRunning(self):
+                return True
+        fake_w = _FakeWorker()
+        dummy_win = SimpleNamespace(_orphaned_workers=set())
+        PalaceWindow._retain_running_worker(dummy_win, fake_w)
+        self.assertIn(fake_w, dummy_win._orphaned_workers)
+        fake_w.finished.emit()
+        self.assertNotIn(fake_w, dummy_win._orphaned_workers)
+
+    def test_round2_dispatcher_parallel_cancel_isolation_and_order_free_tool_tags(self):
+        import threading
+        import time
+        from dispatcher import ProviderDispatcher
+        from idle_service import execute_all_code_tools_in_text
+        from provider_registry import ProviderRegistry
+        from providers import ProviderResponse
+
+        # 1) Cancelling dispatch #1 (tab1) MUST NOT abort an active seat from dispatch #2 (tab2)
+        reg = ProviderRegistry()
+        tab2_started = threading.Event()
+        tab1_cancel = threading.Event()
+
+        class _SlowStub:
+            model = "m1"
+            def generate(self, prompt, **_kw):
+                return ProviderResponse(text="ok", provider=_kw.get("name", "x"))
+
+        class _Tab1Prov:
+            model = "m1"
+            def generate(self, prompt, **_kw):
+                time.sleep(0.35)
+                return ProviderResponse(text="tab1", provider="gemini")
+
+        class _Tab2Prov:
+            model = "m2"
+            def generate(self, prompt, **_kw):
+                tab2_started.set()
+                time.sleep(0.20)
+                return ProviderResponse(text="tab2_ok", provider="openai")
+
+        reg.register("gemini", _Tab1Prov())
+        reg.register("openai", _Tab2Prov())
+        disp = ProviderDispatcher(reg)
+        t2_out: dict = {}
+        t2 = threading.Thread(target=lambda: t2_out.update(disp.dispatch("q2", provider_names=["openai"])))
+        t2.start()
+        self.assertTrue(tab2_started.wait(timeout=2.0))
+        tab1_cancel.set()
+        disp.dispatch("q1", provider_names=["gemini"], cancel_event=tab1_cancel)
+        t2.join(timeout=3.0)
+        self.assertIn("openai", t2_out)
+        self.assertTrue(t2_out["openai"].succeeded)
+        self.assertEqual(t2_out["openai"].response.text, "tab2_ok")
+
+        # 2) Order-independent [TOOL: ...] attribute parsing works even when query/start/end precede file
+        out = execute_all_code_tools_in_text(
+            '[TOOL: read_source_file end=25 start=1 file="dispatcher.py"]\n'
+            '[TOOL: read_symbol symbol="_write_raw_config" file="palace_config.py"]'
+        )
+        self.assertIn("from __future__ import annotations", out)
+        self.assertIn("def _write_raw_config", out)
+
+    def test_round3_memory_cache_lock_session_path_lock_and_atomic_video_write(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from memory_service import SQLiteMemoryIndex
+        import palace_theme
+        from session_store import SessionStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1) SQLiteMemoryIndex concurrent searches/writes share _cache_lock safely
+            idx = SQLiteMemoryIndex(root / "mem.db")
+            idx.upsert(wing="w1", room="r1", summary="Alpha note", body="Details about alpha video pipeline")
+            def _mem_worker(i: int):
+                if i % 4 == 0:
+                    idx.upsert(wing="w1", room="r1", summary=f"Note {i}", body=f"Body {i}")
+                return idx.search("alpha", wing="w1", limit=5)
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                outs = list(pool.map(_mem_worker, range(18)))
+            self.assertTrue(all(isinstance(o, list) for o in outs))
+
+            # 2) Separate SessionStore instances pointing to the same file serialize safely via _INDEX_PATH_LOCKS
+            s1 = SessionStore(root)
+            s2 = SessionStore(root)
+            def _sess_worker(i: int):
+                store = s1 if (i % 2 == 0) else s2
+                store.create_background_session(title=f"Tab {i}")
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(_sess_worker, range(8)))
+            reloaded = SessionStore(root)
+            self.assertEqual(len(reloaded.sessions), 9)  # 1 initial + 8 created concurrently
+            self.assertEqual(list(root.glob(".conversations-*.tmp")), [])
+
+            # 3) generate_comfyui_video_file writes atomically without leaving .tmp files
+            gen_dir = root / "gen"
+            gen_dir.mkdir(parents=True, exist_ok=True)
+            class _FakeResp:
+                def __init__(self, payload: bytes):
+                    self._p = payload
+                def read(self, *_a):
+                    return self._p
+                def __enter__(self):
+                    return self
+                def __exit__(self, *_a):
+                    return False
+
+            def _fake_urlopen(req, **_kw):
+                u = req.full_url
+                if u.endswith("/prompt"):
+                    return _FakeResp(json.dumps({"prompt_id": "pid1"}).encode("utf-8"))
+                if "/history/pid1" in u:
+                    return _FakeResp(json.dumps({"pid1": {"outputs": {"7": {"gifs": [{"filename": "clip.webp"}]}}}}).encode("utf-8"))
+                return _FakeResp(b"RIFF_FAKE_WEBP_VIDEO_BYTES")
+
+            with patch("palace_theme.get_generated_images_dir", return_value=gen_dir), \
+                 patch("palace_theme.urllib_request.urlopen", side_effect=_fake_urlopen), \
+                 patch("palace_theme.time.sleep"):
+                out_vid = palace_theme.generate_comfyui_video_file("cyberpunk fairy flight", title="clip")
+            self.assertIsNotNone(out_vid)
+            self.assertTrue(out_vid.is_file())
+            self.assertEqual(out_vid.read_bytes(), b"RIFF_FAKE_WEBP_VIDEO_BYTES")
+            self.assertEqual(list(gen_dir.glob("*.tmp*")), [])
+
+    def test_pullup_menu_flattened_and_voice_input_only_in_audio_menu(self):
+        from PySide6.QtWidgets import QApplication, QMenu
+        from dispatcher import ProviderDispatcher
+        from memory_service import MemoryService
+        from orchestrator import PalaceOrchestrator
+        from palace_gui import PalaceWindow
+        from provider_registry import ProviderRegistry
+        from session_store import SessionStore
+        from voice_service import load_voice_settings
+
+        app = QApplication.instance() or QApplication([])
+        old_plat = os.environ.get("QT_QPA_PLATFORM")
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cfg = root / "palace_config.json"
+                mem = MemoryService(db_path=root / "mem.db")
+                win = PalaceWindow(
+                    store=SessionStore(root / "sess"),
+                    palace_factory=lambda _c: PalaceOrchestrator(mem, ProviderDispatcher(ProviderRegistry())),
+                    provider_states={"gemini": True, "openai": True, "deepseek": True, "qwen": True},
+                    config_path=cfg,
+                )
+                win._memory_db_path = lambda: root / "mem.db"
+                try:
+                    # 1. Pull-up menu has NO Voice Mode entry and NO nested submenus
+                    menu = QMenu(win)
+                    win._populate_profiles_and_ais_menu(menu)
+                    acts = menu.actions()
+                    texts = [a.text() for a in acts if a.text().strip()]
+                    self.assertFalse(any("Voice Mode" in t for t in texts), msg=f"Unexpected Voice Mode in {texts}")
+                    self.assertTrue(all(a.menu() is None for a in acts), msg=f"Unexpected submenu in {texts}")
+
+                    # Clicking a flattened profile entry (e.g. Coding & Work) activates it directly in one click
+                    coding_act = next((a for a in acts if "Coding" in a.text()), None)
+                    self.assertIsNotNone(coding_act, msg=f"Coding item missing in {texts}")
+                    self.assertTrue(coding_act.isCheckable())
+                    expected_label = coding_act.text().replace("&&", "&")
+                    coding_act.trigger()
+                    app.processEvents()
+                    self.assertEqual(win.current_squad_label, expected_label)
+
+                    # 2. Voice & Audio menu includes Voice Input Only (Current Profile) & fixed ampersand
+                    win._rebuild_audio_menu()
+                    audio_texts = [a.text() for a in win.audio_menu.actions() if a.text().strip()]
+                    self.assertTrue(any("Start Voice Mode (Current Profile)" in t for t in audio_texts), msg=str(audio_texts))
+                    input_only_act = next((a for a in win.audio_menu.actions() if "Voice Input Only (Current Profile)" in a.text()), None)
+                    self.assertIsNotNone(input_only_act, msg=str(audio_texts))
+                    self.assertTrue(any("Voice Profiles, Thinking Slider && Squad Settings" in t for t in audio_texts), msg=str(audio_texts))
+
+                    # Triggering Voice Input Only preserves the active profile without flipping to Talk Only
+                    input_only_act.trigger()
+                    app.processEvents()
+                    self.assertEqual(win.active_voice_mode, "input_only")
+                    self.assertFalse(bool(getattr(win, "_talk_only_mode", False)))
+                    self.assertEqual(win.current_squad_label, expected_label)
+                    self.assertEqual(load_voice_settings(cfg).get("speech_button_mode"), "input_only")
+                finally:
+                    win._force_quit = True
+                    win.close()
+                    app.processEvents()
+        finally:
+            if old_plat is None:
+                os.environ.pop("QT_QPA_PLATFORM", None)
+            else:
+                os.environ["QT_QPA_PLATFORM"] = old_plat
+
+    def test_inactive_ollama_stays_visible_in_agent_bar_and_profiles(self):
+        from PySide6.QtWidgets import QApplication
+        from dispatcher import ProviderDispatcher
+        from memory_service import MemoryService
+        from orchestrator import PalaceOrchestrator
+        from palace_gui import ManageAIsDialog, PalaceWindow
+        from provider_registry import ProviderRegistry
+        from session_store import SessionStore
+
+        app = QApplication.instance() or QApplication([])
+        old_plat = os.environ.get("QT_QPA_PLATFORM")
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cfg = root / "palace_config.json"
+                cfg.write_text(
+                    json.dumps(
+                        {
+                            "providers": {
+                                "gemini": {"enabled": True, "model": "gemini-3.8-flash"},
+                                "ollama": {
+                                    "enabled": False,
+                                    "model": "gemma3:4b",
+                                    "base_url": "http://localhost:11434/v1",
+                                },
+                                "openrouter": {"enabled": False, "model": ""},
+                            }
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                mem = MemoryService(db_path=root / "mem.db")
+                win = PalaceWindow(
+                    store=SessionStore(root / "sess"),
+                    palace_factory=lambda _c: PalaceOrchestrator(mem, ProviderDispatcher(ProviderRegistry())),
+                    provider_states=None,
+                    config_path=cfg,
+                )
+                win._memory_db_path = lambda: root / "mem.db"
+                try:
+                    self.assertIn("ollama", win.provider_labels)
+                    self.assertEqual(win.provider_details["ollama"]["status"], "Inactive")
+                    self.assertFalse(win.provider_labels["ollama"].isHidden())
+                    self.assertIn("Ollama — Inactive", win.provider_labels["ollama"].toolTip())
+                finally:
+                    win._force_quit = True
+                    win.close()
+                    app.processEvents()
+
+                dlg = ManageAIsDialog(config_path=cfg, initial_page="Multi-AI Squads")
+                try:
+                    dlg.show()
+                    app.processEvents()
+                    self.assertIn("ollama", dlg.squad_provider_checks)
+                    self.assertIn("gemini", dlg.squad_provider_checks)
+                    self.assertNotIn("openrouter", dlg.squad_provider_checks)
+                finally:
+                    dlg.close()
+                    dlg.deleteLater()
+                    app.processEvents()
+        finally:
+            if old_plat is None:
+                os.environ.pop("QT_QPA_PLATFORM", None)
+            else:
+                os.environ["QT_QPA_PLATFORM"] = old_plat
+
+    def test_squad_icon_picker_auto_suggest_no_category_and_missing_ai_readiness(self):
+        from PySide6.QtWidgets import QApplication, QMenu
+        from dispatcher import ProviderDispatcher
+        from memory_service import MemoryService
+        from orchestrator import PalaceOrchestrator
+        from palace_config import (
+            DEFAULT_AI_SQUADS,
+            assess_squad_readiness,
+            combine_squad_icon_and_name,
+            split_squad_icon_and_name,
+            suggest_squad_icon_for_name,
+        )
+        from palace_gui import ManageAIsDialog, PalaceWindow
+        from provider_registry import ProviderRegistry
+        from session_store import SessionStore
+
+        # 1. Pure helpers + 4 default studio profiles
+        for req_slug in ("chat_reasoning", "coding_work", "graphics", "video_studio"):
+            self.assertIn(req_slug, DEFAULT_AI_SQUADS)
+        self.assertEqual(split_squad_icon_and_name("💻 Coding & Work"), ("💻", "Coding & Work"))
+        self.assertEqual(split_squad_icon_and_name("🛠 Work Mode"), ("🛠️", "Work Mode"))
+        self.assertEqual(combine_squad_icon_and_name("🎬", "Movie Studio"), "🎬 Movie Studio")
+        self.assertEqual(combine_squad_icon_and_name("💻", "🛠 Coding"), "💻 Coding")
+        self.assertEqual(suggest_squad_icon_for_name("My Video Editor"), "🎬")
+        self.assertEqual(suggest_squad_icon_for_name("Python Coding"), "💻")
+
+        rd_miss = assess_squad_readiness(DEFAULT_AI_SQUADS["graphics"], {"groq"}, slug="graphics")
+        self.assertTrue(rd_miss["is_missing_required"])
+        self.assertIn("ComfyUI", rd_miss["hint"])
+        rd_comfy = assess_squad_readiness(DEFAULT_AI_SQUADS["graphics"], {"groq"}, local_comfyui_configured=True, slug="graphics")
+        self.assertFalse(rd_comfy["is_missing_required"])
+        rd_or = assess_squad_readiness(DEFAULT_AI_SQUADS["coding_work"], set(), openrouter_enabled=True, slug="coding_work")
+        self.assertFalse(rd_or["is_missing_required"])
+
+        # 2. GUI checks: icon dropdown, Category removal, Smart Auto-Icon, and Missing-AI banner + pull-up tag
+        app = QApplication.instance() or QApplication([])
+        old_plat = os.environ.get("QT_QPA_PLATFORM")
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                cfg = root / "palace_config.json"
+                cfg.write_text(
+                    json.dumps({"providers": {"groq": {"enabled": True}}}),
+                    encoding="utf-8",
+                )
+                dlg = ManageAIsDialog(config_path=cfg, initial_page="Multi-AI Squads")
+                try:
+                    dlg.show()
+                    app.processEvents()
+                    self.assertTrue(hasattr(dlg, "squad_icon_combo"))
+                    self.assertFalse(hasattr(dlg, "squad_category_combo"))
+
+                    # Select graphics profile -> Missing-AI banner appears and list shows (⚠ 0 ready)
+                    gfx_row = next(
+                        i for i in range(dlg.squad_list_widget.count())
+                        if dlg.squad_list_widget.item(i).data(256) == "graphics"
+                    )
+                    dlg.squad_list_widget.setCurrentRow(gfx_row)
+                    app.processEvents()
+                    self.assertFalse(dlg.squad_missing_ai_banner.isHidden())
+                    self.assertIn("⚠ 0 ready", dlg.squad_list_widget.item(gfx_row).text())
+
+                    # Add new squad and edit name -> Smart Auto-Icon snaps to 💻 and saves "💻 Coding"
+                    prof_pg = dlg.pages.widget(dlg.SETTINGS_PAGES.index("Profiles"))
+                    add_btn = next(
+                        b for b in prof_pg.findChildren(type(dlg.squad_open_providers_btn))
+                        if b.text().strip() == "+ New"
+                    )
+                    add_btn.click()
+                    app.processEvents()
+                    dlg.squad_label_edit.setText("Coding")
+                    dlg.squad_label_edit.textEdited.emit("Coding")
+                    app.processEvents()
+                    self.assertEqual(dlg.squad_icon_combo.currentData(), "💻")
+                    dlg._flush_squad_editor()
+                    cur_item = dlg.squad_list_widget.currentItem()
+                    cur_key = cur_item.data(256)
+                    self.assertEqual(dlg._squads_data[cur_key]["label"], "💻 Coding")
+                    self.assertEqual(dlg._squads_data[cur_key]["icon"], "💻")
+                finally:
+                    dlg.close()
+                    dlg.deleteLater()
+                    app.processEvents()
+
+                # 3. Pull-up menu tags missing-AI profiles with ⚠ Needs AI
+                mem = MemoryService(db_path=root / "mem.db")
+                win = PalaceWindow(
+                    store=SessionStore(root / "sess"),
+                    palace_factory=lambda _c: PalaceOrchestrator(mem, ProviderDispatcher(ProviderRegistry())),
+                    provider_states={"groq": True},
+                    config_path=cfg,
+                )
+                win._memory_db_path = lambda: root / "mem.db"
+                try:
+                    menu = QMenu(win)
+                    win._populate_profiles_and_ais_menu(menu)
+                    texts = [a.text() for a in menu.actions() if a.text().strip()]
+                    self.assertTrue(any("Images && Graphics" in t and "⚠ Needs AI" in t for t in texts), msg=str(texts))
+                    self.assertTrue(any("Chat && Reasoning" in t and "⚠ Needs AI" not in t for t in texts), msg=str(texts))
+                finally:
+                    win._force_quit = True
+                    win.close()
+                    app.processEvents()
+        finally:
+            if old_plat is None:
+                os.environ.pop("QT_QPA_PLATFORM", None)
+            else:
+                os.environ["QT_QPA_PLATFORM"] = old_plat
+
+    def test_openai_realtime_tts_migration_and_gemini_quality_order(self):
+        import base64
+        import inspect
+        import io
+        import wave
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import openai
+        import cost_service
+        import voice_service
+
+        # 1. No deprecated tts-1 / gpt-4o-mini-tts in _stream_openai_pcm source
+        src = inspect.getsource(voice_service._stream_openai_pcm)
+        self.assertNotIn("gpt-4o-mini-tts", src)
+        self.assertNotIn("tts-1", src)
+        self.assertEqual(voice_service._resolve_openai_realtime_voice("nova"), "coral")
+        self.assertEqual(voice_service._resolve_openai_realtime_voice("onyx"), "ash")
+        self.assertEqual(voice_service._resolve_openai_realtime_voice("marin"), "marin")
+
+        # 2. Primary Realtime WebSocket streaming yields even-aligned PCM deltas
+        captured: dict = {}
+
+        class _FakeConn:
+            def __init__(self):
+                self.session = SimpleNamespace(update=lambda **kw: captured.setdefault("session", kw))
+            def __enter__(self):
+                return self
+            def __exit__(self, *_a):
+                return False
+            def send(self, payload):
+                captured["send"] = payload
+            def __iter__(self):
+                yield SimpleNamespace(type="response.output_audio.delta", delta=base64.b64encode(b"\x01\x02\x03").decode())
+                yield SimpleNamespace(type="response.output_audio.delta", delta=base64.b64encode(b"\x04\x05\x06").decode())
+                yield SimpleNamespace(type="response.output_audio.done")
+
+        class _FakeClientRT:
+            def __init__(self, **_kw):
+                self.realtime = SimpleNamespace(
+                    connect=lambda **kw: (captured.setdefault("connect", kw), _FakeConn())[1]
+                )
+
+        with patch.object(openai, "OpenAI", _FakeClientRT):
+            pcm_chunks = list(
+                voice_service._stream_openai_pcm(
+                    "Read this exact sentence.",
+                    api_key="sk-test",
+                    voice="nova",
+                    instructions="Warm clear",
+                    speed=1.0,
+                )
+            )
+        joined = b"".join(pcm_chunks)
+        self.assertEqual(joined, b"\x01\x02\x03\x04\x05\x06")
+        self.assertEqual(captured["connect"]["model"], "gpt-realtime-2.1-mini")
+        self.assertEqual(captured["session"]["session"]["audio"]["output"]["voice"], "coral")
+        self.assertEqual(captured["session"]["session"]["audio"]["output"]["format"], {"type": "audio/pcm", "rate": 24000})
+        self.assertIn("verbatim", captured["send"]["response"]["instructions"].lower())
+
+        # 3. HTTP chat/completions audio fallback works when Realtime WebSocket fails
+        wav_buf = io.BytesIO()
+        with wave.open(wav_buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            wf.writeframes(b"\x10\x20\x30\x40")
+        b64_wav = base64.b64encode(wav_buf.getvalue()).decode()
+
+        class _FakeClientFallback:
+            def __init__(self, **_kw):
+                def _fail_rt(**_rt_kw):
+                    raise RuntimeError("ws blocked")
+                self.realtime = SimpleNamespace(connect=_fail_rt)
+                self.chat = SimpleNamespace(
+                    completions=SimpleNamespace(
+                        create=lambda **kw: (
+                            captured.setdefault("http_model", kw.get("model")),
+                            SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(audio=SimpleNamespace(data=b64_wav)))]),
+                        )[1]
+                    )
+                )
+
+        with patch.object(openai, "OpenAI", _FakeClientFallback):
+            fb_chunks = list(
+                voice_service._stream_openai_pcm(
+                    "Fallback check.",
+                    api_key="sk-test",
+                    voice="marin",
+                    instructions="",
+                    speed=1.0,
+                )
+            )
+        self.assertEqual(b"".join(fb_chunks), b"\x10\x20\x30\x40")
+        self.assertEqual(captured["http_model"], "gpt-audio-1.5")
+
+        # 4. Gemini TTS prioritizes full gemini-3.8-flash-tts BEFORE lite
+        tried_gemini: list[str] = []
+        from google import genai
+        class _FakeGenAI:
+            def __init__(self, **_kw):
+                def _gen(model, **_gkw):
+                    tried_gemini.append(model)
+                    return SimpleNamespace(
+                        candidates=[
+                            SimpleNamespace(
+                                content=SimpleNamespace(
+                                    parts=[SimpleNamespace(inline_data=SimpleNamespace(data=b"\x01\x02\x03\x04", mime_type="audio/L16;rate=24000"))]
+                                )
+                            )
+                        ]
+                    )
+                self.models = SimpleNamespace(generate_content=_gen)
+
+        with patch.object(genai, "Client", _FakeGenAI):
+            pcm_g, sr_g, gm_used = voice_service._synthesize_gemini_pcm("Hello", api_key="gem-test", voice="Kore")
+        self.assertEqual(pcm_g, b"\x01\x02\x03\x04")
+        self.assertEqual(sr_g, 24000)
+        self.assertEqual(tried_gemini[0], "gemini-3.8-flash-tts")
+        self.assertEqual(gm_used, "gemini-3.8-flash-tts")
+
+        # 5. Cost table includes gpt-realtime-2.1-mini
+        self.assertAlmostEqual(cost_service.estimate_tts_cost_usd("openai:gpt-realtime-2.1-mini", 60.0), 0.028, places=5)
+
+    def test_large_update_pill_background_download_cache_and_recovery_dialog(self):
+        import hashlib
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QApplication
+        import catalog_sync
+        from dispatcher import ProviderDispatcher
+        from memory_service import MemoryService
+        from orchestrator import PalaceOrchestrator
+        from palace_gui import PalaceWindow
+        from palace_ouroboros import audit_palace_window_geometry
+        from provider_registry import ProviderRegistry
+        from session_store import SessionStore
+
+        app = QApplication.instance() or QApplication([])
+        old_plat = os.environ.get("QT_QPA_PLATFORM")
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                dl_dir = root / "updates"
+                dl_dir.mkdir(parents=True, exist_ok=True)
+                fake_bytes = b"MZ_FAKE_UPDATER_BINARY_" * 512
+                sha = hashlib.sha256(fake_bytes).hexdigest()
+                exe_path = dl_dir / "Fairybread_Setup.exe"
+                exe_path.write_bytes(fake_bytes)
+
+                # 1) Verified cache reuse avoids re-downloading and fires progress(size, size)
+                prog_calls: list[tuple[int, int]] = []
+                called_net = {"hit": False}
+                def _fail_dl(*_a, **_kw):
+                    called_net["hit"] = True
+                    raise AssertionError("Should not re-download verified cached installer")
+
+                with patch.object(catalog_sync, "_default_downloader", side_effect=_fail_dl):
+                    ok_cached, msg_cached, out_p = catalog_sync.download_and_verify_installer(
+                        "https://github.com/bm069au/fairybread/releases/download/v0.99a/Fairybread_Setup.exe",
+                        dl_dir,
+                        expected_sha256=sha,
+                        on_progress=lambda d, t: prog_calls.append((d, t)),
+                    )
+                self.assertTrue(ok_cached, msg=msg_cached)
+                self.assertFalse(called_net["hit"])
+                self.assertEqual(out_p, exe_path)
+                self.assertEqual(prog_calls[-1], (len(fake_bytes), len(fake_bytes)))
+
+                # 2) Inno Setup script includes /REINSTALL param helper
+                iss_txt = (Path(__file__).resolve().parent / "fairybread_setup.iss").read_text(encoding="utf-8")
+                self.assertIn("IsReinstallParam", iss_txt)
+                self.assertIn("'/REINSTALL'", iss_txt)
+
+                # 3) Large Update Pill (>= 150px, zero clipping) + progress/ready transitions + Update/Recovery Dialog
+                cfg = root / "palace_config.json"
+                cfg.write_text(json.dumps({"providers": {"gemini": {"enabled": True}}}), encoding="utf-8")
+                mem = MemoryService(db_path=root / "mem.db")
+                win = PalaceWindow(
+                    store=SessionStore(root / "sess"),
+                    palace_factory=lambda _c: PalaceOrchestrator(mem, ProviderDispatcher(ProviderRegistry())),
+                    provider_states={"gemini": True},
+                    config_path=cfg,
+                )
+                win._memory_db_path = lambda: root / "mem.db"
+                try:
+                    win.show()
+                    win._apply_catalog_sync_result(
+                        {
+                            "ok": True,
+                            "update_available": True,
+                            "has_newer_version": True,
+                            "current_version": "0.96f",
+                            "latest_app_version": "0.99a",
+                            "release_summary": "Big update test",
+                            "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.99a/Fairybread_Setup.exe",
+                            "installer_sha256": sha,
+                        },
+                        manual=False,
+                    )
+                    app.processEvents()
+                    self.assertTrue(win.update_available_btn.isVisible())
+                    self.assertGreaterEqual(win.update_available_btn.minimumWidth(), 150)
+
+                    win._on_update_download_progress(50, 100)
+                    self.assertIn("50%", win.update_available_btn.text())
+
+                    win._on_update_download_finished(True, "Verified", str(exe_path))
+                    app.processEvents()
+                    self.assertIn("Install v0.99a Ready", win.update_available_btn.text())
+                    audit = audit_palace_window_geometry(win)
+                    self.assertEqual(audit["clipped_widget_count"], 0, msg=str(audit.get("clipped_widgets")))
+
+                    dlg, hooks = win._build_update_available_dialog()
+                    try:
+                        self.assertEqual(hooks["primary_btn"].text(), "🚀 Install Update Now")
+                        self.assertTrue(hooks["radio_standard"].isChecked())
+                        self.assertFalse(hooks["clean_reset_settings_chk"].isEnabled())
+                        hooks["radio_clean_reinstall"].setChecked(True)
+                        app.processEvents()
+                        self.assertTrue(hooks["clean_reset_settings_chk"].isEnabled())
+                        self.assertEqual(hooks["rec_reset_btn"].text(), "↺ Reset Settings…")
+                        self.assertEqual(hooks["rec_theme_btn"].text(), "🎨 Safe Theme Reset")
+                        self.assertEqual(hooks["rec_backup_btn"].text(), "💾 Backup && Restore…")
+                    finally:
+                        dlg.close()
+                        dlg.deleteLater()
+                        app.processEvents()
+                finally:
+                    win._force_quit = True
+                    win.close()
+                    app.processEvents()
+        finally:
+            if old_plat is None:
+                os.environ.pop("QT_QPA_PLATFORM", None)
+            else:
+                os.environ["QT_QPA_PLATFORM"] = old_plat
+
+    def test_live_hunt_fixes_consensus_scoping_catalog_voice_watchdog_and_ouroboros(self):
+        from PySide6.QtWidgets import QApplication
+        import catalog_sync
+        import palace_ouroboros
+        import palace_watchdog
+        import voice_service
+
+        # 1) Multi-file 2-AI consensus: saying "voice_service.py unverified" must NOT veto catalog_sync.py when 2 peers propose it
+        cat_patch = (
+            '[IDLE_PATCH file="catalog_sync.py" summary="Catalog fix"]\n'
+            '<<<TARGET\nx = 1\n===REPLACE\nx = 2\n>>>\n'
+            '[/IDLE_PATCH]'
+        )
+        reg = ProviderRegistry()
+        reg.register(
+            "openai",
+            _StubProvider("openai", lambda _p: f"{cat_patch}\nNote: voice_service.py stays unverified."),
+        )
+        reg.register(
+            "deepseek",
+            _StubProvider("deepseek", lambda _p: f"{cat_patch}\nCannot confirm voice_service.py yet."),
+        )
+
+        class _FakeSynthMulti:
+            provider_name = "gemini"
+            def synthesize(self, question, results, **kwargs):
+                from synthesizer import SynthesisResult
+                return SynthesisResult(text=cat_patch, provider_name="gemini", contributors=("openai", "deepseek"))
+
+        orch = PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(reg), synthesizer=_FakeSynthMulti())
+        with patch("orchestrator._route_turn_with_ai", return_value=None), \
+             patch("idle_service.execute_live_autopatches_in_text", return_value=("Applied clean", ["catalog_sync.py"], "Catalog fix")) as mock_exec:
+            res_ok = orch.run("/autopatch apply the catalog_sync fix", include_memory=False, include_context=False, search_depth="none", max_rounds=2)
+        mock_exec.assert_called()
+        self.assertEqual(res_ok.applied_autopatch_files, ["catalog_sync.py"])
+
+        # 2) Inline backticked ⚡ [AUTOPATCH STAGED: ...] is stripped cleanly when consensus holds patches
+        hold_patch = (
+            '[IDLE_PATCH file="palace_config.py" summary="Held"]\n'
+            '<<<TARGET\na = 1\n===REPLACE\na = 2\n>>>\n'
+            '[/IDLE_PATCH]'
+        )
+        reg2 = ProviderRegistry()
+        reg2.register("gemini", _StubProvider("gemini", lambda _p: hold_patch))
+        reg2.register("openai", _StubProvider("openai", lambda _p: '[PATCH_REVIEW file="palace_config.py" verdict="HOLD" reason="hold"]'))
+
+        class _FakeSynthInlineBanner:
+            provider_name = "gemini"
+            def synthesize(self, question, results, **kwargs):
+                from synthesizer import SynthesisResult
+                return SynthesisResult(
+                    text="Staged clean `⚡ [AUTOPATCH STAGED: REBOOTING TO CONTINUE NEXT STEP]`\n" + hold_patch,
+                    provider_name="gemini",
+                    contributors=("gemini", "openai"),
+                )
+
+        orch2 = PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(reg2), synthesizer=_FakeSynthInlineBanner())
+        with patch("orchestrator._route_turn_with_ai", return_value=None), \
+             patch("idle_service.execute_live_autopatches_in_text", side_effect=AssertionError("Must hold!")):
+            res_held = orch2.run("/autopatch fix config", include_memory=False, include_context=False, search_depth="none", max_rounds=2)
+        self.assertEqual(res_held.applied_autopatch_files, [])
+        self.assertNotIn("AUTOPATCH STAGED", res_held.synthesis.text)
+
+        # 3) catalog_sync: live OpenRouter fetch survives cache-write OSError, atomic cache leaves no .tmp, and bad dest returns (False, ..., None)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_payload = json.dumps({"data": [{"id": "openai/gpt-6.2-sol", "name": "GPT 6.2"}]}).encode("utf-8")
+            class _FakeHTTP:
+                def read(self, *_a):
+                    return fake_payload
+                def __enter__(self):
+                    return self
+                def __exit__(self, *_a):
+                    return False
+
+            with patch.object(catalog_sync.urllib_request, "urlopen", return_value=_FakeHTTP()), \
+                 patch.object(catalog_sync, "_atomic_write_json_text", side_effect=PermissionError("disk locked")):
+                models = catalog_sync.fetch_openrouter_live_catalog(cache_path=root / "or_cache.json")
+            self.assertEqual(len(models), 1)
+            self.assertEqual(models[0]["id"], "openai/gpt-6.2-sol")
+
+            cache_f = root / "cat.json"
+            catalog_sync._write_cache(cache_f, fetched_at=1.0, etag="e1", payload={"latest_app_version": "0.96f"})
+            self.assertTrue(cache_f.is_file())
+            self.assertEqual(list(root.glob("*.tmp")), [])
+
+            with patch.object(Path, "mkdir", side_effect=PermissionError("no mkdir")):
+                ok_dl, msg_dl, path_dl = catalog_sync.download_and_verify_installer(
+                    "https://github.com/bm069au/fairybread/releases/download/v0.97a/Setup.exe",
+                    root / "blocked_dir",
+                )
+            self.assertFalse(ok_dl)
+            self.assertIn("Download failed", msg_dl)
+            self.assertIsNone(path_dl)
+
+            # 4) watchdog _atomic_write_json writes cleanly with no .tmp leftovers
+            wd_json = root / "handoff.json"
+            palace_watchdog._atomic_write_json(wd_json, {"ok": True})
+            self.assertEqual(json.loads(wd_json.read_text(encoding="utf-8")), {"ok": True})
+            self.assertEqual(list(root.glob("*.tmp")), [])
+
+        # 5) LiveAudioSession.stop logs drain failures via _log_voice_diagnostic instead of silent pass
+        sess = voice_service.LiveAudioSession(live_mode=False)
+        sess._io_device = SimpleNamespace(readAll=lambda: (_ for _ in ()).throw(RuntimeError("io read boom")))
+        with patch.object(voice_service, "_log_voice_diagnostic") as mock_vlog:
+            sess.stop(discard=False)
+        mock_vlog.assert_called()
+        self.assertIn("drain error", mock_vlog.call_args[0][0])
+
+        # 6) palace_ouroboros.capture_palace_window_snapshot does not set snapshot_path when pixmap.save returns False
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp2:
+            out_dir = Path(tmp2)
+            fake_pixmap = SimpleNamespace(isNull=lambda: False, width=lambda: 100, height=lambda: 100, save=lambda *_a: False)
+            fake_win = SimpleNamespace(
+                grab=lambda: fake_pixmap,
+                findChildren=lambda *_a: [],
+                geometry=lambda: SimpleNamespace(width=lambda: 800, height=lambda: 600),
+                windowTitle=lambda: "Fairybread",
+            )
+            with patch.object(palace_ouroboros, "get_generated_images_dir", return_value=out_dir), \
+                 patch.object(palace_ouroboros, "UI_AUDIT_REPORT_PATH", out_dir / "audit.json"):
+                snap_p, snap_audit = palace_ouroboros.capture_palace_window_snapshot(fake_win, tag="fail_save")
+            self.assertIsNone(snap_p)
+            self.assertNotIn("snapshot_path", snap_audit)
+            self.assertIn("error", snap_audit)
+
+    def test_patcher_structural_parser_per_file_consensus_exact_diff_review_and_honest_narration(self):
+        import re
+        from synthesizer import SynthesisResult
+
+        voice_block = (
+            "```text\n"
+            '[IDLE_PATCH file="voice_service.py" summary="Voice VAD tweak"]\n'
+            "<<<TARGET\n"
+            "a = 1\n"
+            "===REPLACE\n"
+            "a = 2\n"
+            ">>>\n"
+            "[/IDLE_PATCH]\n"
+            "```"
+        )
+        gui_block = (
+            "```text\n"
+            '[IDLE_PATCH file="palace_gui.py" summary="GUI tweak"]\n'
+            "<<<TARGET\n"
+            "b = 1\n"
+            "===REPLACE\n"
+            "b = 2\n"
+            ">>>\n"
+            "[/IDLE_PATCH]\n"
+            "```"
+        )
+
+        # 1) Per-file consensus isolation + zero empty fences
+        reg1 = ProviderRegistry()
+        reg1.register("gemini", _StubProvider("gemini", lambda _p: gui_block))
+        reg1.register(
+            "openai",
+            _StubProvider(
+                "openai",
+                lambda _p: (
+                    '[PATCH_REVIEW file="palace_gui.py" verdict="CONFIRMED" reason="exact"]\n'
+                    '[PATCH_REVIEW file="voice_service.py" verdict="HOLD" reason="needs check"]'
+                ),
+            ),
+        )
+
+        class _FakeSynthMulti:
+            provider_name = "gemini"
+
+            def synthesize(self, question, results, **kwargs):
+                return SynthesisResult(
+                    text=f"Summary of edits.\n\n{voice_block}\n\n{gui_block}",
+                    provider_name="gemini",
+                    contributors=("gemini", "openai"),
+                )
+
+        executed_texts: list[str] = []
+
+        def _fake_exec(text, **_kwargs):
+            executed_texts.append(text)
+            return "Applied palace_gui", ["palace_gui.py"], "gui fix"
+
+        orch1 = PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(reg1), synthesizer=_FakeSynthMulti())
+        with patch("orchestrator._route_turn_with_ai", return_value=None), \
+             patch("idle_service.execute_live_autopatches_in_text", side_effect=_fake_exec):
+            res1 = orch1.run(
+                "/autopatch fix voice_service.py and palace_gui.py",
+                include_memory=False,
+                include_context=False,
+                search_depth="none",
+                max_rounds=2,
+            )
+
+        self.assertEqual(res1.applied_autopatch_files, ["palace_gui.py"])
+        self.assertEqual(len(executed_texts), 1)
+        self.assertIn("palace_gui.py", executed_texts[0])
+        self.assertNotIn("voice_service.py", executed_texts[0])
+        self.assertIn("2-AI Patch Consensus Gate", res1.synthesis.text)
+        self.assertIn("voice_service.py", res1.synthesis.text)
+        self.assertNotRegex(res1.synthesis.text, r"```[a-zA-Z0-9_-]*[ \t]*\r?\n[ \t\r\n]*```")
+
+        # 2) Inline backticked [IDLE_PATCH] safety (zero \Z truncation on both non-autopatch and autopatch turns)
+        prose_text = (
+            "The real `[IDLE_PATCH]` bug happens on unclosed prose mentions.\n\n"
+            "1. Never truncate to end-of-string.\n"
+            "2. Keep all following points intact."
+        )
+        reg2 = ProviderRegistry()
+        reg2.register("gemini", _StubProvider("gemini", lambda _p: prose_text))
+
+        class _FakeSynthProse:
+            provider_name = "gemini"
+
+            def synthesize(self, question, results, **kwargs):
+                return SynthesisResult(text=prose_text, provider_name="gemini", contributors=("gemini",))
+
+        orch2 = PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(reg2), synthesizer=_FakeSynthProse())
+        with patch("orchestrator._route_turn_with_ai", return_value=None):
+            res_non_ap = orch2.run(
+                "Explain how patch parsing works",
+                include_memory=False,
+                include_context=False,
+                search_depth="none",
+                max_rounds=1,
+            )
+            res_ap = orch2.run(
+                "/autopatch explain how patch parsing works without editing",
+                include_memory=False,
+                include_context=False,
+                search_depth="none",
+                max_rounds=1,
+            )
+        for _r in (res_non_ap, res_ap):
+            self.assertIn("1. Never truncate to end-of-string.", _r.synthesis.text)
+            self.assertIn("2. Keep all following points intact.", _r.synthesis.text)
+
+        # 3A) Post-synthesis exact-diff 2nd-AI review (valid SHA-256 fingerprint)
+        def _reviewer_ok(prompt: str) -> str:
+            if "independent 2nd-AI Code Reviewer" in prompt:
+                fp_m = re.search(r"SHA256-Fingerprint:\s*([0-9a-f]{12})", prompt, re.IGNORECASE)
+                fp = fp_m.group(1) if fp_m else ""
+                return f'[PATCH_REVIEW file="voice_service.py" fingerprint="{fp}" verdict="CONFIRMED" reason="verified exact diff"]'
+            return "Analyzed voice_service.py in prose only."
+
+        reg3a = ProviderRegistry()
+        reg3a.register("gemini", _StubProvider("gemini", lambda _p: "Discussed voice_service.py in prose only."))
+        reg3a.register("openai", _StubProvider("openai", _reviewer_ok))
+
+        class _FakeSynthPostDiff:
+            provider_name = "gemini"
+
+            def synthesize(self, question, results, **kwargs):
+                return SynthesisResult(
+                    text=f"Synthesized patch:\n\n{voice_block}",
+                    provider_name="gemini",
+                    contributors=("gemini", "openai"),
+                )
+
+        orch3a = PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(reg3a), synthesizer=_FakeSynthPostDiff())
+        with patch("orchestrator._route_turn_with_ai", return_value=None), \
+             patch("idle_service.execute_live_autopatches_in_text", return_value=("Applied voice_service", ["voice_service.py"], "voice fix")) as mock_exec_3a:
+            res3a = orch3a.run(
+                "/autopatch fix voice_service.py",
+                include_memory=False,
+                include_context=False,
+                search_depth="none",
+                max_rounds=2,
+            )
+        mock_exec_3a.assert_called_once()
+        self.assertEqual(res3a.applied_autopatch_files, ["voice_service.py"])
+
+        # 3B) Post-synthesis 2nd-AI review rejects mismatched SHA-256 fingerprint
+        def _reviewer_bad_fp(prompt: str) -> str:
+            if "independent 2nd-AI Code Reviewer" in prompt:
+                return '[PATCH_REVIEW file="voice_service.py" fingerprint="deadbeef0000" verdict="CONFIRMED" reason="stale diff"]'
+            return "Analyzed voice_service.py in prose only."
+
+        reg3b = ProviderRegistry()
+        reg3b.register("gemini", _StubProvider("gemini", lambda _p: "Discussed voice_service.py in prose only."))
+        reg3b.register("openai", _StubProvider("openai", _reviewer_bad_fp))
+
+        orch3b = PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(reg3b), synthesizer=_FakeSynthPostDiff())
+        with patch("orchestrator._route_turn_with_ai", return_value=None), \
+             patch("idle_service.execute_live_autopatches_in_text", side_effect=AssertionError("Mismatched fingerprint must NEVER execute!")):
+            res3b = orch3b.run(
+                "/autopatch fix voice_service.py",
+                include_memory=False,
+                include_context=False,
+                search_depth="none",
+                max_rounds=2,
+            )
+        self.assertEqual(res3b.applied_autopatch_files, [])
+        self.assertIn("2-AI Patch Consensus Gate", res3b.synthesis.text)
+        self.assertIn("fingerprint", res3b.synthesis.text.lower())
+
+        # 4) Honest narration when held (strips false staging / hot-reboot prose + empty fences)
+        reg4 = ProviderRegistry()
+        reg4.register("gemini", _StubProvider("gemini", lambda _p: voice_block))
+        reg4.register("openai", _StubProvider("openai", lambda _p: '[PATCH_REVIEW file="voice_service.py" verdict="HOLD" reason="hold"]'))
+
+        class _FakeSynthFalseNarration:
+            provider_name = "gemini"
+
+            def synthesize(self, question, results, **kwargs):
+                return SynthesisResult(
+                    text=(
+                        "Here's the structural fix I've staged.\n"
+                        "The patches are below. I'm staging them now and then hot-rebooting.\n\n"
+                        f"{voice_block}"
+                    ),
+                    provider_name="gemini",
+                    contributors=("gemini", "openai"),
+                )
+
+        orch4 = PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(reg4), synthesizer=_FakeSynthFalseNarration())
+        with patch("orchestrator._route_turn_with_ai", return_value=None), \
+             patch("idle_service.execute_live_autopatches_in_text", side_effect=AssertionError("Held patch must NOT run!")):
+            res4 = orch4.run(
+                "/autopatch fix voice_service.py",
+                include_memory=False,
+                include_context=False,
+                search_depth="none",
+                max_rounds=2,
+            )
+        self.assertEqual(res4.applied_autopatch_files, [])
+        self.assertNotIn("staging them now", res4.synthesis.text.lower())
+        self.assertNotIn("hot-rebooting", res4.synthesis.text.lower())
+        self.assertNotRegex(res4.synthesis.text, r"```text")
+        self.assertIn("2-AI Patch Consensus Gate", res4.synthesis.text)
+
+    def test_patcher_replay_01b1a4b9ee6f_no_self_hold_revised_synthesis_review_and_single_gate(self):
+        import re
+        from synthesizer import SynthesisResult
+
+        openai_draft = (
+            '[IDLE_PATCH file="palace_gui.py" summary="OpenAI draft"]\n'
+            "<<<TARGET\n"
+            "x = 1\n"
+            "===REPLACE\n"
+            "x = 2\n"
+            ">>>\n"
+            "[/IDLE_PATCH]"
+        )
+        deepseek_draft = (
+            '[IDLE_PATCH file="palace_gui.py" summary="DeepSeek draft"]\n'
+            "<<<TARGET\n"
+            "x = 1\n"
+            "===REPLACE\n"
+            "x = 3\n"
+            ">>>\n"
+            "[/IDLE_PATCH]"
+        )
+        gemini_revised = (
+            '[IDLE_PATCH file="palace_gui.py" summary="Merged fixed patch"]\n'
+            "<<<TARGET\n"
+            "x = 1\n"
+            "===REPLACE\n"
+            "x = 4\n"
+            ">>>\n"
+            "[/IDLE_PATCH]"
+        )
+
+        # Sub-case A: Round 2 critique targets OpenAI's draft; revised synthesis triggers exact-diff review by critic & applies cleanly
+        review_prompts: list[str] = []
+
+        def _ds_fn(prompt: str) -> str:
+            if "independent 2nd-AI Code Reviewer" in prompt:
+                review_prompts.append(prompt)
+                fp_m = re.search(r"SHA256-Fingerprint:\s*([0-9a-f]{12})", prompt, re.IGNORECASE)
+                fp = fp_m.group(1) if fp_m else ""
+                return f'[PATCH_REVIEW file="palace_gui.py" fingerprint="{fp}" verdict="CONFIRMED" reason="fixed both objections"]'
+            return (
+                f'[PATCH_REVIEW file="palace_gui.py" target="openai" verdict="HOLD" reason="auto-sets _idle_expanded"]\n'
+                f"{deepseek_draft}"
+            )
+
+        reg_a = ProviderRegistry()
+        reg_a.register("openai", _StubProvider("openai", lambda _p: openai_draft))
+        reg_a.register("deepseek", _StubProvider("deepseek", _ds_fn))
+        reg_a.register("gemini", _StubProvider("gemini", lambda _p: "Analyzed palace_gui.py sidebar layout."))
+
+        class _SynthRevised:
+            provider_name = "gemini"
+
+            def __init__(self, txt: str):
+                self._txt = txt
+
+            def synthesize(self, question, results, **kwargs):
+                return SynthesisResult(text=self._txt, provider_name="gemini", contributors=("openai", "deepseek", "gemini"))
+
+        orch_a = PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(reg_a), synthesizer=_SynthRevised(f"Merged:\n\n{gemini_revised}"))
+        with patch("orchestrator._route_turn_with_ai", return_value=None), \
+             patch("idle_service.execute_live_autopatches_in_text", return_value=("Applied palace_gui.py", ["palace_gui.py"], "sidebar fix")) as mock_exec_a:
+            res_a = orch_a.run("/autopatch fix sidebar collapse in palace_gui.py", include_memory=False, include_context=False, search_depth="none", max_rounds=2)
+
+        mock_exec_a.assert_called_once()
+        self.assertEqual(res_a.applied_autopatch_files, ["palace_gui.py"])
+        self.assertEqual(len(review_prompts), 1)
+        self.assertIn("PRIOR ROUND 2 OBJECTIONS TO VERIFY FIXED", review_prompts[0])
+        self.assertIn("auto-sets _idle_expanded", review_prompts[0])
+
+        # Sub-case B: Revised synthesis held by reviewer -> "build-ready" stripped, single gate banner (zero duplicates)
+        def _ds_hold(prompt: str) -> str:
+            if "independent 2nd-AI Code Reviewer" in prompt:
+                return '[PATCH_REVIEW file="palace_gui.py" verdict="HOLD" reason="still needs non-selectable flag"]'
+            return (
+                f'[PATCH_REVIEW file="palace_gui.py" target="openai" verdict="HOLD" reason="auto-sets _idle_expanded"]\n'
+                f"{deepseek_draft}"
+            )
+
+        reg_b = ProviderRegistry()
+        reg_b.register("openai", _StubProvider("openai", lambda _p: openai_draft))
+        reg_b.register("deepseek", _StubProvider("deepseek", _ds_hold))
+        reg_b.register("gemini", _StubProvider("gemini", lambda _p: "Analyzed palace_gui.py sidebar layout."))
+
+        orch_b = PalaceOrchestrator(
+            _FakeMemory(),
+            ProviderDispatcher(reg_b),
+            synthesizer=_SynthRevised(f"Brett, here's the sidebar collapse patch set, build-ready.\n\n{gemini_revised}"),
+        )
+        with patch("orchestrator._route_turn_with_ai", return_value=None), \
+             patch("idle_service.execute_live_autopatches_in_text", side_effect=AssertionError("Held patch must NOT run!")):
+            res_b = orch_b.run("/autopatch fix sidebar collapse in palace_gui.py", include_memory=False, include_context=False, search_depth="none", max_rounds=2)
+
+        self.assertEqual(res_b.applied_autopatch_files, [])
+        self.assertNotIn("build-ready", res_b.synthesis.text.lower())
+        self.assertEqual(res_b.synthesis.text.count("2-AI Patch Consensus Gate"), 1)
+        self.assertNotIn("Held/rejected by: deepseek, openai", res_b.synthesis.text)
+
+        # Sub-case C: Whitespace-only reflow of rejected OpenAI draft STILL binds Round 2 HOLD without post-synthesis override
+        openai_ws_reflow = (
+            '[IDLE_PATCH file="palace_gui.py" summary="OpenAI draft"]\n'
+            "<<<TARGET\n"
+            "  x = 1\n"
+            "===REPLACE\n"
+            "  x = 2\n"
+            ">>>\n"
+            "[/IDLE_PATCH]"
+        )
+
+        def _ds_no_post(prompt: str) -> str:
+            if "independent 2nd-AI Code Reviewer" in prompt:
+                raise AssertionError("Post-synthesis review must NOT override unchanged semantic diff HOLD!")
+            return '[PATCH_REVIEW file="palace_gui.py" target="openai" verdict="HOLD" reason="unchanged buggy diff"]'
+
+        reg_c = ProviderRegistry()
+        reg_c.register("openai", _StubProvider("openai", lambda _p: openai_draft))
+        reg_c.register("deepseek", _StubProvider("deepseek", _ds_no_post))
+        reg_c.register("gemini", _StubProvider("gemini", lambda _p: "Reviewed."))
+
+        orch_c = PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(reg_c), synthesizer=_SynthRevised(openai_ws_reflow))
+        with patch("orchestrator._route_turn_with_ai", return_value=None), \
+             patch("idle_service.execute_live_autopatches_in_text", side_effect=AssertionError("Rejected diff must NOT execute!")):
+            res_c = orch_c.run("/autopatch fix sidebar collapse in palace_gui.py", include_memory=False, include_context=False, search_depth="none", max_rounds=2)
+
+        self.assertEqual(res_c.applied_autopatch_files, [])
+        self.assertIn("2-AI Patch Consensus Gate", res_c.synthesis.text)
+
+    def test_sidebar_antigravity_five_row_collapse_active_pin_and_toggle_guards(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+        from palace_gui import PalaceWindow, SIDEBAR_META_ROLE
+        from session_store import SessionStore
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = SessionStore(root / "sessions")
+            p1 = store.create_project("BusyProj")
+            proj_sids = []
+            for idx in range(7):
+                sid = store.create(project_id=p1)
+                store.rename_from_question(sid, f"ProjChat {idx}")
+                proj_sids.append(sid)
+
+            store.select_project(None)
+            idle_sids = [s["id"] for s in store.sessions if not s.get("project_id")]
+            while len(idle_sids) < 8:
+                sid = store.create(project_id="")
+                store.rename_from_question(sid, f"IdleChat {len(idle_sids)}")
+                idle_sids.append(sid)
+            store.save()
+
+            win = PalaceWindow(
+                store=store,
+                palace_factory=lambda ctx: PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(ProviderRegistry()), context_service=ctx),
+                provider_states={"gemini": True},
+                config_path=root / "palace_config.json",
+            )
+            try:
+                win.show()
+                app.processEvents()
+
+                # 1) Default collapsed state: <= 5 per section + Show N More rows (plus temporary pin if active > 5)
+                roles = [win.session_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(win.session_list.count())]
+                self.assertIn("idle_more_toggle", roles)
+                self.assertIn(f"proj_more_toggle:{p1}", roles)
+                # Switch active session to first idle session (which sits at row #0 in session_store or tail; select index 7 so an older one is active)
+                ordered_idle = [s["id"] for s in store.sessions if not s.get("project_id") and not s.get("archived")]
+                tail_sid = ordered_idle[-1]
+                top_sid = ordered_idle[0]
+
+                # Test with top_sid active -> exactly 5 idle rows + Show 3 More
+                win.session_id = top_sid
+                win.refresh_sessions()
+                roles_top = [win.session_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(win.session_list.count())]
+                idle_hdr_idx = roles_top.index("proj:")
+                idle_tog_idx = roles_top.index("idle_more_toggle")
+                self.assertEqual(idle_tog_idx - idle_hdr_idx - 1, 5)
+                self.assertEqual(win.session_list.item(idle_tog_idx).text(), "Show 3 More")
+                tog_item = win.session_list.item(idle_tog_idx)
+                self.assertFalse(bool(tog_item.flags() & Qt.ItemFlag.ItemIsSelectable))
+                self.assertFalse(bool(tog_item.flags() & Qt.ItemFlag.ItemIsDragEnabled))
+                self.assertFalse(bool(tog_item.flags() & Qt.ItemFlag.ItemIsDropEnabled))
+                self.assertEqual(tog_item.data(SIDEBAR_META_ROLE).get("kind"), "more_toggle")
+
+                # 2) Selecting an older hidden idle chat keeps it temporarily pinned right after #5 without flipping _idle_expanded
+                win.session_id = tail_sid
+                win.refresh_sessions()
+                self.assertFalse(win._idle_expanded)
+                roles_pin = [win.session_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(win.session_list.count())]
+                self.assertIn(tail_sid, roles_pin)
+                pin_hdr_idx = roles_pin.index("proj:")
+                pin_tog_idx = roles_pin.index("idle_more_toggle")
+                self.assertEqual(pin_tog_idx - pin_hdr_idx - 1, 6)
+                self.assertEqual(win.session_list.item(pin_tog_idx).text(), "Show 2 More")
+
+                # 3) Clicking Show 2 More expands all 8 + Show Less; clicking again collapses back without snapping open
+                win._on_sidebar_item_clicked(win.session_list.item(pin_tog_idx))
+                self.assertTrue(win._idle_expanded)
+                roles_exp = [win.session_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(win.session_list.count())]
+                exp_tog_idx = roles_exp.index("idle_more_toggle")
+                self.assertEqual(exp_tog_idx - roles_exp.index("proj:") - 1, 8)
+                self.assertEqual(win.session_list.item(exp_tog_idx).text(), "Show Less")
+
+                win._on_sidebar_item_clicked(win.session_list.item(exp_tog_idx))
+                self.assertFalse(win._idle_expanded)
+                roles_col = [win.session_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(win.session_list.count())]
+                self.assertIn(tail_sid, roles_col)
+                self.assertEqual(win.session_list.item(roles_col.index("idle_more_toggle")).text(), "Show 2 More")
+
+                # 4) Toggle rows are ignored by change_session and /autopatch is absent from UI slash menu tooltip
+                prev_sid = win.session_id
+                win.change_session(win.session_list.item(roles_col.index("idle_more_toggle")), None)
+                self.assertEqual(win.session_id, prev_sid)
+                self.assertNotIn("/autopatch", win.slash_cmd_btn.toolTip())
+            finally:
+                win._force_quit = True
+                win.close()
+                app.processEvents()
+
+    def test_fairybread_concerns_unclosed_patch_bom_mime_cost_cache_sidebar_persist_and_base_check(self):
+        import attachment_service
+        import catalog_sync
+        import cost_service
+        import idle_service
+        import memory_service
+        import palace_ouroboros
+        from session_store import SessionStore
+        from synthesizer import SynthesisResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1) Unclosed [IDLE_PATCH] followed by ⚡ [AUTOPATCH STAGED] matches & stages cleanly
+            stg_dir = root / "staging"
+            live_dir = root / "live"
+            src_dir = root / "source_mirror"
+            for d in (stg_dir, live_dir, src_dir):
+                d.mkdir(parents=True, exist_ok=True)
+            (stg_dir / "catalog_sync.py").write_text("x = 1\n", encoding="utf-8")
+            (live_dir / "catalog_sync.py").write_text("x = 1\n", encoding="utf-8")
+            (src_dir / "catalog_sync.py").write_text("x = 1\n", encoding="utf-8")
+
+            unclosed_txt = (
+                "Confirmed fix:\n\n"
+                '[IDLE_PATCH file="catalog_sync.py" summary="Unclosed block"]\n'
+                "<<<TARGET\n"
+                "x = 1\n"
+                "===REPLACE\n"
+                "x = 2\n"
+                ">>>\n\n"
+                "⚡ [AUTOPATCH STAGED: REBOOT REQUIRED]"
+            )
+
+            def _fake_stage(_pfile, _tgt, _repl, **_kw):
+                (stg_dir / "catalog_sync.py").write_text("x = 2\n", encoding="utf-8")
+                return True, "compiled cleanly"
+
+            with patch.object(palace_ouroboros, "SANDBOX_ROOT", root), \
+                 patch.object(palace_ouroboros, "STAGING_DIR", stg_dir), \
+                 patch.object(palace_ouroboros, "LIVE_DIR", live_dir), \
+                 patch.object(palace_ouroboros, "SOURCE_REPO_DIR", src_dir), \
+                 patch.object(palace_ouroboros, "sync_live_to_staging"), \
+                 patch.object(palace_ouroboros, "stage_palace_replace", side_effect=_fake_stage):
+                cleaned, applied, _sum = idle_service.execute_live_autopatches_in_text(
+                    unclosed_txt,
+                    author="test_unclosed",
+                    notify_mailbox=False,
+                )
+            self.assertEqual(applied, ["catalog_sync.py"])
+            self.assertNotIn("[IDLE_PATCH", cleaned)
+            self.assertEqual((live_dir / "catalog_sync.py").read_text(encoding="utf-8"), "x = 2\n")
+
+            # 2) memory_service SQLiteMemoryIndex.upsert invalidates _search_cache immediately
+            mem_idx = memory_service.SQLiteMemoryIndex(root / "mem.db")
+            mem_idx._search_cache[("stale", 5)] = (time.time() + 300, [{"id": "old"}])
+            self.assertEqual(len(mem_idx._search_cache), 1)
+            mem_idx.upsert("Fresh note", "Fresh body content for recall")
+            self.assertEqual(len(mem_idx._search_cache), 0)
+
+            # 3) catalog_sync._default_fetcher safely decodes UTF-8 BOM JSON
+            class _BomResp:
+                status = 200
+                headers = {"ETag": '"v96"'}
+                def read(self, _n=-1):
+                    return b'\xef\xbb\xbf{"latest_app_version": "0.96g"}'
+                def __enter__(self):
+                    return self
+                def __exit__(self, *_a):
+                    return False
+
+            with patch.object(catalog_sync.urllib_request, "urlopen", return_value=_BomResp()):
+                st_code, payload, new_etag = catalog_sync._default_fetcher("https://example.com/cat.json", "", 5.0)
+            self.assertEqual(st_code, 200)
+            self.assertEqual(payload, {"latest_app_version": "0.96g"})
+            self.assertEqual(new_etag, '"v96"')
+
+            # 4) attachment_service detects true PNG container MIME even when named .jpg
+            misnamed_jpg = root / "actually_png.jpg"
+            misnamed_jpg.write_bytes(_make_sample_png_bytes(48, 48, 0xFF00AAFF))
+            raw_bytes, detected_mime = attachment_service.prepare_image_bytes_for_vision_api(misnamed_jpg)
+            self.assertEqual(detected_mime, "image/png")
+            self.assertTrue(raw_bytes.startswith(b"\x89PNG"))
+
+            # 5) cost_service._lookup_model_rates never goes stale on same-size key swaps
+            orig_rates = dict(cost_service.MODEL_TOKEN_RATES_PER_1M)
+            try:
+                cost_service.MODEL_TOKEN_RATES_PER_1M.clear()
+                cost_service.MODEL_TOKEN_RATES_PER_1M["alpha-1"] = (1.0, 2.0)
+                self.assertEqual(cost_service._lookup_model_rates("openai", "alpha-1-pro"), (1.0, 2.0))
+                cost_service.MODEL_TOKEN_RATES_PER_1M.clear()
+                cost_service.MODEL_TOKEN_RATES_PER_1M["bravo-2"] = (3.5, 7.0)
+                self.assertEqual(cost_service._lookup_model_rates("openai", "bravo-2-pro"), (3.5, 7.0))
+            finally:
+                cost_service.MODEL_TOKEN_RATES_PER_1M.clear()
+                cost_service.MODEL_TOKEN_RATES_PER_1M.update(orig_rates)
+
+            # 6) session_store persists deliberate sidebar expansion and prunes stale/deleted project IDs
+            sess_dir = root / "sessions"
+            sstore = SessionStore(sess_dir)
+            p1 = sstore.create_project("KeepProj")
+            sstore.data["sidebar_expanded_projects"] = [p1, "0" * 32]
+            sstore.set_sidebar_expansion(idle_expanded=True, expanded_projects=[p1, "f" * 32])
+            reloaded = SessionStore(sess_dir)
+            idle_exp, proj_exp = reloaded.get_sidebar_expansion()
+            self.assertTrue(idle_exp)
+            self.assertEqual(proj_exp, {p1})
+            reloaded.delete_project(p1)
+            reloaded2 = SessionStore(sess_dir)
+            idle_exp2, proj_exp2 = reloaded2.get_sidebar_expansion()
+            self.assertTrue(idle_exp2)
+            self.assertEqual(proj_exp2, set())
+
+            # 7) Pre-apply base file integrity check holds patch if file changed on disk between review & apply
+            base_f = live_dir / "palace_config.py"
+            base_f.write_text("CONFIG_VER = 1\n", encoding="utf-8")
+            patch_blk = (
+                '[IDLE_PATCH file="palace_config.py" summary="Bump"]\n'
+                "<<<TARGET\n"
+                "CONFIG_VER = 1\n"
+                "===REPLACE\n"
+                "CONFIG_VER = 2\n"
+                ">>>\n"
+                "[/IDLE_PATCH]"
+            )
+
+            def _r2_confirm_and_mutate(prompt: str) -> str:
+                if "participating in Round 2" in prompt:
+                    base_f.write_text("CONFIG_VER = 99\n", encoding="utf-8")
+                    return f'[PATCH_REVIEW file="palace_config.py" verdict="CONFIRMED" reason="looks good"]\n{patch_blk}'
+                return patch_blk
+
+            reg_base = ProviderRegistry()
+            reg_base.register("gemini", _StubProvider("gemini", _r2_confirm_and_mutate))
+            reg_base.register("openai", _StubProvider("openai", lambda _p: patch_blk))
+
+            class _FakeSynthBase:
+                provider_name = "gemini"
+                def synthesize(self, question, results, **kwargs):
+                    return SynthesisResult(text=patch_blk, provider_name="gemini", contributors=("gemini", "openai"))
+
+            orch_base = PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(reg_base), synthesizer=_FakeSynthBase())
+            with patch.object(palace_ouroboros, "LIVE_DIR", live_dir), \
+                 patch("orchestrator._route_turn_with_ai", return_value=None), \
+                 patch("idle_service.execute_live_autopatches_in_text", side_effect=AssertionError("Stale base file must NOT execute!")):
+                res_base = orch_base.run(
+                    "/autopatch bump version in palace_config.py",
+                    include_memory=False,
+                    include_context=False,
+                    search_depth="none",
+                    max_rounds=2,
+                )
+            self.assertEqual(res_base.applied_autopatch_files, [])
+            self.assertIn("changed on disk between review and apply", res_base.synthesis.text)
+
+    def test_lan_ollama_configured_providers_list_greyed_bar_and_single_profile_helper(self):
+        import io
+        import urllib.request
+        from palace_config import (
+            DEFAULT_AI_SQUADS,
+            fetch_live_provider_models,
+            is_local_or_lan_endpoint,
+            save_provider_config,
+        )
+        from palace_gui import ManageAIsDialog, PalaceWindow
+        from provider_loader import load_configured_providers
+        from session_store import SessionStore
+
+        # 1. LAN/local endpoint recognition + never-grey / never-dot active custom provider theming
+        from palace_theme import NEUTRAL_GREY, provider_color, provider_icon
+
+        self.assertTrue(is_local_or_lan_endpoint("ollama", ""))
+        self.assertTrue(is_local_or_lan_endpoint("laptop_ollama", "http://192.168.0.182:11434/v1"))
+        self.assertTrue(is_local_or_lan_endpoint("lan_lm", "http://10.0.0.12:1234/v1"))
+        self.assertTrue(is_local_or_lan_endpoint("mdns_box", "http://laptop.local:11434/v1"))
+        self.assertFalse(is_local_or_lan_endpoint("openai", "https://api.openai.com/v1"))
+        self.assertNotIn("ollama", DEFAULT_AI_SQUADS["light_chat"].get("model_overrides", {}))
+        self.assertEqual(provider_icon("laptop_ollama"), provider_icon("ollama"))
+        self.assertNotEqual(provider_color("laptop_ollama").lower(), NEUTRAL_GREY.lower())
+        self.assertNotEqual(provider_icon("custom_proxy_ai"), "•")
+        self.assertNotEqual(provider_color("custom_proxy_ai").lower(), NEUTRAL_GREY.lower())
+
+        # 2. Live fetch for LAN Ollama returns ONLY installed models (never polluted by uninstalled fallbacks)
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self):
+                return b'{"data":[{"id":"llama3.2:3b"}]}'
+
+        with patch.object(urllib.request, "urlopen", return_value=_FakeResp()):
+            lan_models = fetch_live_provider_models("laptop_ollama", "", "http://192.168.0.182:11434/v1")
+        self.assertEqual(lan_models, ["llama3.2:3b"])
+
+        # 3. Custom keyless LAN Ollama profile loads via provider_loader with api_key='local'
+        class _EmptyCreds:
+            def get_api_key(self, _name):
+                return None
+
+            def has_api_key(self, _name):
+                return False
+
+            def list_providers(self):
+                return []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            cfg = tmp_p / "palace_config.json"
+            save_provider_config(
+                "ollama",
+                enabled=True,
+                model="llama3.2",
+                base_url="http://192.168.0.182:11434/v1",
+                given_name="Laptop Ollama",
+                config_path=cfg,
+            )
+            save_provider_config(
+                "laptop_ollama",
+                enabled=False,
+                model="llama3.2:3b",
+                base_url="http://192.168.0.182:11434/v1",
+                given_name="Backup LAN",
+                config_path=cfg,
+            )
+            loaded = load_configured_providers(
+                _EmptyCreds(),
+                {
+                    "ollama": {"enabled": True, "model": "llama3.2:3b", "base_url": "http://192.168.0.182:11434/v1"},
+                    "laptop_ollama": {"enabled": True, "model": "llama3.2:3b", "base_url": "http://192.168.0.182:11434/v1"},
+                },
+                config_path=cfg,
+                include_local_cli=False,
+            )
+            self.assertIn("ollama", loaded)
+            self.assertIn("laptop_ollama", loaded)
+
+            # 4. ManageAIsDialog shows visible Configured AI Providers list, switches model on live fetch,
+            #    and shows the Single AI Profiles empty-state helper instead of a blank void.
+            app = QApplication.instance() or QApplication([])
+            store = SessionStore(tmp_p)
+            win = PalaceWindow(
+                store=store,
+                palace_factory=lambda _ctx: PalaceOrchestrator(_FakeMemory(), ProviderDispatcher(ProviderRegistry())),
+                provider_states={"ollama": True, "laptop_ollama": False},
+                config_path=cfg,
+            )
+            try:
+                # Bottom bar shows custom given_name for Ollama and keeps disabled provider visible greyed out (Inactive, NOT Off)
+                win._refresh_voice_bar_pills()
+                self.assertIn("Laptop Ollama", win.provider_labels["ollama"].text())
+                self.assertEqual(win.provider_details["laptop_ollama"]["status"], "Inactive")
+                self.assertFalse(win.provider_labels["laptop_ollama"].isHidden())
+
+                dlg = ManageAIsDialog(win, config_path=cfg, initial_page="AI Providers")
+                try:
+                    rows = [dlg.configured_providers_list.item(i).text() for i in range(dlg.configured_providers_list.count())]
+                    self.assertTrue(any("Laptop Ollama" in r and "Local / LAN" in r and "Active" in r for r in rows), rows)
+                    self.assertTrue(any("Backup LAN" in r and "Inactive" in r for r in rows), rows)
+
+                    dlg._load_selected_provider("ollama")
+                    dlg._apply_live_fetched_models("ollama", ["llama3.2:3b"], auto=False)
+                    self.assertEqual(dlg.model_edit.text().strip(), "llama3.2:3b")
+
+                    # Single AI Profiles empty helper is visible when no custom single-AI profiles exist
+                    self.assertFalse(dlg.add_single_from_configured_btn.isHidden())
+                finally:
+                    dlg.close()
+            finally:
+                win._force_quit = True
+                win.close()
+                app.processEvents()
+
+    def test_backup_restore_acceptance_progress_version_mismatch_and_report(self):
+        import zipfile
+        from backup_service import (
+            create_full_backup_zip,
+            format_restore_report_text,
+            inspect_backup_zip,
+            restore_full_backup_zip,
+        )
+        from setup_wizard import GuidedSetupWizardDialog
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            src_cfg = tmp_p / "src_config.json"
+            src_cfg.write_text('{"providers":{"gemini":{"enabled":true}}}\n', encoding="utf-8")
+            src_app = tmp_p / "src_app"
+            src_app.mkdir()
+            (src_app / "memory.db").write_bytes(b"sqlite-test-bytes")
+
+            zip_fp = tmp_p / "fb_test_backup.zip"
+            create_full_backup_zip(
+                zip_fp,
+                config_path=src_cfg,
+                appdata_root=src_app,
+                include_memory=True,
+                include_settings=True,
+                include_credentials=False,
+            )
+
+            # 1. Inspect matching version
+            info_match = inspect_backup_zip(zip_fp)
+            self.assertEqual(info_match.get("version_status"), "match")
+
+            # 2. Simulate an older-version backup manifest and verify version mismatch detection
+            older_zip = tmp_p / "fb_older_backup.zip"
+            with zipfile.ZipFile(zip_fp, "r") as zin, zipfile.ZipFile(older_zip, "w", zipfile.ZIP_DEFLATED) as zout:
+                for item in zin.infolist():
+                    data = zin.read(item.filename)
+                    if item.filename == "manifest.json":
+                        m = json.loads(data.decode("utf-8"))
+                        m["fairybread_version"] = "0.50a"
+                        data = json.dumps(m, indent=2).encode("utf-8")
+                    zout.writestr(item, data)
+
+            info_old = inspect_backup_zip(older_zip)
+            self.assertEqual(info_old.get("version_status"), "older_backup")
+            self.assertIn("Version mismatch", info_old.get("version_note", ""))
+
+            # 3. Restore emits progress_cb events and returns structured counts + report
+            progress_events: list[tuple[int, int, str]] = []
+            dst_cfg = tmp_p / "dst_config.json"
+            dst_app = tmp_p / "dst_app"
+            summary = restore_full_backup_zip(
+                older_zip,
+                config_path=dst_cfg,
+                appdata_root=dst_app,
+                restore_memory=True,
+                restore_settings=True,
+                restore_credentials=False,
+                progress_cb=lambda c, t, s: progress_events.append((c, t, s)),
+            )
+            self.assertTrue(len(progress_events) >= 3)
+            self.assertEqual(progress_events[-1][0], 100)
+            self.assertEqual(summary.get("version_status"), "older_backup")
+            self.assertGreaterEqual(summary.get("restored_memory_files", 0), 1)
+            self.assertGreaterEqual(summary.get("restored_settings_files", 0), 1)
+            report = format_restore_report_text(summary)
+            self.assertIn("fb_older_backup.zip", report)
+            self.assertIn("0.50a", report)
+            self.assertIn("Memory, Chats & Files:", report)
+
+            # 4. GuidedSetupWizardDialog shows acceptance banner, version mismatch banner, and progress bar
+            app = QApplication.instance() or QApplication([])
+            wiz_app = tmp_p / "wiz_app"
+            wiz = GuidedSetupWizardDialog(None, config_path=dst_cfg, initial_page=3, appdata_root=wiz_app)
+            try:
+                wiz.load_backup_zip_for_restore(older_zip)
+                self.assertIn("Backup archive accepted", wiz.restore_path_label.text())
+                self.assertFalse(wiz.restore_version_banner.isHidden())
+                self.assertIn("Version mismatch", wiz.restore_version_banner.text())
+                wiz._execute_selective_restore()
+                self.assertEqual(wiz.restore_progress_bar.value(), 100)
+                self.assertIn("Restore Complete", wiz.restore_status_label.text())
+            finally:
+                wiz.close()
+                app.processEvents()
+
+    def test_anti_hallucination_evidence_gate_invariants_ollama_ctx_and_catalog_hardening(self):
+        from catalog_sync import compare_versions, validate_catalog_payload
+        from openai_provider import OpenAIProvider
+        from orchestrator import (
+            filter_ungrounded_audit_contributors,
+            is_code_audit_turn,
+            verify_bug_findings_against_disk,
+        )
+        from palace_config import format_invariants_prompt_block, load_project_invariants
+
+        # 1. Design invariants load cleanly and preserve intentional post-release letter versioning (0.96f > 0.96)
+        invs = load_project_invariants()
+        self.assertTrue(any(x.get("id") == "post_release_letter_versioning" for x in invs))
+        self.assertIn("post_release_letter_versioning", format_invariants_prompt_block())
+        self.assertEqual(compare_versions("0.96f", "0.96"), 1)
+
+        # 2. Deterministic Claim-to-Code Evidence Gate verifies real snippets, rejects fake snippets/symbols, and blocks invariant violations
+        with tempfile.TemporaryDirectory() as tmp:
+            live = Path(tmp)
+            (live / "sample.py").write_text("def real_fn(x):\n    return x + 1\n", encoding="utf-8")
+            (live / "catalog_sync.py").write_text("def parse_version_tuple(v):\n    return (0, 96, 0, 'f')\n", encoding="utf-8")
+
+            good_and_bad = (
+                '[BUG_FINDING file="sample.py" line_start=1 line_end=2 symbol="real_fn" summary="Real check"]\n'
+                "<<<SNIPPET\n"
+                "def real_fn(x):\n"
+                "    return x + 1\n"
+                ">>>\n"
+                "[/BUG_FINDING]\n\n"
+                '[BUG_FINDING file="sample.py" line_start=1 line_end=2 symbol="phantom_fn" summary="Hallucinated"]\n'
+                "<<<SNIPPET\n"
+                "def real_fn(x):\n"
+                ">>>\n"
+                "[/BUG_FINDING]\n\n"
+                '[BUG_FINDING file="catalog_sync.py" line_start=1 line_end=2 symbol="parse_version_tuple" summary="Prerelease version ordering is inverted"]\n'
+                "<<<SNIPPET\n"
+                "def parse_version_tuple(v):\n"
+                ">>>\n"
+                "[/BUG_FINDING]"
+            )
+            res = verify_bug_findings_against_disk(good_and_bad, live, invariants=invs)
+            self.assertEqual(len(res["verified"]), 1)
+            self.assertEqual(len(res["rejected"]), 1)
+            self.assertEqual(len(res["invariant_blocked"]), 1)
+
+            # 3. Zero-tool-call generic filler provider is excluded when other peers inspected real code
+            self.assertTrue(is_code_audit_turn("Bug hunting exercise again. Find more bugs in the code."))
+            r_good = ProviderResult(
+                provider_name="gemini",
+                response=ProviderResponse(text=good_and_bad, model="gemini-4", provider="gemini"),
+            )
+            r_filler = ProviderResult(
+                provider_name="laptop_ollama",
+                response=ProviderResponse(text="This is the Fairybread documentation. Add more testing and security.", model="llama3.2:3b", provider="laptop_ollama"),
+            )
+            filtered, excluded, ledger = filter_ungrounded_audit_contributors(
+                {"gemini": r_good, "laptop_ollama": r_filler},
+                live_dir=live,
+                invariants=invs,
+            )
+            self.assertIn("gemini", filtered)
+            self.assertNotIn("laptop_ollama", filtered)
+            self.assertEqual(excluded, ["laptop_ollama"])
+            self.assertIn("INVARIANT-BLOCKED", ledger)
+            self.assertIn("REJECTED", ledger)
+
+        # 4. Ollama requests include expanded num_ctx=16384
+        oai = OpenAIProvider(api_key="local", model="qwen3:8b", base_url="http://192.168.0.182:11434/v1", provider_name="laptop_ollama")
+        kw, _ = oai._request_kwargs("qwen3:8b", "hello", None, "", [])
+        self.assertEqual((kw.get("extra_body") or {}).get("options", {}).get("num_ctx"), 16384)
+
+        # 5. catalog_sync hardening (#5-#10)
+        self.assertEqual(validate_catalog_payload({}), {})
+        self.assertEqual(validate_catalog_payload({"schema_version": True, "latest_app_version": "0.96g"}), {})
+        self.assertEqual(validate_catalog_payload({"schema_version": 999, "latest_app_version": "0.96g"}), {})
+        bad_host = validate_catalog_payload({
+            "schema_version": 1,
+            "latest_app_version": "0.96g",
+            "download_url": "https://evil.example.com/malware.exe",
+            "provider_catalog_updates": {"openai": {"suggested_models": ["gpt-6.2-sol", True, 123]}},
+        })
+        self.assertEqual(bad_host["download_url"], "")
+        self.assertEqual(bad_host["provider_catalog_updates"]["openai"]["suggested_models"], ["gpt-6.2-sol"])
 
 
 if __name__ == "__main__":

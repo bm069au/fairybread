@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-07T08:54:20Z",
-  "latest_app_version": "0.96f",
-  "release_summary": "v0.96f Unified Release: Pink Send button bool fix, /autopatch approval-gate enforcement, in-app hot-reboot deadlock fix & clean rollback, natural-language patch approval + Reality Check guard, unlimited streamed image/512MB PDF attachments with write-once Memory Palace OCR recall, and configured-only AI Profile checkboxes.",
-  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96f/Fairybread_v0.96f_Win_x64_Setup.exe",
+  "updated_at": "2026-12-09T10:40:00Z",
+  "latest_app_version": "0.96g",
+  "release_summary": "v0.96g Unified Release: 5-layer anti-hallucination code-audit verification gate & design invariants, LAN/local Ollama auto-discovery & Add AI Provider dialog, grid-aligned Options UI, non-freezing backup restore progress & version-mismatch report, Antigravity 5-row sidebar collapse, and full OpenRouter live catalog.",
+  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96g/Fairybread_v0.96g_Win_x64_Setup.exe",
   "release_page_url": "https://github.com/bm069au/fairybread/releases/latest",
   "installer_sha256": "f02ae26d05c7af29a92dd324573f1129072665d263bd95feb42a8ea7bd59c58a",
   "model_token_rates_per_1m": {

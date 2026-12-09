@@ -148,7 +148,7 @@ MAX_REBOOTS_IN_WINDOW = 3
 REBOOT_WINDOW_SECONDS = 120.0
 
 
-def audit_palace_window_geometry(window: Any) -> dict[str, Any]:
+def audit_palace_window_geometry(window: Any, *, write_report: bool = True) -> dict[str, Any]:
     """Inspect ONLY the PalaceWindow Qt widget hierarchy for layout health and clipped text."""
     from PySide6.QtWidgets import QComboBox, QLabel, QPushButton, QWidget
 
@@ -208,30 +208,38 @@ def audit_palace_window_geometry(window: Any) -> dict[str, Any]:
         "clipped_widgets": clipped_widgets,
         "sample_buttons": visible_buttons[:25],
     }
-    try:
-        SANDBOX_ROOT.mkdir(parents=True, exist_ok=True)
-        UI_AUDIT_REPORT_PATH.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    except OSError:
-        pass
+    if write_report:
+        try:
+            SANDBOX_ROOT.mkdir(parents=True, exist_ok=True)
+            UI_AUDIT_REPORT_PATH.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except OSError:
+            pass
     return report
 
 
 def capture_palace_window_snapshot(window: Any, tag: str = "palace_ui_snapshot") -> tuple[Path | None, dict[str, Any]]:
     """Grab ONLY the PalaceWindow widget buffer (`window.grab()`) and run the geometry audit."""
-    audit = audit_palace_window_geometry(window)
+    audit = audit_palace_window_geometry(window, write_report=False)
     try:
         pixmap = window.grab()
         if pixmap.isNull():
+            _atomic_write_text(UI_AUDIT_REPORT_PATH, json.dumps(audit, indent=2, ensure_ascii=False) + "\n")
             return None, audit
         out_dir = get_generated_images_dir()
         safe_tag = "".join(c if c.isalnum() or c in "_-" else "_" for c in (tag or "ui_snap"))[:28]
-        ts = datetime.now().strftime("%H%M%S")
+        ts = datetime.now().strftime("%H%M%S_%f")
         out_path = out_dir / f"{safe_tag}_{ts}.png"
-        pixmap.save(str(out_path), "PNG")
+        if not pixmap.save(str(out_path), "PNG"):
+            audit["error"] = f"Failed to save snapshot PNG to {out_path}"
+            try:
+                _atomic_write_text(UI_AUDIT_REPORT_PATH, json.dumps(audit, indent=2, ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+            return None, audit
         audit["snapshot_path"] = str(out_path)
         audit["snapshot_resolution"] = f"{pixmap.width()}x{pixmap.height()}"
         try:
-            UI_AUDIT_REPORT_PATH.write_text(json.dumps(report := audit, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            _atomic_write_text(UI_AUDIT_REPORT_PATH, json.dumps(audit, indent=2, ensure_ascii=False) + "\n")
         except OSError:
             pass
         return out_path, audit
@@ -247,20 +255,35 @@ def capture_offscreen_palace_snapshot(tag: str = "palace_offscreen_check") -> tu
 
     app = QApplication.instance()
     created_app = False
-    if app is None:
-        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-        app = QApplication(sys.argv[:1])
-        created_app = True
+    prev_platform = os.environ.get("QT_QPA_PLATFORM")
+    try:
+        if app is None:
+            os.environ["QT_QPA_PLATFORM"] = prev_platform or "offscreen"
+            app = QApplication(sys.argv[:1])
+            created_app = True
 
-    win = palace_gui.PalaceWindow()
-    win.resize(1160, 760)
-    win.show()
-    app.processEvents()
-    snap_path, audit = capture_palace_window_snapshot(win, tag=tag)
-    win.close()
-    win.deleteLater()
-    app.processEvents()
-    return snap_path, audit
+        win = palace_gui.PalaceWindow()
+        try:
+            win.resize(1160, 760)
+            win.show()
+            app.processEvents()
+            snap_path, audit = capture_palace_window_snapshot(win, tag=tag)
+            return snap_path, audit
+        finally:
+            win._force_quit = True
+            win.close()
+            win.deleteLater()
+            app.processEvents()
+    finally:
+        if prev_platform is None:
+            os.environ.pop("QT_QPA_PLATFORM", None)
+        else:
+            os.environ["QT_QPA_PLATFORM"] = prev_platform
+        if created_app and app is not None:
+            try:
+                app.quit()
+            except Exception:
+                pass
 
 
 def _iter_editable_py_files(base_dir: Path) -> list[tuple[Path, str]]:
@@ -285,7 +308,7 @@ def ensure_staging_initialized() -> Path:
     src_dir = LIVE_DIR if LIVE_DIR.exists() else SOURCE_REPO_DIR
     for item, rel in _iter_editable_py_files(src_dir):
         dst = STAGING_DIR / rel
-        if not dst.exists():
+        if not dst.exists() or item.stat().st_mtime > dst.stat().st_mtime + 0.5:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, dst)
     cfg = src_dir / "palace_config.json"

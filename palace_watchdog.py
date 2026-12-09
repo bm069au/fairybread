@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -54,12 +55,14 @@ def _log(msg: str, *, err: bool = False) -> None:
 
 
 def _stop_existing_palace_gui() -> None:
-    """Stop any running `pythonw.exe` / `python.exe` executing `palace_gui.py`."""
+    """Stop any running `pythonw.exe` / `python.exe` executing `palace_gui.py` inside LIVE_DIR."""
     cur_pid = int(os.getpid())
+    live_leaf = str(LIVE_DIR.name or "Palace_Live").replace("'", "''")
     ps_cmd = (
-        f"$ex1 = {cur_pid}; $me = $PID; "
+        f"$ex1 = {cur_pid}; $me = $PID; $leaf = '{live_leaf}'; "
         "Get-CimInstance Win32_Process -Filter \"Name LIKE 'python%' AND CommandLine LIKE '%palace_gui.py%'\" | "
-        "Where-Object { $_.ProcessId -ne $me -and $_.ProcessId -ne $ex1 } | "
+        "Where-Object { $_.ProcessId -ne $me -and $_.ProcessId -ne $ex1 -and "
+        "($_.CommandLine -like ('*' + $leaf + '*') -or $_.CommandLine -match '^\"?palace_gui\\.py\"?$') } | "
         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
     )
     try:
@@ -94,13 +97,23 @@ def _launch_palace_on_interactive_desktop() -> None:
 
 
 def _atomic_write_json(path: Path, data: dict) -> None:
-    tmp = path.with_suffix(".json.tmp")
+    path.parent.mkdir(parents=True, exist_ok=True)
     raw = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    with open(tmp, "wb") as fh:
-        fh.write(raw)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        with open(tmp, "wb") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def perform_hot_reboot(
@@ -119,11 +132,13 @@ def perform_hot_reboot(
         for fname in EDITABLE_PALACE_FILES:
             repo_f = SOURCE_REPO_DIR / fname
             staged_f = STAGING_DIR / fname
-            if repo_f.exists() and (not staged_f.exists() or repo_f.stat().st_mtime >= staged_f.stat().st_mtime):
+            if repo_f.exists() and (not staged_f.exists() or repo_f.stat().st_mtime > staged_f.stat().st_mtime + 0.5):
+                staged_f.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(repo_f, staged_f)
 
     # 1. Preflight Gate (L3)
     try:
+        WATCHDOG_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         WATCHDOG_LOG_PATH.write_text("", encoding="utf-8")
     except OSError:
         pass
@@ -157,6 +172,11 @@ def perform_hot_reboot(
         _log("[Watchdog] Preserving pre-patch last_known_good snapshot taken before Live sync.")
     else:
         backup_live_to_last_known_good()
+
+    if not LIVE_DIR.exists():
+        msg = f"Live directory missing: {LIVE_DIR}"
+        _log(f"[Watchdog] {msg}", err=True)
+        return False, msg
 
     # 3. Write atomic handoff with Circuit Breaker check (L4 & L6), preserving pre-written Experimental continuity
     preserved_handoff = False
@@ -196,25 +216,46 @@ def perform_hot_reboot(
             return False, handoff_msg
 
     # 4. Stop old Palace window & atomically swap allowlisted files from staging/ -> Live & Repo
-    if not LIVE_DIR.exists():
-        msg = f"Live directory missing: {LIVE_DIR}"
-        _log(f"[Watchdog] {msg}", err=True)
-        return False, msg
     _log("[Watchdog] Stopping previous Palace instance and swapping staged files...")
     _stop_existing_palace_gui()
     time.sleep(0.6)
 
     source_mirror_dir = SANDBOX_ROOT / "source_mirror"
     source_mirror_dir.mkdir(parents=True, exist_ok=True)
-    for fname in EDITABLE_PALACE_FILES:
-        staged_f = STAGING_DIR / fname
-        if staged_f.exists():
-            shutil.copy2(staged_f, LIVE_DIR / fname)
+    try:
+        for fname in EDITABLE_PALACE_FILES:
+            staged_f = STAGING_DIR / fname
+            if not staged_f.exists():
+                continue
+            dest_live = LIVE_DIR / fname
+            dest_live.parent.mkdir(parents=True, exist_ok=True)
+            for _attempt in range(3):
+                try:
+                    shutil.copy2(staged_f, dest_live)
+                    break
+                except PermissionError:
+                    if _attempt == 2:
+                        raise
+                    time.sleep(0.3)
             # Only copy to SOURCE_REPO_DIR if we are in a standalone single-folder install.
             # In owner dev mode, master E:\Visual_studio\Palace is protected from auto-reboot overwrites.
             if SOURCE_REPO_DIR.exists() and SOURCE_REPO_DIR.resolve() == LIVE_DIR.resolve():
+                (SOURCE_REPO_DIR / fname).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(staged_f, SOURCE_REPO_DIR / fname)
-            shutil.copy2(staged_f, source_mirror_dir / fname)
+            mirror_dst = source_mirror_dir / fname
+            mirror_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(staged_f, mirror_dst)
+    except OSError as copy_exc:
+        _log(f"[Watchdog] ERROR swapping staged files: {copy_exc} — rolling back...", err=True)
+        try:
+            rollback_to_last_known_good()
+        except Exception as rb_exc:
+            _log(f"[Watchdog] Rollback error after failed swap: {rb_exc}", err=True)
+        try:
+            _launch_palace_on_interactive_desktop()
+        except Exception:
+            pass
+        return False, f"File swap failed ({copy_exc}) — rolled back and relaunched."
 
     # 5. Record pre-launch timestamp and launch new Palace window on interactive desktop
     launch_ts = time.time()
@@ -250,7 +291,10 @@ def perform_hot_reboot(
     # 7. Automatic Zero-Touch Rollback on Timeout/Crash!
     _log("[Watchdog] ERROR: READY heartbeat timed out! Rolling back to last_known_good...", err=True)
     _stop_existing_palace_gui()
-    rollback_to_last_known_good()
+    try:
+        rollback_to_last_known_good()
+    except Exception as rb_exc:
+        _log(f"[Watchdog] ERROR during rollback_to_last_known_good: {rb_exc}", err=True)
     try:
         lkg_marker.unlink(missing_ok=True)
     except OSError:
@@ -264,8 +308,8 @@ def perform_hot_reboot(
                 hd["reboot"]["rolled_back"] = True
                 hd["reboot"]["rollback_reason"] = rollback_reason
                 _atomic_write_json(HANDOFF_PATH, hd)
-        except Exception:
-            pass
+        except Exception as hd_exc:
+            _log(f"[Watchdog] Warning updating handoff rollback flag: {hd_exc}", err=True)
     try:
         write_crash_report(
             trigger="boot_timeout_or_startup_crash",

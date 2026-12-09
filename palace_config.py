@@ -136,7 +136,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.96f"
+FAIRYBREAD_VERSION = "0.96g"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -315,7 +315,7 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "default_base_url": "https://api.deepinfra.com/v1/openai",
         "default_model": "Qwen/Qwen3.8-27B",
         "suggested_models": ["Qwen/Qwen4-Max", "qwen4-max", "Qwen/Qwen3.8-27B", "Qwen/Qwen3.8-Flash", "Qwen/Qwen3.8-Max", "Qwen/Qwen3-32B"],
-        "openrouter_suggested_models": ["qwen/qwen4-max", "qwen/qwen3-32b", "qwen/qwen3.8-27b"],
+        "openrouter_suggested_models": ["qwen/qwen4-max", "qwen/qwen4-35b-a3b", "qwen/qwen3-32b", "qwen/qwen3.8-27b"],
         "billing_note": "Hosted via DeepInfra ($10 balance / set usage limit in Billing) or Alibaba DashScope.",
     },
     "cohere": {
@@ -364,6 +364,11 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "default_base_url": "https://openrouter.ai/api/v1",
         "default_model": "qwen/qwen3-32b",
         "suggested_models": [
+            "qwen/qwen4-35b-a3b",
+            "minimax/minimax-m4",
+            "z-ai/glm-5.4",
+            "amazon/ergo-1.0",
+            "stealth/tinsel-alpha",
             "qwen/qwen3-32b",
             "openai/gpt-6.2-sol-pro",
             "openai/gpt-6.2-astra-pro",
@@ -551,8 +556,8 @@ def get_provider_attribution(
         "avatar_shape": str(entry.get("avatar_shape") or "").strip().lower(),
         "avatar_palette": str(entry.get("avatar_palette") or "").strip().lower(),
         "conversational_mode": str(entry.get("conversational_mode") or "").strip().lower(),
-        "icon": str(entry.get("icon") or cat.get("icon") or "•").strip() or "•",
-        "color": str(entry.get("color") or cat.get("color") or "#6e7681").strip() or "#6e7681",
+        "icon": str(entry.get("icon") or cat.get("icon") or ("⌂" if ("ollama" in clean or is_local_or_lan_endpoint(clean, str(entry.get("base_url") or ""))) else "◈")).strip() or "◈",
+        "color": str(entry.get("color") or cat.get("color") or ("#a3e635" if ("ollama" in clean or is_local_or_lan_endpoint(clean, str(entry.get("base_url") or ""))) else "#38bdf8")).strip() or "#38bdf8",
         "model": str(entry.get("model") or cat.get("default_model") or "").strip(),
     }
 
@@ -1008,6 +1013,37 @@ def set_provider_enabled(
     )
 
 
+def is_local_or_lan_endpoint(provider_name: str = "", base_url: str = "") -> bool:
+    """Return True if the provider or base_url targets a keyless local or private LAN AI server (Ollama, LM Studio, etc.)."""
+    clean = (provider_name or "").strip().lower()
+    if clean == "ollama":
+        return True
+    raw = (base_url or "").strip()
+    if not raw:
+        return False
+    import ipaddress
+    import urllib.parse
+
+    try:
+        parsed = urllib.parse.urlparse(raw if "://" in raw else f"http://{raw}")
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    port = parsed.port
+    if port in {11434, 1234}:
+        return True
+    if host in {"127.0.0.1", "localhost", "::1", "0.0.0.0", "host.docker.internal"} or host.endswith(".local"):
+        return True
+    if host:
+        try:
+            ip_obj = ipaddress.ip_address(host)
+            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
 def fetch_live_provider_models(
     provider_name: str,
     api_key: str,
@@ -1025,16 +1061,8 @@ def fetch_live_provider_models(
     elif not eff_url and clean == "mistral":
         eff_url = "https://api.mistral.ai/v1"
 
-    parsed_host = ""
-    if eff_url:
-        try:
-            parsed_host = (
-                urllib.parse.urlparse(eff_url if "://" in eff_url else f"http://{eff_url}").hostname or ""
-            ).strip().lower()
-        except ValueError:
-            parsed_host = ""
-    is_local_host = parsed_host in {"127.0.0.1", "localhost", "::1", "0.0.0.0", "host.docker.internal"}
-    if not key and clean != "ollama" and not is_local_host:
+    is_local_lan = is_local_or_lan_endpoint(clean, eff_url)
+    if not key and not is_local_lan:
         return fallback
 
     discovered: list[str] = []
@@ -1090,8 +1118,55 @@ def fetch_live_provider_models(
     except Exception:
         pass
 
+    # For local / LAN servers (Ollama, LM Studio, custom LAN endpoints), return ONLY actually
+    # installed models when live discovery succeeds so uninstalled hardcoded names never pollute
+    # the dropdown or mask a real installed model like 'llama3.2:3b'.
+    if is_local_lan and discovered:
+        return list(dict.fromkeys(discovered))[:60]
+
+    # OpenRouter hosts 300+ models; pin curated/newest picks first and return the full live catalog without chopping at 60.
+    if clean == "openrouter":
+        return list(dict.fromkeys([*fallback, *discovered]))
+
     merged = list(dict.fromkeys([*discovered, *fallback]))
     return merged[:60]
+
+
+def load_project_invariants(invariants_path: Path | None = None) -> list[dict[str, Any]]:
+    """Load Fairybread's authoritative design invariants so code-audit AIs never flag intentional rules as bugs."""
+    candidates: list[Path] = []
+    if invariants_path is not None:
+        candidates.append(Path(invariants_path))
+    else:
+        candidates.append(Path(__file__).with_name("FAIRYBREAD_INVARIANTS.json"))
+        candidates.append(get_app_install_dir() / "FAIRYBREAD_INVARIANTS.json")
+    for fp in candidates:
+        try:
+            if fp.is_file():
+                raw = json.loads(fp.read_text(encoding="utf-8-sig"))
+                items = raw.get("invariants", []) if isinstance(raw, dict) else []
+                if isinstance(items, list):
+                    return [x for x in items if isinstance(x, dict) and x.get("id") and x.get("rule")]
+        except Exception:
+            continue
+    return []
+
+
+def format_invariants_prompt_block(invariants_path: Path | None = None) -> str:
+    """Format Fairybread's design invariants as a compact authoritative prompt block for code audits."""
+    items = load_project_invariants(invariants_path=invariants_path)
+    if not items:
+        return ""
+    lines = [
+        "[AUTHORITATIVE FAIRYBREAD DESIGN INVARIANTS — DO NOT REPORT THESE AS BUGS]:"
+    ]
+    for item in items:
+        inv_id = str(item.get("id") or "").strip()
+        inv_file = str(item.get("file") or "").strip()
+        inv_rule = str(item.get("rule") or "").strip()
+        tag = f"{inv_id} ({inv_file})" if inv_file else inv_id
+        lines.append(f"- {tag}: {inv_rule}")
+    return "\n".join(lines)
 
 
 def load_idle_settings(
@@ -1386,9 +1461,185 @@ def resolve_profile_model_override(
     return bare
 
 
+SQUAD_ICON_CHOICES: list[tuple[str, str]] = [
+    ("💬", "Chat & Conversation"),
+    ("🧠", "Deep Thinking & Reasoning"),
+    ("💻", "Coding & Development"),
+    ("🛠️", "Tools & Work"),
+    ("🎨", "Images & Graphics"),
+    ("🎬", "Video & Movie Maker"),
+    ("⚖️", "Balanced, Debate & Legal"),
+    ("⚡", "Fast & Lightweight"),
+    ("🔍", "Search & Research"),
+    ("📚", "Docs, Study & Knowledge"),
+    ("🐛", "Debug & QA"),
+    ("🧪", "Lab & Experiments"),
+    ("🚀", "Launch & Production"),
+    ("✍️", "Writing & Editing"),
+    ("🎵", "Audio & Music"),
+    ("💼", "Business & Office"),
+    ("📊", "Data & Analytics"),
+    ("🛡️", "Security & Audit"),
+    ("🏠", "Local AI & Ollama"),
+    ("🤖", "Agents & Automation"),
+    ("🎯", "Focus & Precision"),
+    ("🔥", "Turbo & High Priority"),
+    ("🌐", "Multi-AI & Web"),
+    ("✨", "Custom / General"),
+    ("", "No Icon"),
+]
+
+_KNOWN_SQUAD_ICONS = tuple(
+    sorted(
+        {
+            ic
+            for ic, _ in SQUAD_ICON_CHOICES
+            if ic
+        }
+        | {ic.rstrip("\ufe0f") for ic, _ in SQUAD_ICON_CHOICES if ic}
+        | {"🎙️", "🎙", "🛠", "🪶", "📷", "📸", "🎥"},
+        key=len,
+        reverse=True,
+    )
+)
+
+
+def split_squad_icon_and_name(raw_label: str, explicit_icon: str = "") -> tuple[str, str]:
+    """Separate a leading icon/emoji from a squad display label without wiping the name."""
+    txt = str(raw_label or "").strip()
+    exp = str(explicit_icon or "").strip()
+
+    # Prefer stripping any recognized leading icon token from label
+    for cand in _KNOWN_SQUAD_ICONS:
+        if txt == cand:
+            return exp or cand, ""
+        if txt.startswith(cand + " "):
+            rest = txt[len(cand):].strip()
+            canonical = next((ic for ic, _ in SQUAD_ICON_CHOICES if ic and ic.rstrip("\ufe0f") == cand.rstrip("\ufe0f")), cand)
+            return exp or canonical, rest
+
+    # Fallback: if label starts with a short non-ASCII symbol token followed by space, extract it
+    if txt:
+        parts = txt.split(None, 1)
+        first = parts[0]
+        if len(parts) == 2 and len(first) <= 4 and not any(ch.isalnum() for ch in first):
+            canonical = next((ic for ic, _ in SQUAD_ICON_CHOICES if ic and ic.rstrip("\ufe0f") == first.rstrip("\ufe0f")), first)
+            return exp or canonical, parts[1].strip()
+
+    if exp:
+        canon_exp = next((ic for ic, _ in SQUAD_ICON_CHOICES if ic and ic.rstrip("\ufe0f") == exp.rstrip("\ufe0f")), exp)
+        return canon_exp, txt
+    return "", txt
+
+
+def combine_squad_icon_and_name(icon: str, name: str) -> str:
+    """Combine a selected icon and clean name without duplicating leading icons."""
+    clean_icon = str(icon or "").strip()
+    _existing_ic, clean_name = split_squad_icon_and_name(name)
+    if not clean_name:
+        clean_name = str(name or "").strip()
+    if clean_icon and clean_name:
+        return f"{clean_icon} {clean_name}"
+    return clean_name or clean_icon
+
+
+def suggest_squad_icon_for_name(name: str) -> str:
+    """Suggest a matching icon from keywords in a profile/squad name."""
+    low = str(name or "").strip().lower()
+    if not low:
+        return ""
+    rules = (
+        (("video", "movie", "film", "cinema", "edit", "reel"), "🎬"),
+        (("graphic", "image", "picture", "photo", "art", "vision", "draw", "paint"), "🎨"),
+        (("debug", "bug", "fix", "qa", "test"), "🐛"),
+        (("code", "coding", "dev", "python", "script", "program", "hack", "repo", "engineer"), "💻"),
+        (("research", "search", "investigat", "forensic", "audit"), "🔍"),
+        (("evidence", "legal", "court", "law", "debate", "critic", "balanc"), "⚖️"),
+        (("doc", "book", "study", "learn", "read", "wiki", "manual"), "📚"),
+        (("write", "story", "blog", "draft", "novel", "copy", "essay"), "✍️"),
+        (("music", "audio", "sound", "song", "podcast"), "🎵"),
+        (("local", "ollama", "offline", "private", "home"), "🏠"),
+        (("work", "office", "business", "project", "admin"), "💼"),
+        (("tool", "workshop", "build", "bench"), "🛠️"),
+        (("data", "chart", "finance", "math", "metric", "stat"), "📊"),
+        (("secur", "guard", "shield", "safe"), "🛡️"),
+        (("fast", "quick", "light", "speed", "flash", "instant"), "⚡"),
+        (("deep", "reason", "think", "brain", "smart", "genius", "complex"), "🧠"),
+        (("lab", "experiment", "sandbox"), "🧪"),
+        (("launch", "ship", "deploy", "rocket", "release"), "🚀"),
+        (("agent", "bot", "auto", "swarm"), "🤖"),
+        (("chat", "talk", "converse", "casual"), "💬"),
+    )
+    for keywords, icon in rules:
+        if any(kw in low for kw in keywords):
+            return icon
+    return ""
+
+
+_OPENROUTER_ROUTABLE_SEATS = {
+    "openai", "gemini", "anthropic", "claude", "deepseek", "mistral", "qwen", "groq", "cohere",
+}
+
+
+def assess_squad_readiness(
+    squad_entry: dict[str, Any],
+    configured_providers: set[str],
+    *,
+    openrouter_enabled: bool = False,
+    local_comfyui_configured: bool = False,
+    slug: str = "",
+) -> dict[str, Any]:
+    """Compute which expected providers for a profile/squad are ready vs missing (zero network calls)."""
+    expected = [
+        str(p).strip().lower()
+        for p in (squad_entry.get("providers") or [])
+        if str(p).strip()
+    ]
+    conf = {str(p).strip().lower() for p in (configured_providers or set()) if str(p).strip()}
+    ready: list[str] = []
+    missing: list[str] = []
+    for p in expected:
+        if p in conf or (openrouter_enabled and p in _OPENROUTER_ROUTABLE_SEATS):
+            ready.append(p)
+        else:
+            missing.append(p)
+
+    slug_low = str(slug or "").strip().lower()
+    lbl_low = str(squad_entry.get("label") or "").strip().lower()
+    supports_local_comfy = slug_low in {"graphics", "video_studio"} or any(
+        w in lbl_low for w in ("graphic", "image", "picture", "video", "movie", "film")
+    )
+    local_comfyui_ready = bool(local_comfyui_configured and supports_local_comfy)
+    is_missing_required = bool(expected) and (len(ready) == 0) and (not local_comfyui_ready)
+
+    def _pretty(p: str) -> str:
+        cat = PROVIDER_CATALOG.get(p)
+        if isinstance(cat, dict) and cat.get("display_name"):
+            return str(cat["display_name"]).split("(")[0].strip()
+        return p.title()
+
+    expected_names = [_pretty(p) for p in expected[:4]]
+    hint_base = ", ".join(expected_names) + ("…" if len(expected) > 4 else "")
+    if supports_local_comfy and hint_base:
+        hint = f"Configure at least one of: {hint_base}, or local ComfyUI"
+    elif hint_base:
+        hint = f"Configure at least one of: {hint_base}"
+    else:
+        hint = "No AI providers assigned to this profile"
+    return {
+        "expected": expected,
+        "ready": ready,
+        "missing": missing,
+        "local_comfyui_ready": local_comfyui_ready,
+        "is_missing_required": is_missing_required,
+        "hint": hint,
+    }
+
+
 DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
     "voice_1": {
         "label": "🎙️ Voice 1 — Light & Fast",
+        "icon": "🎙️",
         "providers": ["groq", "gemini", "openai", "deepseek"],
         "deliberate": False,
         "code_access": False,
@@ -1407,6 +1658,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
     },
     "voice_intermediate": {
         "label": "🎙️ Voice 2 — Intermediate (Balanced)",
+        "icon": "🎙️",
         "providers": ["gemini", "openai", "deepseek", "mistral"],
         "deliberate": False,
         "code_access": False,
@@ -1426,6 +1678,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
     },
     "voice_2": {
         "label": "🎙️ Voice 3 — Smart Conversation (Deep Pro)",
+        "icon": "🎙️",
         "providers": ["openai", "gemini", "deepseek", "mistral", "anthropic"],
         "deliberate": False,
         "code_access": False,
@@ -1444,8 +1697,75 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
             "anthropic": "claude-3-7-sonnet-latest",
         },
     },
+    "chat_reasoning": {
+        "label": "💬 Chat & Reasoning",
+        "icon": "💬",
+        "providers": ["gemini", "openai", "deepseek", "mistral", "anthropic", "groq", "ollama"],
+        "deliberate": True,
+        "deliberation_rounds": 2,
+        "code_access": False,
+        "max_ais": 0,
+        "context_depth": "standard",
+        "timing_profile": "unlimited",
+        "voice_mode": "full_conversation",
+        "auto_start_voice": False,
+        "show_in_quick_list": True,
+        "category": "chat",
+        "model_overrides": {},
+    },
+    "coding_work": {
+        "label": "💻 Coding & Work",
+        "icon": "💻",
+        "providers": ["deepseek", "openai", "gemini", "mistral", "anthropic", "qwen"],
+        "deliberate": True,
+        "deliberation_rounds": 2,
+        "code_access": True,
+        "max_ais": 0,
+        "context_depth": "standard",
+        "timing_profile": "unlimited",
+        "voice_mode": "input_only",
+        "auto_start_voice": False,
+        "show_in_quick_list": True,
+        "category": "work",
+        "model_overrides": {
+            "mistral": "codestral-latest",
+        },
+    },
+    "graphics": {
+        "label": "🎨 Images & Graphics",
+        "icon": "🎨",
+        "providers": ["openai", "gemini"],
+        "deliberate": False,
+        "deliberation_rounds": 1,
+        "code_access": False,
+        "max_ais": 0,
+        "context_depth": "standard",
+        "timing_profile": "unlimited",
+        "voice_mode": "input_only",
+        "auto_start_voice": False,
+        "show_in_quick_list": True,
+        "category": "work",
+        "model_overrides": {},
+    },
+    "video_studio": {
+        "label": "🎬 Video & Movie Maker",
+        "icon": "🎬",
+        "providers": ["gemini", "openai"],
+        "deliberate": False,
+        "deliberation_rounds": 1,
+        "code_access": False,
+        "max_ais": 0,
+        "context_depth": "standard",
+        "timing_profile": "unlimited",
+        "voice_mode": "input_only",
+        "auto_start_voice": False,
+        "show_in_quick_list": True,
+        "category": "work",
+        "model_overrides": {},
+    },
     "code": {
         "label": "💻 Code AIs",
+        "icon": "💻",
         "providers": ["deepseek", "mistral", "gemini"],
         "deliberate": True,
         "code_access": True,
@@ -1462,6 +1782,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
     },
     "light_chat": {
         "label": "💬 Light Chat (Free / Fast)",
+        "icon": "💬",
         "providers": ["ollama", "groq", "cohere", "cerebras", "qwen", "mistral"],
         "deliberate": False,
         "code_access": False,
@@ -1473,12 +1794,12 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "show_in_quick_list": True,
         "category": "chat",
         "model_overrides": {
-            "ollama": "gemma3:4b",
             "mistral": "mistral-medium-3.5",
         },
     },
     "intermediate_chat": {
         "label": "⚖️ Intermediate Chat (Balanced Speed & IQ)",
+        "icon": "⚖️",
         "providers": ["gemini", "openai", "deepseek", "mistral"],
         "deliberate": False,
         "code_access": False,
@@ -1498,6 +1819,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
     },
     "deep_chat": {
         "label": "🧠 Deeper Chat (Paid — Reasoning & Long)",
+        "icon": "🧠",
         "providers": ["openai", "gemini", "deepseek", "mistral", "anthropic", "claude"],
         "deliberate": True,
         "code_access": False,
@@ -1519,6 +1841,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
     },
     "generalist": {
         "label": "🧠 Generalist",
+        "icon": "🧠",
         "providers": ["gemini", "openai", "deepseek", "cohere", "mistral"],
         "deliberate": True,
         "code_access": False,
@@ -1537,22 +1860,9 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
             "cohere": "command-a-03-2025",
         },
     },
-    "graphics": {
-        "label": "🎨 Graphics & Vision (Pictures)",
-        "providers": ["openai", "gemini"],
-        "deliberate": False,
-        "code_access": False,
-        "max_ais": 0,
-        "context_depth": "standard",
-        "timing_profile": "unlimited",
-        "voice_mode": "input_only",
-        "auto_start_voice": False,
-        "show_in_quick_list": True,
-        "category": "work",
-        "model_overrides": {},
-    },
     "work_mode": {
         "label": "🛠 Work Mode",
+        "icon": "🛠️",
         "providers": ["deepseek", "mistral", "gemini", "openai"],
         "deliberate": True,
         "code_access": True,
@@ -2317,8 +2627,13 @@ def _normalize_squad_entry(slug: str, val: dict[str, Any]) -> dict[str, Any]:
     else:
         deliberation_rounds = legacy_rounds
 
+    norm_icon, _clean_lbl = split_squad_icon_and_name(
+        str(val.get("label") or slug).strip(),
+        str(val.get("icon") or builtin_def.get("icon") or "").strip(),
+    )
     return {
         "label": str(val.get("label") or slug).strip(),
+        "icon": norm_icon,
         "providers": providers,
         "deliberate": (deliberation_rounds != 1),
         "code_access": bool(val.get("code_access", False)),

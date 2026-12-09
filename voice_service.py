@@ -30,8 +30,8 @@ from palace_config import CONFIG_PATH, _read_raw_config, _write_raw_config, get_
 
 TTS_ENGINES: list[tuple[str, str]] = [
     ("auto", "Auto — Best Ready Voice (OpenAI → Gemini → Groq → System)"),
-    ("openai", "OpenAI Neural (gpt-4o-mini-tts · ~$0.015/min)"),
-    ("gemini", "Gemini Neural (gemini-3.8-flash-lite-tts · ~$0.012/min)"),
+    ("openai", "OpenAI Realtime Neural (gpt-realtime-2.1-mini · Ultra-Natural Streaming)"),
+    ("gemini", "Gemini Neural (gemini-3.8-flash-tts · High-Quality Dedicated TTS)"),
     ("groq", "Groq Orpheus (orpheus-v1-english · ~$0.02/min)"),
     ("openrouter", "OpenRouter Audio (gpt-audio-mini · Neural Voices)"),
     ("mistral", "Mistral Voxtral (voxtral-mini-tts-latest · Neural)"),
@@ -1826,8 +1826,35 @@ def get_always_included_words_set(config_path: Path = CONFIG_PATH, custom_csv: s
     return set(parse_quoted_phrase_list(raw, min_words=1))
 
 
+_RECENT_SKIPPED_WORDS_LOCK = threading.RLock()
+_RECENT_SKIPPED_VOICE_WORDS: list[str] = []
+
+
+def record_recent_skipped_voice_words(words: list[str] | tuple[str, ...]) -> list[str]:
+    """Remember the most recently skipped fillers/noises in RAM so the LLM can resolve phrases like 'that last word'."""
+    cleaned = [str(w).strip().lower() for w in (words or []) if str(w or "").strip()]
+    if not cleaned:
+        return list(_RECENT_SKIPPED_VOICE_WORDS)
+    with _RECENT_SKIPPED_WORDS_LOCK:
+        for w in cleaned:
+            if w in _RECENT_SKIPPED_VOICE_WORDS:
+                _RECENT_SKIPPED_VOICE_WORDS.remove(w)
+            _RECENT_SKIPPED_VOICE_WORDS.append(w)
+        del _RECENT_SKIPPED_VOICE_WORDS[:-12]
+        return list(_RECENT_SKIPPED_VOICE_WORDS)
+
+
+def get_recent_skipped_voice_words(*, clear: bool = False) -> list[str]:
+    """Return recently skipped fillers/noises recorded in RAM (optionally clearing)."""
+    with _RECENT_SKIPPED_WORDS_LOCK:
+        out = list(_RECENT_SKIPPED_VOICE_WORDS)
+        if clear:
+            _RECENT_SKIPPED_VOICE_WORDS.clear()
+        return out
+
+
 def add_always_included_word(phrase: str, config_path: Path = CONFIG_PATH) -> list[str]:
-    """Add word(s) to always_included_words (in double quotes) and remove them from physical/filler/custom lists so they are never filtered."""
+    """Add word(s)/phrase(s) to always_included_words (in double quotes) and remove them from physical/filler/custom lists so they are never filtered."""
     v_cfg = load_voice_settings(config_path)
     existing_inc = parse_quoted_phrase_list(str(v_cfg.get("always_included_words") or ""), min_words=1)
     inc_low = {p.lower() for p in existing_inc}
@@ -1843,11 +1870,16 @@ def add_always_included_word(phrase: str, config_path: Path = CONFIG_PATH) -> li
         p for p in parse_quoted_phrase_list(str(v_cfg.get("spoken_fillers_list") or ""), min_words=1)
         if p.lower() not in inc_low
     ]
+    existing_phys = [
+        p for p in parse_quoted_phrase_list(str(v_cfg.get("physical_noises_list") or ""), min_words=1)
+        if p.lower() not in inc_low
+    ]
     save_voice_settings(
         {
             "always_included_words": format_quoted_phrase_list(existing_inc),
             "custom_ignored_noises": format_quoted_phrase_list(existing_ign) if existing_ign else "",
             "spoken_fillers_list": format_quoted_phrase_list(existing_fillers),
+            "physical_noises_list": format_quoted_phrase_list(existing_phys),
         },
         config_path=config_path,
     )
@@ -1989,67 +2021,163 @@ def process_spoken_input_with_visual_haptics(
     *,
     config_path: Path = CONFIG_PATH,
 ) -> tuple[str, str, list[str]]:
-    """Process a spoken transcript into `(display_text, clean_prompt, highlighted_fillers)`:
-    - `display_text`: physical noises 100% trashed, spoken filler words ('um', 'ahh') highlighted inline as `[um]` for visual haptic feedback
-    - `clean_prompt`: physical noises & spoken fillers stripped (sent to AI)
-    - `highlighted_fillers`: list of filler words that were highlighted/ignored
+    """Process a spoken transcript into `(display_text, clean_prompt, skipped_items)`:
+    - `clean_prompt`: ALL detected physical noises (`cough`, `clears throat`, `[cough]`) and spoken fillers (`um`, `ahh`) stripped (sent to AI).
+    - `display_text`: when `highlight_spoken_fillers` is ON, every stripped filler/noise appears inline as `~~word~~` for muted-red strikethrough verification; when OFF, equals `clean_prompt`.
+    - `skipped_items`: list of normalized filler/noise words/phrases that were stripped from `clean_prompt`.
     """
-    no_phys = strip_physical_non_speech_noises(transcript, config_path=config_path)
-    if not no_phys:
+    raw = str(transcript or "").strip()
+    if not raw:
         return "", "", []
 
-    always_inc = get_always_included_words_set(config_path=config_path)
-    v_cfg = load_voice_settings(config_path)
-    if not bool(v_cfg.get("highlight_spoken_fillers", True)):
-        return no_phys, no_phys, []
+    always_inc = {w.lower() for w in get_always_included_words_set(config_path=config_path)}
+    try:
+        v_cfg = load_voice_settings(config_path)
+    except Exception:
+        v_cfg = {}
+    ignore_phys = bool(v_cfg.get("ignore_vocal_noises", True))
+    show_skipped = bool(v_cfg.get("highlight_spoken_fillers", True))
 
     active_fillers = set(parse_quoted_phrase_list(str(v_cfg.get("spoken_fillers_list") or ""), min_words=1))
     if not active_fillers:
         active_fillers = {w.lower() for w in DEFAULT_SPOKEN_FILLERS_LIST}
     custom_ign = set(parse_quoted_phrase_list(str(v_cfg.get("custom_ignored_noises") or ""), min_words=1))
-    phys_set = {w.lower() for w in PHYSICAL_NON_SPEECH_NOISES} | set(
-        parse_quoted_phrase_list(str(v_cfg.get("physical_noises_list") or ""), min_words=1)
-    )
-    filler_set = (active_fillers | (custom_ign - phys_set)) - always_inc
+    raw_phys_cfg = str(v_cfg.get("physical_noises_list") or "")
+    active_phys = set(parse_quoted_phrase_list(raw_phys_cfg, min_words=1))
+    if not active_phys:
+        active_phys = {w.lower() for w in DEFAULT_PHYSICAL_NOISES_LIST}
+    if ignore_phys:
+        phys_set = (active_phys | {w.lower() for w in PHYSICAL_NON_SPEECH_NOISES if w not in {"click", "tap", "static", "breath"}}) - always_inc
+    else:
+        phys_set = set()
+    filler_set = (active_fillers | custom_ign) - always_inc
 
-    clean_words: list[str] = []
-    display_words: list[str] = []
-    highlighted: list[str] = []
+    skip_all = phys_set | filler_set
+    skip_multi = {p for p in skip_all if " " in p}
+    skip_single = {p for p in skip_all if " " not in p}
+    always_multi = {p for p in always_inc if " " in p}
 
-    for tok in no_phys.split():
-        m_tok = re.match(r"^([^a-zA-Z0-9'\-]*)([a-zA-Z0-9'\-]+)([^a-zA-Z0-9'\-]*)$", tok)
+    # Replace bracketed/asterisk/angle sound tags ([cough], (sniff), *clears throat*) with sentinels
+    tag_map: dict[int, str] = {}
+
+    def _tag_sentinel(match: re.Match[str]) -> str:
+        raw_tag = match.group(0)
+        inner = re.sub(r"\s+", " ", raw_tag[1:-1]).strip()
+        if not inner:
+            return " "
+        inner_norm = re.sub(r"[^a-zA-Z0-9\s\-_']", " ", inner).strip().lower()
+        inner_norm = re.sub(r"\s+", " ", inner_norm)
+        if inner_norm in always_inc:
+            return f" {inner} "
+        if not ignore_phys:
+            return f" {raw_tag} "
+        idx = len(tag_map)
+        tag_map[idx] = inner
+        return f" \x00SKIPTAG{idx}\x00 "
+
+    prepped = _SOUND_TAG_BRACKET_RE.sub(_tag_sentinel, raw)
+    tokens = prepped.split()
+
+    def _split_punct(tok: str) -> tuple[str, str, str, str]:
+        m_tok = re.match(r"^([^a-zA-Z0-9'\-\x00]*)([a-zA-Z0-9'\-\x00]+(?:\x00)?)([^a-zA-Z0-9'\-\x00]*)$", tok)
         if m_tok:
             lead_p, core_w, trail_p = m_tok.group(1), m_tok.group(2), m_tok.group(3)
             bare = core_w.lower()
         else:
             lead_p, core_w, trail_p = "", tok, ""
             bare = re.sub(r"^[^a-zA-Z0-9'\-]+|[^a-zA-Z0-9'\-]+$", "", tok).lower()
-        is_filler = bool(
+        return lead_p, core_w, trail_p, bare
+
+    clean_words: list[str] = []
+    display_words: list[str] = []
+    skipped_items: list[str] = []
+    n_tok = len(tokens)
+    i = 0
+
+    while i < n_tok:
+        tok = tokens[i]
+        m_sent = re.search(r"\x00SKIPTAG(\d+)\x00", tok)
+        if m_sent:
+            lead_s = tok[: m_sent.start()]
+            trail_s = tok[m_sent.end() :]
+            inner_lbl = tag_map.get(int(m_sent.group(1)), "")
+            if inner_lbl:
+                skipped_items.append(inner_lbl.lower())
+                if show_skipped:
+                    display_words.append(f"{lead_s}~~{inner_lbl}~~{trail_s}")
+            i += 1
+            continue
+
+        # Multi-word always_included_words protection & multi-word skipped phrase scan (length 4..2)
+        matched_multi = False
+        for k in (4, 3, 2):
+            if i + k > n_tok:
+                continue
+            window = tokens[i : i + k]
+            if any("\x00SKIPTAG" in w for w in window):
+                continue
+            parts_info = [_split_punct(w) for w in window]
+            if any(not info[3] for info in parts_info):
+                continue
+            phrase_norm = " ".join(info[3] for info in parts_info)
+            if phrase_norm in always_multi:
+                clean_words.extend(window)
+                display_words.extend(window)
+                i += k
+                matched_multi = True
+                break
+            if phrase_norm in skip_multi:
+                first_lead = parts_info[0][0]
+                last_trail = parts_info[-1][2]
+                orig_parts = [info[1] for info in parts_info]
+                phrase_disp = " ".join(orig_parts)
+                skipped_items.append(phrase_norm)
+                if show_skipped:
+                    display_words.append(f"{first_lead}~~{phrase_disp}~~{last_trail}")
+                i += k
+                matched_multi = True
+                break
+        if matched_multi:
+            continue
+
+        lead_p, core_w, trail_p, bare = _split_punct(tok)
+        is_skipped = bool(
             bare
             and bare not in always_inc
             and (
-                bare in filler_set
+                bare in skip_single
                 or re.fullmatch(r"(?:u+m+|u+h+|a+h+|e+r+m*|h+m+)", bare) is not None
             )
         )
-        if is_filler:
-            highlighted.append(bare)
-            display_words.append(f"{lead_p}[{core_w}]{trail_p}")
+        if is_skipped:
+            skipped_items.append(bare)
+            if show_skipped:
+                display_words.append(f"{lead_p}~~{core_w}~~{trail_p}")
         else:
             clean_words.append(tok)
             display_words.append(tok)
+        i += 1
 
     clean_prompt = re.sub(r"\s+", " ", " ".join(clean_words)).strip()
     clean_prompt = re.sub(r"^[,;:\-\s]+", "", clean_prompt).strip()
-    display_text = re.sub(r"\s+", " ", " ".join(display_words)).strip()
-    return display_text, clean_prompt, highlighted
+    if show_skipped:
+        display_text = re.sub(r"\s+", " ", " ".join(display_words)).strip()
+    else:
+        display_text = clean_prompt
+    return display_text, clean_prompt, skipped_items
 
 
 def strip_visual_haptic_filler_tags(text: str) -> str:
-    """Remove `[um]`, `[ahh]` visual haptic filler markers from composer text before dispatching to AI."""
+    """Remove `~~um~~` / `~~cough~~` strikethrough markers and legacy `[um]` / `[ahh]` filler tags before dispatching to AI."""
     if not text:
         return ""
-    out = re.sub(r"\[(?:u+m+|u+h+|a+h+|e+r+m*|h+m+|eh+|mm+|[a-zA-Z'\-]{1,20})\][,;:\-]*", " ", text, flags=re.IGNORECASE)
+    out = re.sub(r"~~[^~]{1,45}~~[,;:\-]*", " ", text)
+    out = re.sub(
+        r"\[(?:u+m+|u+h+|a+h+|e+r+m*|h+m+|eh+|mm+|cough|coughing|sniff|sniffle|sigh|clears?\s+throat)\][,;:\-]*",
+        " ",
+        out,
+        flags=re.IGNORECASE,
+    )
     out = re.sub(r"\s+", " ", out).strip()
     out = re.sub(r"^[,;:\-\s]+", "", out).strip()
     return out
@@ -2123,6 +2251,7 @@ class LiveAudioSession:
         *,
         config_path: Path = CONFIG_PATH,
         live_mode: bool = False,
+        progressive_chunk_sec: float = 0.0,
         on_level: Callable[[int, str, bool], None] | None = None,
         on_utterance_ready: Callable[[Path], None] | None = None,
         on_error: Callable[[str], None] | None = None,
@@ -2130,6 +2259,7 @@ class LiveAudioSession:
     ):
         self.config_path = config_path
         self.live_mode = bool(live_mode)
+        self._progressive_chunk_sec = max(0.0, float(progressive_chunk_sec or 0.0))
         self.on_level = on_level
         self.on_utterance_ready = on_utterance_ready
         self.on_error = on_error
@@ -2159,7 +2289,12 @@ class LiveAudioSession:
         self._level_history: list[int] = [10, 20, 15, 25, 15, 10]
         self._speech_detected = False
         self._speech_ticks = 0
+        self._speech_onset_ts = 0.0
         self._last_voice_ts = 0.0
+        self._hangover_until_ts = 0.0
+        self._noise_floor = 3.0
+        self._calib_levels: list[int] = []
+        self._calib_done = False
         self._started_ts = 0.0
         self._restart_attempts = 0
         self._healthy_ticks_since_restart = 0
@@ -2209,12 +2344,18 @@ class LiveAudioSession:
         self._barge_ticks = 0
         self._speech_detected = False
         self._speech_ticks = 0
+        self._speech_onset_ts = 0.0
+        self._hangover_until_ts = 0.0
+        self._noise_floor = 3.0
+        self._calib_levels = []
+        self._calib_done = False
         self._started_ts = time.monotonic()
         self._last_voice_ts = self._started_ts
 
         self._audio_source = QAudioSource(dev, fmt, parent_widget)
         self._io_device = self._audio_source.start()
         if self._io_device is None:
+            _log_voice_diagnostic(f"LiveAudioSession failed to open mic: {dev.description()}")
             return False, f"Could not open microphone: {dev.description()}"
 
         self.active = True
@@ -2225,6 +2366,11 @@ class LiveAudioSession:
         self._timer.setInterval(55)
         self._timer.timeout.connect(self._poll_audio)
         self._timer.start()
+        _log_voice_diagnostic(
+            f"LiveAudioSession started: dev={dev.description()!r} mode={'live' if self.live_mode else 'dictate'} "
+            f"sr={self._sample_rate}Hz ch={self._channels} gain={self._gain_percent}% "
+            f"timeout={self._silence_timeout_ms}ms prog_chunk={self._progressive_chunk_sec:.1f}s"
+        )
         return True, dev.description()
 
     def _poll_audio(self) -> None:
@@ -2418,67 +2564,120 @@ class LiveAudioSession:
                 self._barge_ticks = 0
                 self._barge_miss_tolerance = 0
 
-        if not raw:
-            return
-
-        pcm16, lvl = pcm_chunk_to_int16_mono_and_level(
-            raw,
-            sample_format_name=self._sample_format_name,
-            channels=self._channels,
-            gain_percent=self._gain_percent,
-        )
-        if pcm16:
-            self._pcm_buffer.extend(pcm16)
-
-        self._level_history.append(lvl)
-        if len(self._level_history) > 12:
-            self._level_history = self._level_history[-12:]
-        bars = format_wave_bars(self._level_history, width=6)
-
         now = time.monotonic()
-        idle_lvl_req = int(getattr(self, "_idle_level_threshold", 14)) if self.live_mode else 7
-        idle_tks_req = int(getattr(self, "_idle_ticks_threshold", 3)) if self.live_mode else 2
-        if lvl >= idle_lvl_req:
-            if not self.live_mode or is_voiced_human_speech_chunk(pcm16, lvl) or self._speech_detected or lvl >= (idle_lvl_req + 6):
+        lvl = 0
+        onset_thr = 10
+
+        if raw:
+            pcm16, lvl = pcm_chunk_to_int16_mono_and_level(
+                raw,
+                sample_format_name=self._sample_format_name,
+                channels=self._channels,
+                gain_percent=self._gain_percent,
+            )
+            if pcm16:
+                self._pcm_buffer.extend(pcm16)
+
+            self._level_history.append(lvl)
+            if len(self._level_history) > 12:
+                self._level_history = self._level_history[-12:]
+            bars = format_wave_bars(self._level_history, width=6)
+
+            if self.live_mode:
+                if not getattr(self, "_calib_done", False) and not self._speech_detected:
+                    if lvl <= 25:
+                        self._calib_levels.append(lvl)
+                    if len(self._calib_levels) >= 6 or (self._calib_levels and (now - self._started_ts) >= 0.35):
+                        s_cal = sorted(self._calib_levels)
+                        self._noise_floor = float(s_cal[len(s_cal) // 2])
+                        self._calib_done = True
+                        _log_voice_diagnostic(
+                            f"Noise floor calibrated: floor={self._noise_floor:.1f}% from {len(s_cal)} samples"
+                        )
+                sens = max(0, min(100, int(getattr(self, "_interruption_sensitivity", 35))))
+                sens_offset = int(round((100 - sens) * 0.06))
+                onset_thr = max(6, min(28, int(round(self._noise_floor + 4.0 + sens_offset))))
+                keep_thr = max(4, min(onset_thr - 1, int(round(self._noise_floor + 2.5))))
+                idle_tks_req = 2 if sens >= 25 else 3
+            else:
+                onset_thr = 6
+                keep_thr = 4
+                idle_tks_req = 2
+
+            if lvl >= onset_thr:
                 self._speech_ticks += 1
                 self._last_voice_ts = now
-                if self._speech_ticks >= idle_tks_req:
+                self._hangover_until_ts = now + 0.25
+                if self._speech_ticks >= idle_tks_req and not self._speech_detected:
                     self._speech_detected = True
-        elif self._speech_detected and lvl >= max(5, idle_lvl_req - 7):
-            # Keep trailing quieter syllables at the end of a clause alive so the mic doesn't clip mid-thought
-            self._last_voice_ts = now
-        else:
-            if not self._speech_detected:
-                # Decay rather than instant-zero so brief consonant gaps don't prevent utterance detection
-                self._speech_ticks = max(0, self._speech_ticks - 1)
-            if self.live_mode and not self._speech_detected:
-                max_lead_bytes = int(self._sample_rate * 2 * 0.65)
-                if len(self._pcm_buffer) > max_lead_bytes:
-                    del self._pcm_buffer[:-max_lead_bytes]
+                    self._speech_onset_ts = now
+                    _log_voice_diagnostic(
+                        f"Speech onset: lvl={lvl}% onset_thr={onset_thr}% floor={self._noise_floor:.1f}% buf={len(self._pcm_buffer)}B"
+                    )
+            elif self._speech_detected and lvl >= keep_thr and now <= float(getattr(self, "_hangover_until_ts", 0.0)):
+                # Brief syllable-dip hangover (capped at 250ms so steady room noise never starves silence timeout)
+                self._last_voice_ts = now
+            else:
+                if self.live_mode and not self._speech_detected:
+                    if getattr(self, "_calib_done", False) and lvl < onset_thr:
+                        self._noise_floor = 0.92 * float(self._noise_floor) + 0.08 * min(float(lvl), 25.0)
+                    self._speech_ticks = max(0, self._speech_ticks - 1)
+                    max_lead_bytes = int(self._sample_rate * 2 * 0.65)
+                    if len(self._pcm_buffer) > max_lead_bytes:
+                        del self._pcm_buffer[:-max_lead_bytes]
+                elif not self.live_mode and not self._speech_detected:
+                    self._speech_ticks = max(0, self._speech_ticks - 1)
 
-        if self.on_level is not None:
-            try:
-                self.on_level(lvl, bars, self._speech_detected)
-            except Exception:
-                pass
+            if self.on_level is not None:
+                try:
+                    self.on_level(lvl, bars, self._speech_detected)
+                except Exception:
+                    pass
+        else:
+            # Keep adaptive threshold aligned even on zero-byte poll ticks
+            sens = max(0, min(100, int(getattr(self, "_interruption_sensitivity", 35))))
+            sens_offset = int(round((100 - sens) * 0.06))
+            onset_thr = max(6, min(28, int(round(self._noise_floor + 4.0 + sens_offset))))
 
         if self.live_mode and self._speech_detected:
             silence_ms = (now - self._last_voice_ts) * 1000.0
             min_bytes = int(self._sample_rate * 2 * 0.30)
-            # Dynamic clause-continuation buffer: give slightly longer utterances (1.2s–4.5s) an extra 220ms breathing room for mid-sentence pauses
             utt_dur_sec = len(self._pcm_buffer) / float(max(1, self._sample_rate * 2))
+            speech_elapsed_sec = (now - self._speech_onset_ts) if self._speech_onset_ts > 0.0 else utt_dur_sec
             eff_timeout_ms = self._silence_timeout_ms + (220 if 1.1 <= utt_dur_sec <= 5.5 else 0)
-            if silence_ms >= eff_timeout_ms and len(self._pcm_buffer) >= min_bytes:
-                # Reject short transient physical bumps/coughs/sniffs (< ~200ms of actual voiced ticks) before STT
-                min_voiced_ticks = max(3, idle_tks_req)
-                if self._speech_ticks < min_voiced_ticks:
-                    self._pcm_buffer.clear()
-                    self._speech_detected = False
-                    self._speech_ticks = 0
-                    return
+            if speech_elapsed_sec >= 14.0 and len(self._pcm_buffer) >= min_bytes:
+                _log_voice_diagnostic(
+                    f"Flushed max duration ({speech_elapsed_sec:.2f}s, dur={utt_dur_sec:.2f}s, {len(self._pcm_buffer)}B)"
+                )
                 wav_path = self.flush_utterance_to_wav("fairybread_live_utterance.wav")
                 if wav_path and self.on_utterance_ready is not None:
                     self.on_utterance_ready(wav_path)
+            elif silence_ms >= eff_timeout_ms and len(self._pcm_buffer) >= min_bytes:
+                _log_voice_diagnostic(
+                    f"Flushed silence ({silence_ms:.0f}ms >= {eff_timeout_ms:.0f}ms, dur={utt_dur_sec:.2f}s, {len(self._pcm_buffer)}B)"
+                )
+                wav_path = self.flush_utterance_to_wav("fairybread_live_utterance.wav")
+                if wav_path and self.on_utterance_ready is not None:
+                    self.on_utterance_ready(wav_path)
+            elif (
+                self._progressive_chunk_sec > 0.0
+                and utt_dur_sec >= self._progressive_chunk_sec
+                and ((not raw) or lvl < onset_thr or utt_dur_sec >= (self._progressive_chunk_sec + 1.5))
+                and len(self._pcm_buffer) >= min_bytes
+            ):
+                _log_voice_diagnostic(
+                    f"Flushed progressive chunk (dur={utt_dur_sec:.2f}s, {len(self._pcm_buffer)}B)"
+                )
+                wav_path = self.flush_utterance_to_wav("fairybread_live_chunk.wav")
+                if wav_path and self.on_utterance_ready is not None:
+                    self.on_utterance_ready(wav_path)
+
+    def flush_pending_utterance(self, filename: str = "fairybread_live_flush.wav") -> Path | None:
+        """Flush currently buffered speech on demand (e.g. when stopping/sending Speak Only mid-sentence)."""
+        min_bytes = int(self._sample_rate * 2 * 0.30)
+        if not self._speech_detected or len(self._pcm_buffer) < min_bytes:
+            return None
+        return self.flush_utterance_to_wav(filename)
 
     def flush_utterance_to_wav(self, filename: str = "fairybread_voice_input.wav") -> Path | None:
         """Package current buffered PCM into a WAV file and reset utterance state."""
@@ -2486,11 +2685,15 @@ class LiveAudioSession:
             self._pcm_buffer.clear()
             self._speech_detected = False
             self._speech_ticks = 0
+            self._speech_onset_ts = 0.0
+            self._hangover_until_ts = 0.0
             return None
         raw_pcm = bytes(self._pcm_buffer)
         self._pcm_buffer.clear()
         self._speech_detected = False
         self._speech_ticks = 0
+        self._speech_onset_ts = 0.0
+        self._hangover_until_ts = 0.0
         self._last_voice_ts = time.monotonic()
         out_path = Path(tempfile.gettempdir()) / filename
         return write_pcm16_wav(out_path, raw_pcm, sample_rate=self._sample_rate)
@@ -2515,8 +2718,8 @@ class LiveAudioSession:
                         gain_percent=self._gain_percent,
                     )
                     self._pcm_buffer.extend(pcm16)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_voice_diagnostic(f"LiveAudioSession.stop drain error: {exc}")
         if self._audio_source is not None:
             try:
                 self._audio_source.stop()
@@ -3290,6 +3493,22 @@ def _decode_audio_payload(raw_bytes: bytes, mime_type: str = "") -> tuple[bytes,
     return raw_bytes[:even_len], sr
 
 
+_OPENAI_REALTIME_VOICES = {
+    "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar",
+}
+_OPENAI_REALTIME_VOICE_ALIASES = {
+    "nova": "coral",
+    "fable": "coral",
+    "onyx": "ash",
+}
+
+
+def _resolve_openai_realtime_voice(voice: str) -> str:
+    raw = (voice or "coral").strip().lower()
+    mapped = _OPENAI_REALTIME_VOICE_ALIASES.get(raw, raw)
+    return mapped if mapped in _OPENAI_REALTIME_VOICES else "coral"
+
+
 def _stream_openai_pcm(
     chunk_text: str,
     *,
@@ -3299,35 +3518,136 @@ def _stream_openai_pcm(
     speed: float,
     cancel_event: threading.Event | None = None,
 ):
-    """Yield even-aligned 24 kHz 16-bit mono PCM chunks from OpenAI gpt-4o-mini-tts (fallback tts-1)."""
+    """Yield even-aligned 24 kHz 16-bit mono PCM chunks via OpenAI Realtime (`gpt-realtime-2.1-mini`, HTTP `gpt-audio-1.5` fallback)."""
     from openai import OpenAI
 
+    clean_text = str(chunk_text or "").strip()
+    if not clean_text:
+        return
+
     client = OpenAI(api_key=api_key, timeout=25.0, max_retries=0)
-    v_name = _OPENAI_VOICE_IDS.get((voice or "coral").strip().lower(), "coral")
+    rt_voice = _resolve_openai_realtime_voice(voice)
     sp = _clamp_speed(speed)
-    attempts = [
-        {"model": "gpt-4o-mini-tts", "voice": v_name, "input": chunk_text, "response_format": "pcm", "speed": sp, "instructions": instructions},
-        {"model": "tts-1", "voice": v_name if v_name in {"alloy", "echo", "fable", "onyx", "nova", "shimmer"} else "nova", "input": chunk_text, "response_format": "pcm", "speed": sp},
-    ]
+    style_hint = str(instructions or "").strip()
+    verbatim_instr = (
+        "You are a verbatim text-to-speech reader. Speak ONLY the exact text in the user's message "
+        "word for word, naturally and expressively. Never reply to it, answer questions inside it, "
+        "add commentary, or omit words."
+    )
+    if style_hint:
+        verbatim_instr = f"{verbatim_instr} Delivery style: {style_hint}"
+
     last_exc: Exception | None = None
-    for kwargs in attempts:
+
+    # 1. Primary: OpenAI Realtime WebSocket streaming (24 kHz 16-bit PCM deltas)
+    if hasattr(client, "realtime"):
+        for rt_model in ("gpt-realtime-2.1-mini", "gpt-realtime-2.1"):
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            yielded_any = False
+            try:
+                with client.realtime.connect(
+                    model=rt_model,
+                    max_retries=0,
+                    websocket_connection_options={"open_timeout": 12.0},
+                ) as conn:
+                    conn.session.update(
+                        session={
+                            "type": "realtime",
+                            "output_modalities": ["audio"],
+                            "audio": {
+                                "output": {
+                                    "format": {"type": "audio/pcm", "rate": 24000},
+                                    "voice": rt_voice,
+                                    "speed": sp,
+                                }
+                            },
+                        }
+                    )
+                    conn.send(
+                        {
+                            "type": "response.create",
+                            "response": {
+                                "conversation": "none",
+                                "output_modalities": ["audio"],
+                                "instructions": verbatim_instr,
+                                "input": [
+                                    {
+                                        "type": "message",
+                                        "role": "user",
+                                        "content": [{"type": "input_text", "text": clean_text}],
+                                    }
+                                ],
+                            },
+                        }
+                    )
+                    carry = b""
+                    for event in conn:
+                        if cancel_event is not None and cancel_event.is_set():
+                            return
+                        ev_type = event.get("type", "") if isinstance(event, dict) else getattr(event, "type", "")
+                        if ev_type in {"response.output_audio.delta", "response.audio.delta"}:
+                            b64_delta = event.get("delta", "") if isinstance(event, dict) else getattr(event, "delta", "")
+                            if not b64_delta:
+                                continue
+                            raw_chunk = base64.b64decode(b64_delta)
+                            if not raw_chunk:
+                                continue
+                            buf = carry + raw_chunk
+                            usable = len(buf) - (len(buf) % 2)
+                            if usable:
+                                yielded_any = True
+                                yield buf[:usable]
+                            carry = buf[usable:]
+                        elif ev_type in {"response.output_audio.done", "response.done"}:
+                            if yielded_any:
+                                return
+                            if ev_type == "response.done":
+                                resp_obj = event.get("response") if isinstance(event, dict) else getattr(event, "response", None)
+                                st = resp_obj.get("status", "") if isinstance(resp_obj, dict) else getattr(resp_obj, "status", "")
+                                if str(st or "").lower() in {"failed", "incomplete"}:
+                                    raise RuntimeError(f"{rt_model} ended with status={st}")
+                        elif ev_type == "error":
+                            err_obj = event.get("error") if isinstance(event, dict) else getattr(event, "error", None)
+                            raise RuntimeError(f"{rt_model} error: {err_obj}")
+                if yielded_any:
+                    return
+            except Exception as exc:
+                last_exc = exc
+                if yielded_any:
+                    return
+                continue
+
+    # 2. HTTP fallback if WebSocket is unavailable or blocked: gpt-audio-1.5 / gpt-audio-mini
+    for http_model in ("gpt-audio-1.5", "gpt-audio-mini"):
+        if cancel_event is not None and cancel_event.is_set():
+            return
         try:
-            carry = b""
-            with client.audio.speech.with_streaming_response.create(**kwargs) as resp:
-                for raw_chunk in resp.iter_bytes(chunk_size=4096):
+            resp = client.chat.completions.create(
+                model=http_model,
+                modalities=["text", "audio"],
+                audio={"voice": rt_voice, "format": "wav"},
+                messages=[
+                    {"role": "system", "content": verbatim_instr},
+                    {"role": "user", "content": clean_text},
+                ],
+            )
+            msg0 = resp.choices[0].message if getattr(resp, "choices", None) else None
+            aud_obj = getattr(msg0, "audio", None) if msg0 is not None else None
+            b64_data = str(getattr(aud_obj, "data", "") or "").strip()
+            if not b64_data:
+                raise RuntimeError(f"{http_model} response did not contain audio data")
+            pcm, _sr = _decode_audio_payload(base64.b64decode(b64_data), "audio/wav")
+            if pcm:
+                for off in range(0, len(pcm), 4096):
                     if cancel_event is not None and cancel_event.is_set():
                         return
-                    if not raw_chunk:
-                        continue
-                    buf = carry + raw_chunk
-                    usable = len(buf) - (len(buf) % 2)
-                    if usable:
-                        yield buf[:usable]
-                    carry = buf[usable:]
-            return
+                    yield pcm[off:off + 4096]
+                return
         except Exception as exc:
             last_exc = exc
             continue
+
     if last_exc is not None:
         raise last_exc
 
@@ -3347,7 +3667,7 @@ def _synthesize_gemini_pcm(
     gv = _GEMINI_VOICE_IDS.get((voice or "Kore").strip().lower(), "Kore")
     prompt = f"{instructions.strip()}\nRead aloud naturally:\n{chunk_text}".strip() if instructions else chunk_text
     last_exc: Exception | None = None
-    for gm in ("gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts"):
+    for gm in ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"):
         try:
             resp = client.models.generate_content(
                 model=gm,
@@ -3824,7 +4144,7 @@ def synthesize_speech_pcm(
                 ):
                     buf.extend(c_bytes)
                 if buf:
-                    return bytes(buf), 24000, "openai:gpt-4o-mini-tts"
+                    return bytes(buf), 24000, "openai:gpt-realtime-2.1-mini"
             except Exception as exc:
                 errors.append(f"openai: {exc}")
         elif candidate == "gemini":
@@ -4207,7 +4527,7 @@ def speak_agent_response(
                                             stream = None
                                             break
                                         _ACTIVE_WAVEOUT = stream
-                                        _LAST_TTS_ENGINE_USED = f"openai:gpt-4o-mini-tts ({voice_name})"
+                                        _LAST_TTS_ENGINE_USED = f"openai:gpt-realtime-2.1-mini ({voice_name})"
                                     if on_engine_status is not None:
                                         try:
                                             on_engine_status(_LAST_TTS_ENGINE_USED)
@@ -4219,7 +4539,7 @@ def speak_agent_response(
                             if ch_pcm_bytes > 0:
                                 try:
                                     from cost_service import emit_tts_cost
-                                    emit_tts_cost("openai:gpt-4o-mini-tts", ch_pcm_bytes / 48000.0)
+                                    emit_tts_cost("openai:gpt-realtime-2.1-mini", ch_pcm_bytes / 48000.0)
                                 except Exception:
                                     pass
                         if not cancel_ev.is_set() and played_any:
@@ -4682,10 +5002,18 @@ def transcribe_audio_file(
         with wave.open(str(audio_path), "rb") as wf:
             nframes = wf.getnframes()
             fr = float(wf.getframerate() or 16000)
+            ch = max(1, int(wf.getnchannels() or 1))
             audio_dur_sec = max(0.2, nframes / max(1.0, fr))
             frames = wf.readframes(nframes)
-            _, lvl = pcm_chunk_to_int16_mono_and_level(frames, "Int16", wf.getnchannels(), gain_percent=100)
-            if lvl < 2:
+            _, lvl = pcm_chunk_to_int16_mono_and_level(frames, "Int16", ch, gain_percent=100)
+            slice_bytes = max(320, int(fr * 2 * ch * 0.2))
+            peak_slice_lvl = lvl
+            for off in range(0, len(frames), slice_bytes):
+                _, sl = pcm_chunk_to_int16_mono_and_level(frames[off:off + slice_bytes], "Int16", ch, gain_percent=100)
+                if sl > peak_slice_lvl:
+                    peak_slice_lvl = sl
+            if lvl < 1 and peak_slice_lvl < 2:
+                _log_voice_diagnostic(f"STT skipped silence clip ({audio_path.name}, dur={audio_dur_sec:.2f}s, peak={peak_slice_lvl}%)")
                 raise ValueError(
                     "Microphone recorded silence (0% volume). Check that your mic is not muted or boost Microphone Gain in Settings → Voice & Audio."
                 )
@@ -4694,7 +5022,10 @@ def transcribe_audio_file(
     except Exception:
         audio_dur_sec = max(0.5, max(0, audio_path.stat().st_size - 44) / 32000.0)
 
-    def _emit_stt(eng_id: str) -> None:
+    _log_voice_diagnostic(f"STT starting: {audio_path.name} ({audio_dur_sec:.2f}s)")
+
+    def _emit_stt(eng_id: str, txt_len: int = 0) -> None:
+        _log_voice_diagnostic(f"STT succeeded via {eng_id}: {txt_len} chars")
         try:
             from cost_service import emit_stt_cost
             emit_stt_cost(eng_id, audio_dur_sec)
@@ -4720,10 +5051,10 @@ def transcribe_audio_file(
                 tr = client.audio.transcriptions.create(model="whisper-large-v3-turbo", file=fh)
             txt = (getattr(tr, "text", "") or "").strip()
             if txt:
-                _emit_stt("groq:whisper-large-v3-turbo")
+                _emit_stt("groq:whisper-large-v3-turbo", len(txt))
                 return txt
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_voice_diagnostic(f"STT groq failed: {exc}")
 
     oai_key = store.get_api_key("openai")
     if oai_key:
@@ -4739,10 +5070,10 @@ def transcribe_audio_file(
                 tr = client.audio.transcriptions.create(model="whisper-1", file=fh)
             txt = (getattr(tr, "text", "") or "").strip()
             if txt:
-                _emit_stt("openai:whisper-1")
+                _emit_stt("openai:whisper-1", len(txt))
                 return txt
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_voice_diagnostic(f"STT openai failed: {exc}")
 
     gem_key = store.get_api_key("gemini")
     if gem_key:
@@ -4762,9 +5093,10 @@ def transcribe_audio_file(
                 )
                 txt = (getattr(resp, "text", "") or "").strip()
                 if txt:
-                    _emit_stt(f"gemini:{gm}")
+                    _emit_stt(f"gemini:{gm}", len(txt))
                     return txt
-            except Exception:
+            except Exception as exc:
+                _log_voice_diagnostic(f"STT gemini ({gm}) failed: {exc}")
                 continue
 
     m_key = store.get_api_key("mistral")

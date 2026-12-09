@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import threading
 import time
 from typing import Any, Iterator, Optional
 from uuid import uuid4
@@ -301,14 +302,32 @@ def get_default_memory_db_path() -> Path:
     return base / "memory.db"
 
 
+def _invalidates_search_cache(method):
+    def _wrapper(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            try:
+                with self._cache_lock:
+                    self._search_cache.clear()
+            except Exception:
+                pass
+    _wrapper.__name__ = getattr(method, "__name__", "upsert")
+    _wrapper.__doc__ = getattr(method, "__doc__", None)
+    return _wrapper
+
+
 class SQLiteMemoryIndex:
     """In-process SQLite WAL + FTS5 (porter unicode61) durable memory store with hybrid BM25+vector scoring."""
 
     def __init__(self, db_path: Path | None = None):
         self.db_path = Path(db_path) if db_path is not None else get_default_memory_db_path()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._cache_lock = threading.Lock()
+        self._init_lock = threading.Lock()
         self._search_cache: OrderedDict[tuple, tuple[float, list[dict[str, Any]]]] = OrderedDict()
-        self._init_schema()
+        with self._init_lock:
+            self._init_schema()
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -536,6 +555,7 @@ class SQLiteMemoryIndex:
     def _hydrate_body(self, conn: sqlite3.Connection, row_dict: dict[str, Any]) -> dict[str, Any]:
         return self._hydrate_rows_batch(conn, [row_dict])[0]
 
+    @_invalidates_search_cache
     def upsert(
         self,
         summary: str,
@@ -573,7 +593,8 @@ class SQLiteMemoryIndex:
         vec_blob = _embed_text_vec(f"{clean_summary} {clean_body}")
         superseded_ids: list[str] = []
 
-        self._search_cache.clear()
+        with self._cache_lock:
+            self._search_cache.clear()
         with self._connect() as conn:
             if memory_id is None:
                 # Check for exact content_hash deduplication within the same wing
@@ -714,7 +735,8 @@ class SQLiteMemoryIndex:
             return self._hydrate_rows_batch(conn, [dict(r) for r in rows])
 
     def delete_memory(self, memory_id: str) -> bool:
-        self._search_cache.clear()
+        with self._cache_lock:
+            self._search_cache.clear()
         with self._connect() as conn:
             conn.execute("DELETE FROM memories_blob WHERE memory_id = ?;", (memory_id,))
             conn.execute("DELETE FROM memories_vec WHERE memory_id = ?;", (memory_id,))
@@ -732,8 +754,8 @@ class SQLiteMemoryIndex:
                     "UPDATE memories SET hits_shown = COALESCE(hits_shown, 0) + 1 WHERE id = ?;",
                     [(mid,) for mid in uniq],
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("record_hits_shown failed: %s", exc)
 
     def _upsert_media_fts(
         self,
@@ -751,8 +773,8 @@ class SQLiteMemoryIndex:
                 "INSERT INTO media_assets_fts(asset_id, title, extracted_text, prompt, origin) VALUES (?, ?, ?, ?, ?);",
                 (asset_id, title or "", extracted_text or "", prompt or "", origin or ""),
             )
-        except sqlite3.Error:
-            pass
+        except sqlite3.Error as exc:
+            logger.warning("media_assets_fts upsert failed for %s: %s", asset_id, exc)
 
     @staticmethod
     def _hydrate_media_row(row: Any) -> dict[str, Any]:
@@ -1238,10 +1260,11 @@ class SQLiteMemoryIndex:
         norm_q = (query or "").strip()
         cache_key = (wing or "", project or "", boost_project or "", int(limit), norm_q.lower())
         now_ts = time.time()
-        cached_entry = self._search_cache.get(cache_key)
-        if cached_entry is not None and (now_ts - cached_entry[0]) <= 300.0:
-            self._search_cache.move_to_end(cache_key)
-            return [dict(item) for item in cached_entry[1]]
+        with self._cache_lock:
+            cached_entry = self._search_cache.get(cache_key)
+            if cached_entry is not None and (now_ts - cached_entry[0]) <= 300.0:
+                self._search_cache.move_to_end(cache_key)
+                return [dict(item) for item in cached_entry[1]]
 
         fts_query = build_fts_match_query(norm_q, max_terms=12)
         q_vec = _embed_text_vec(norm_q) if norm_q else b""
@@ -1333,9 +1356,10 @@ class SQLiteMemoryIndex:
             scored.sort(key=lambda item: item[0], reverse=True)
             top_out = [item[1] for item in scored[:limit]]
 
-        self._search_cache[cache_key] = (now_ts, [dict(item) for item in top_out])
-        if len(self._search_cache) > 128:
-            self._search_cache.popitem(last=False)
+        with self._cache_lock:
+            self._search_cache[cache_key] = (now_ts, [dict(item) for item in top_out])
+            if len(self._search_cache) > 128:
+                self._search_cache.popitem(last=False)
         return top_out
 
     def backup_to_file(self, dest_path: Path) -> None:

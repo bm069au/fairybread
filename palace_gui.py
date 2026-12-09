@@ -26,9 +26,9 @@ except Exception:
     QLocalServer = None
     QLocalSocket = None
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QCompleter, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
     QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QSystemTrayIcon, QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser, QTextEdit, QToolButton, QVBoxLayout, QWidget, QWidgetAction,
 )
 
@@ -83,9 +83,12 @@ from palace_config import (
     PRIMARY_IMAGE_ENGINE_CHOICES,
     PROVIDER_CATALOG,
     PROVIDER_CEILING_GROUPS,
+    SQUAD_ICON_CHOICES,
     VIDEO_ENGINE_CHOICES,
     append_runtime_error_log,
+    assess_squad_readiness,
     clean_given_name,
+    combine_squad_icon_and_name,
     format_inline_provider_error,
     get_app_install_dir,
     get_appdata_root,
@@ -94,6 +97,7 @@ from palace_config import (
     get_provider_given_name,
     get_resource_path,
     is_frozen_app,
+    is_local_or_lan_endpoint,
     is_msix_packaged,
     load_agent_defaults,
     load_ai_squads,
@@ -118,6 +122,8 @@ from palace_config import (
     save_tool_settings,
     save_ui_settings,
     set_provider_enabled,
+    split_squad_icon_and_name,
+    suggest_squad_icon_for_name,
 )
 from session_store import SessionStore
 
@@ -203,9 +209,9 @@ def has_any_configured_ai_agents(
         if pname in PROVIDER_CATALOG or pname in cfgs_lower or pname == "openrouter":
             return True
 
-    ollama_cfg = cfgs_lower.get("ollama")
-    if isinstance(ollama_cfg, dict) and bool(ollama_cfg.get("enabled", False)):
-        return True
+    for pname, pcfg in cfgs_lower.items():
+        if bool(pcfg.get("enabled", False)) and is_local_or_lan_endpoint(pname, str(pcfg.get("base_url") or "")):
+            return True
 
     try:
         from fairybread_mcp import get_council_cli_platforms
@@ -257,7 +263,6 @@ from palace_theme import (
     load_theme_dict,
     mail_grey_qicon,
     make_theme_swatch_icon,
-    mic_qicon,
     no_history_qicon,
     order_themes_with_recent,
     provider_bg_color,
@@ -500,6 +505,11 @@ class SidebarSessionList(QListWidget):
         if new_row != self._hovered_row or pos != self._hovered_pos:
             self._hovered_row = new_row
             self._hovered_pos = pos
+            meta = item.data(SIDEBAR_META_ROLE) if item is not None else None
+            if isinstance(meta, dict) and meta.get('kind') in {'more_toggle', 'archived_header'}:
+                self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+            else:
+                self.viewport().unsetCursor()
             self.viewport().update()
         super().mouseMoveEvent(event)
 
@@ -507,6 +517,7 @@ class SidebarSessionList(QListWidget):
         if self._hovered_row != -1 or self._hovered_pos != QPoint(-1, -1):
             self._hovered_row = -1
             self._hovered_pos = QPoint(-1, -1)
+            self.viewport().unsetCursor()
             self.viewport().update()
         super().leaveEvent(event)
 
@@ -544,12 +555,19 @@ class SidebarSessionList(QListWidget):
     def dropEvent(self, event):
         dragged_item = self.currentItem()
         dragged_key = str(dragged_item.data(Qt.ItemDataRole.UserRole) or '') if dragged_item else ''
-        if not dragged_key or dragged_key.startswith(('proj:', 'status:')) or dragged_key == 'archived_toggle':
+        if (
+            not dragged_key
+            or dragged_key.startswith(('proj:', 'status:', 'proj_more_toggle:'))
+            or dragged_key in {'archived_toggle', 'idle_more_toggle'}
+        ):
             event.ignore()
             return
 
         target_item = self.itemAt(event.position().toPoint())
         target_key = str(target_item.data(Qt.ItemDataRole.UserRole) or '') if target_item else ''
+        if target_key in {'archived_toggle', 'idle_more_toggle'} or target_key.startswith('proj_more_toggle:'):
+            event.ignore()
+            return
 
         # If dropped directly onto a Project header (or "No conversations yet" under a project),
         # assign that project immediately before letting InternalMove reorder the list.
@@ -569,7 +587,7 @@ class SidebarSessionList(QListWidget):
             if it is None:
                 continue
             k = str(it.data(Qt.ItemDataRole.UserRole) or '')
-            if k == 'archived_toggle' or k.startswith('status:'):
+            if k in {'archived_toggle', 'idle_more_toggle'} or k.startswith(('status:', 'proj_more_toggle:')):
                 continue
             if k.startswith('proj:'):
                 p_val = k.split(':', 1)[1]
@@ -665,7 +683,7 @@ class SidebarItemDelegate(QStyledItemDelegate):
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index):
         meta = index.data(SIDEBAR_META_ROLE)
-        if not isinstance(meta, dict) or meta.get('kind') not in {'session', 'project', 'archived_header', 'status_header'}:
+        if not isinstance(meta, dict) or meta.get('kind') not in {'session', 'project', 'archived_header', 'status_header', 'more_toggle'}:
             super().paint(painter, option, index)
             return
 
@@ -691,7 +709,7 @@ class SidebarItemDelegate(QStyledItemDelegate):
 
         kind = meta.get('kind')
         row_rect = option.rect.adjusted(2, 1, -2, -1)
-        if is_selected and kind != 'status_header':
+        if is_selected and kind not in {'status_header', 'more_toggle'}:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(bg_card)
             painter.drawRoundedRect(QRectF(row_rect), 5.0, 5.0)
@@ -701,6 +719,25 @@ class SidebarItemDelegate(QStyledItemDelegate):
             painter.drawRoundedRect(QRectF(row_rect), 5.0, 5.0)
 
         cy = option.rect.center().y()
+
+        if kind == 'more_toggle':
+            font = QFont(option.font)
+            if font.pointSize() > 0:
+                font.setPointSize(max(8, font.pointSize() - 1))
+            else:
+                font.setPointSize(8)
+            font.setBold(False)
+            painter.setFont(font)
+            painter.setPen(txt_sec if is_hovered else txt_muted)
+            left_pad = 18 if meta.get('indented') else 8
+            text_rect = option.rect.adjusted(left_pad, 0, -8, 0)
+            painter.drawText(
+                text_rect,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                str(meta.get('title') or ''),
+            )
+            painter.restore()
+            return
 
         if kind == 'status_header':
             font = QFont(option.font)
@@ -1226,6 +1263,8 @@ class TaskThread(QThread):
 
 class VoiceCompanionWorker(QThread):
     """Transcribes microphone speech and runs the conversational Voice Companion off the UI thread."""
+    transcript_ready = Signal(str, str)
+    noise_skipped = Signal(str)
     completed = Signal(object, str)
     failed = Signal(str)
 
@@ -1246,6 +1285,7 @@ class VoiceCompanionWorker(QThread):
         session_gen: int = 0,
         memory_db_path: Path | None = None,
         include_palace_code: bool = False,
+        recent_skipped_words: list[str] | None = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -1263,6 +1303,7 @@ class VoiceCompanionWorker(QThread):
         self.session_gen = int(session_gen)
         self.memory_db_path = memory_db_path
         self.include_palace_code = bool(include_palace_code)
+        self.recent_skipped_words = [str(w).strip() for w in (recent_skipped_words or []) if str(w or "").strip()]
 
     def run(self):
         try:
@@ -1292,18 +1333,33 @@ class VoiceCompanionWorker(QThread):
                     )
                     if should_ign:
                         _log_voice_diagnostic(f"Ignored unconscious vocal noise/filler in Talk Mode: {ign_why}")
+                        try:
+                            from voice_service import record_recent_skipped_voice_words
+                            _stripped_n = re.sub(r"^[\[\(*<]+|[\]\)*>]+$", "", transcript).strip().lower()
+                            if _stripped_n:
+                                record_recent_skipped_voice_words([_stripped_n])
+                        except Exception:
+                            pass
+                        self.noise_skipped.emit(transcript)
                         self.completed.emit(None, "")
                         return
             if not transcript:
                 self.completed.emit(None, "")
                 return
-            from voice_service import process_spoken_input_with_visual_haptics
+            from voice_service import process_spoken_input_with_visual_haptics, record_recent_skipped_voice_words
             display_transcript, clean_transcript, _flagged_fillers = process_spoken_input_with_visual_haptics(transcript)
+            if _flagged_fillers:
+                record_recent_skipped_voice_words(_flagged_fillers)
             if not clean_transcript:
+                if transcript:
+                    self.noise_skipped.emit(display_transcript or transcript)
                 self.completed.emit(None, "")
                 return
+            # Publish recognized spoken words to UI immediately before memory/LLM calls
+            self.transcript_ready.emit(display_transcript, clean_transcript)
             if not self.companion_enabled or self.companion is None:
-                self.completed.emit(None, display_transcript)
+                # Pass raw transcript cleanly so downstream handlers never double-process formatting markers
+                self.completed.emit(None, transcript)
                 return
             mem_ctx = self.memory_context
             if self.allow_memory_write and self.memory_db_path is not None:
@@ -1329,31 +1385,45 @@ class VoiceCompanionWorker(QThread):
                 except Exception:
                     living_prof = ""
             if hasattr(self.companion, "respond_quorum"):
-                decision = self.companion.respond_quorum(
-                    clean_transcript,
-                    background_busy=self.background_busy,
-                    background_status=self.background_status,
-                    background_question=self.background_question,
-                    recent_chat_snippet=self.recent_chat_snippet,
-                    talk_only=self.talk_only,
-                    memory_context=mem_ctx,
-                    allow_memory_write=self.allow_memory_write,
-                    living_profile_text=living_prof,
-                    include_palace_code=self.include_palace_code,
-                )
+                import inspect as _inspect_q
+                q_kwargs: dict[str, Any] = {
+                    "background_busy": self.background_busy,
+                    "background_status": self.background_status,
+                    "background_question": self.background_question,
+                    "recent_chat_snippet": self.recent_chat_snippet,
+                    "talk_only": self.talk_only,
+                    "memory_context": mem_ctx,
+                    "allow_memory_write": self.allow_memory_write,
+                    "living_profile_text": living_prof,
+                    "include_palace_code": self.include_palace_code,
+                }
+                try:
+                    _qp = _inspect_q.signature(self.companion.respond_quorum).parameters
+                    if "recent_skipped_words" in _qp or any(p.kind == _inspect_q.Parameter.VAR_KEYWORD for p in _qp.values()):
+                        q_kwargs["recent_skipped_words"] = self.recent_skipped_words
+                except (TypeError, ValueError):
+                    pass
+                decision = self.companion.respond_quorum(clean_transcript, **q_kwargs)
             else:
                 try:
-                    decision = self.companion.respond(
-                        clean_transcript,
-                        background_busy=self.background_busy,
-                        background_status=self.background_status,
-                        background_question=self.background_question,
-                        recent_chat_snippet=self.recent_chat_snippet,
-                        talk_only=self.talk_only,
-                        memory_context=mem_ctx,
-                        allow_memory_write=self.allow_memory_write,
-                        include_palace_code=self.include_palace_code,
-                    )
+                    import inspect as _inspect_r
+                    r_kwargs: dict[str, Any] = {
+                        "background_busy": self.background_busy,
+                        "background_status": self.background_status,
+                        "background_question": self.background_question,
+                        "recent_chat_snippet": self.recent_chat_snippet,
+                        "talk_only": self.talk_only,
+                        "memory_context": mem_ctx,
+                        "allow_memory_write": self.allow_memory_write,
+                        "include_palace_code": self.include_palace_code,
+                    }
+                    try:
+                        _rp = _inspect_r.signature(self.companion.respond).parameters
+                        if "recent_skipped_words" in _rp or any(p.kind == _inspect_r.Parameter.VAR_KEYWORD for p in _rp.values()):
+                            r_kwargs["recent_skipped_words"] = self.recent_skipped_words
+                    except (TypeError, ValueError):
+                        pass
+                    decision = self.companion.respond(clean_transcript, **r_kwargs)
                 except TypeError:
                     # NOTE: We reach this branch only if the modern call above raised
                     # TypeError. That may be a real internal bug in respond(), not a
@@ -1419,8 +1489,8 @@ class VoiceSummaryWorker(QThread):
                 spoken = clean_text_for_speech(self.final_answer)[:360]
             if spoken:
                 self.summary_ready.emit(spoken)
-        except Exception:
-            pass
+        except Exception as exc:
+            append_runtime_error_log("VoiceSummaryWorker", traceback.format_exc() or (str(exc) or type(exc).__name__))
 
 
 # ── Theme token source-of-truth ────────────────────────────────────────────
@@ -3054,24 +3124,30 @@ class ManageAIsDialog(QDialog):
         self._set_apply_dirty_state(False, f'✓ Settings saved & applied ({stamp})')
         return True
 
+    def _stop_pending_debounce_timers(self):
+        for tmr_attr in ('_autosave_timer', '_vol_save_timer', '_bg_washout_timer', '_role_attr_save_timer'):
+            tmr = getattr(self, tmr_attr, None)
+            if tmr is not None:
+                try:
+                    if tmr.isActive():
+                        tmr.stop()
+                except Exception:
+                    pass
+
     def reject(self):
-        tmr = getattr(self, '_autosave_timer', None)
-        if tmr is not None and tmr.isActive():
-            tmr.stop()
+        self._voice_dlg_closed = True
+        self._stop_pending_debounce_timers()
         self._autosave_dirty = False
         self._revert_preview_theme_if_needed()
-        self._voice_dlg_closed = True
         self._stop_settings_mic_test()
         super().reject()
 
     def closeEvent(self, event):
-        tmr = getattr(self, '_autosave_timer', None)
-        if tmr is not None and tmr.isActive():
-            tmr.stop()
+        self._voice_dlg_closed = True
+        self._stop_pending_debounce_timers()
         if self.result() != QDialog.DialogCode.Accepted:
             self._autosave_dirty = False
             self._revert_preview_theme_if_needed()
-        self._voice_dlg_closed = True
         self._stop_settings_mic_test()
         super().closeEvent(event)
 
@@ -3090,17 +3166,20 @@ class ManageAIsDialog(QDialog):
         return w, lay
 
     def _polish_settings_forms_and_combos(self):
-        """Enforce uniform strict-grid box widths, non-clipping shrinking, and clean multi-widget Bento rows."""
-        STD_CTRL_W = 360
-        SPLIT_CTRL_W = 285
+        """Enforce true grid alignment: uniform fixed-width label columns and full-width snapped input fields."""
+        UNBOUNDED_W = 16777215
 
-        def _configure_combo(cb: QComboBox, max_w: int) -> None:
+        def _is_intentionally_fixed(w: QWidget) -> bool:
+            return 0 < w.minimumWidth() == w.maximumWidth() < 220
+
+        def _configure_combo(cb: QComboBox) -> None:
             cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             cb.setMinimumContentsLength(2)
-            cb.setMinimumHeight(25)
-            cb.setMinimumWidth(0)
-            cb.setMaximumWidth(max_w)
-            cb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            cb.setMinimumHeight(26)
+            if not _is_intentionally_fixed(cb):
+                cb.setMinimumWidth(0)
+                cb.setMaximumWidth(UNBOUNDED_W)
+                cb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             view = cb.view()
             if view is not None:
                 view.setTextElideMode(Qt.TextElideMode.ElideNone)
@@ -3109,46 +3188,44 @@ class ManageAIsDialog(QDialog):
                         [len(cb.currentText() or '')]
                         + [len(cb.itemText(i) or '') for i in range(cb.count())]
                     )
-                    popup_w = max(max_w, min(560, int(max_len * 6.8 + 44)))
+                    popup_w = max(220, min(560, int(max_len * 6.8 + 44)))
                     view.setMinimumWidth(popup_w)
                 except Exception:
                     pass
 
-        def _cap_control_widget(w: QWidget, target_w: int = STD_CTRL_W) -> None:
+        def _align_control_widget(w: QWidget) -> None:
             if isinstance(w, QComboBox):
-                _configure_combo(w, target_w)
+                _configure_combo(w)
             elif isinstance(w, QLineEdit):
                 if isinstance(w.parentWidget(), (QSpinBox, QDoubleSpinBox, QComboBox)):
                     return
-                w.setMinimumWidth(0)
-                w.setMaximumWidth(target_w)
-                w.setMinimumHeight(25)
-                w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                w.setMinimumHeight(26)
+                if not _is_intentionally_fixed(w):
+                    w.setMinimumWidth(0)
+                    w.setMaximumWidth(UNBOUNDED_W)
+                    w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
-                w.setMinimumWidth(0)
-                w.setMaximumWidth(110)
-                w.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+                w.setMinimumHeight(26)
+                if not _is_intentionally_fixed(w):
+                    w.setMinimumWidth(72)
+                    w.setMaximumWidth(130)
+                    w.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             elif isinstance(w, QSlider):
                 w.setMinimumWidth(80)
-                w.setMaximumWidth(max(120, target_w - 84))
+                w.setMaximumWidth(UNBOUNDED_W)
                 w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             elif isinstance(w, QCheckBox):
                 w.setMinimumWidth(0)
-                w.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+                w.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             elif isinstance(w, (QPushButton, QToolButton)):
-                if w.maximumWidth() > 220:
-                    w.setMaximumWidth(200)
-                w.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+                if not _is_intentionally_fixed(w):
+                    w.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             elif isinstance(w, QTextEdit):
                 w.setMinimumWidth(0)
-                if bool(w.property('fullWidthPhraseBox')):
-                    w.setMaximumWidth(16777215)
-                    w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-                else:
-                    w.setMaximumWidth(target_w)
-                    w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                w.setMaximumWidth(UNBOUNDED_W)
+                w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
-        def _collect_row_widgets(lay_obj, out: list[QWidget]) -> None:
+        def _align_field_layout(lay_obj) -> None:
             if lay_obj is None:
                 return
             for i in range(lay_obj.count()):
@@ -3156,59 +3233,9 @@ class ManageAIsDialog(QDialog):
                 if it is None:
                     continue
                 if it.widget() is not None:
-                    out.append(it.widget())
+                    _align_control_widget(it.widget())
                 elif it.layout() is not None:
-                    _collect_row_widgets(it.layout(), out)
-
-        def _has_stretch(lay_obj) -> bool:
-            if lay_obj is None:
-                return False
-            for i in range(lay_obj.count()):
-                it = lay_obj.itemAt(i)
-                if it is not None and it.spacerItem() is not None:
-                    return True
-            return False
-
-        def _cap_field_layout(lay_obj, target_w: int) -> None:
-            if lay_obj is None:
-                return
-            if isinstance(lay_obj, QVBoxLayout):
-                for i in range(lay_obj.count()):
-                    it = lay_obj.itemAt(i)
-                    if it is None:
-                        continue
-                    if it.widget() is not None:
-                        _cap_control_widget(it.widget(), target_w)
-                    elif it.layout() is not None:
-                        _cap_field_layout(it.layout(), target_w)
-                return
-
-            widgets: list[QWidget] = []
-            _collect_row_widgets(lay_obj, widgets)
-            visible_ctrls = [w for w in widgets if not w.isHidden()]
-            expand_boxes = [w for w in visible_ctrls if isinstance(w, (QComboBox, QLineEdit, QTextEdit))]
-            compact_btns = [w for w in visible_ctrls if isinstance(w, (QPushButton, QToolButton, QSpinBox, QDoubleSpinBox))]
-            sliders = [w for w in visible_ctrls if isinstance(w, QSlider)]
-            spacing = max(4, lay_obj.spacing() if lay_obj.spacing() >= 0 else 6)
-
-            for b in compact_btns:
-                _cap_control_widget(b, target_w)
-            for s in sliders:
-                _cap_control_widget(s, target_w)
-            for w in visible_ctrls:
-                if w not in expand_boxes and w not in compact_btns and w not in sliders:
-                    _cap_control_widget(w, target_w)
-
-            if expand_boxes:
-                btn_reserve = sum(min(130, max(58, b.sizeHint().width())) for b in compact_btns)
-                gaps = spacing * max(0, len(visible_ctrls) - 1)
-                avail_for_boxes = max(140, target_w - btn_reserve - gaps)
-                per_box_w = max(96, avail_for_boxes // len(expand_boxes))
-                for box in expand_boxes:
-                    _cap_control_widget(box, per_box_w)
-
-            if isinstance(lay_obj, QHBoxLayout) and not _has_stretch(lay_obj):
-                lay_obj.addStretch(1)
+                    _align_field_layout(it.layout())
 
         def _is_in_split_card(form: QFormLayout) -> bool:
             pw = form.parentWidget()
@@ -3218,64 +3245,62 @@ class ManageAIsDialog(QDialog):
                 pw = pw.parentWidget()
             return False
 
+        form_label_widgets: set[QWidget] = set()
         for form in self.findChildren(QFormLayout):
             in_split = _is_in_split_card(form)
-            lbl_w = 122 if in_split else 165
-            ctrl_w = SPLIT_CTRL_W if in_split else STD_CTRL_W
+            lbl_w = 138 if in_split else 148
             form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
             form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
             form.setHorizontalSpacing(12)
-            form.setVerticalSpacing(7)
+            form.setVerticalSpacing(8)
             for row in range(form.rowCount()):
                 lbl_item = form.itemAt(row, QFormLayout.ItemRole.LabelRole)
                 if lbl_item is not None and lbl_item.widget() is not None:
                     lbl_w_item = lbl_item.widget()
                     lbl_w_item.setFixedWidth(lbl_w)
-                    if isinstance(lbl_w_item, QLabel) and not lbl_w_item.wordWrap():
-                        lbl_w_item.setWordWrap(True)
+                    form_label_widgets.add(lbl_w_item)
+                    if isinstance(lbl_w_item, QLabel):
+                        lbl_w_item.setWordWrap(len(lbl_w_item.text() or '') > 24)
                 fld_item = form.itemAt(row, QFormLayout.ItemRole.FieldRole)
                 if fld_item is not None:
                     if fld_item.widget() is not None:
                         fw_item = fld_item.widget()
                         if type(fw_item) is QWidget and fw_item.layout() is not None:
-                            _cap_field_layout(fw_item.layout(), ctrl_w)
+                            _align_field_layout(fw_item.layout())
                         else:
-                            _cap_control_widget(fw_item, ctrl_w)
+                            _align_control_widget(fw_item)
                     elif fld_item.layout() is not None:
-                        _cap_field_layout(fld_item.layout(), ctrl_w)
+                        _align_field_layout(fld_item.layout())
 
         for lbl in self.pages.findChildren(QLabel):
-            lbl.setMinimumWidth(0)
-            if lbl.maximumWidth() > 200 and len(lbl.text()) > 24:
-                lbl.setWordWrap(True)
+            if lbl not in form_label_widgets and not _is_intentionally_fixed(lbl):
+                lbl.setMinimumWidth(0)
+                if lbl.maximumWidth() > 200 and len(lbl.text()) > 24:
+                    lbl.setWordWrap(True)
             st_low = (lbl.styleSheet() or '').lower()
             if 'color:#c9d1d9' in st_low.replace(' ', '') or 'color:#e6edf3' in st_low.replace(' ', ''):
                 lbl.setStyleSheet('')
 
         for w_ctrl in self.pages.findChildren(QWidget):
             if isinstance(w_ctrl, QComboBox):
-                _configure_combo(w_ctrl, min(w_ctrl.maximumWidth(), STD_CTRL_W))
+                _configure_combo(w_ctrl)
             elif isinstance(w_ctrl, QLineEdit):
                 if not isinstance(w_ctrl.parentWidget(), (QSpinBox, QDoubleSpinBox, QComboBox)):
-                    w_ctrl.setMinimumWidth(0)
-                    if w_ctrl.maximumWidth() > STD_CTRL_W:
-                        w_ctrl.setMaximumWidth(STD_CTRL_W)
+                    if not _is_intentionally_fixed(w_ctrl):
+                        w_ctrl.setMinimumWidth(0)
+                        w_ctrl.setMaximumWidth(UNBOUNDED_W)
+                        w_ctrl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             elif isinstance(w_ctrl, (QSpinBox, QDoubleSpinBox)):
-                if w_ctrl.maximumWidth() > 130:
-                    w_ctrl.setMaximumWidth(120)
-            elif isinstance(w_ctrl, (QPushButton, QToolButton)):
-                if w_ctrl.maximumWidth() > 240:
-                    w_ctrl.setMaximumWidth(220)
+                if not _is_intentionally_fixed(w_ctrl) and w_ctrl.maximumWidth() > 140:
+                    w_ctrl.setMaximumWidth(130)
             elif isinstance(w_ctrl, QTextEdit):
                 w_ctrl.setMinimumWidth(0)
-                if not bool(w_ctrl.property('fullWidthPhraseBox')) and w_ctrl.maximumWidth() > STD_CTRL_W:
-                    w_ctrl.setMaximumWidth(STD_CTRL_W)
+                w_ctrl.setMaximumWidth(UNBOUNDED_W)
+                w_ctrl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             elif isinstance(w_ctrl, QTableWidget):
                 w_ctrl.setStyleSheet('')
-                if w_ctrl.maximumWidth() > 680:
-                    w_ctrl.setMaximumWidth(640)
             elif isinstance(w_ctrl, QFrame):
                 w_ctrl.setMinimumWidth(0)
                 st_f = (w_ctrl.styleSheet() or '').lower().replace(' ', '')
@@ -5761,14 +5786,14 @@ class ManageAIsDialog(QDialog):
         box2_left = QVBoxLayout()
         box2_left.setSpacing(3)
         self.highlight_spoken_fillers_check = QCheckBox(
-            'Highlight spoken filler words\nas [um], [ahh] (ignored by AI)',
+            'Show skipped fillers && noises\nin red strikethrough (Ctrl+Alt+F)',
             checked=bool(v_cfg.get('highlight_spoken_fillers', True)),
         )
         self.highlight_spoken_fillers_check.setMinimumWidth(215)
         self.highlight_spoken_fillers_check.setToolTip(
-            'Shows spoken hesitation fillers inline as [um], [ahh] in the input box for visual haptic feedback while stripping them from the AI prompt.'
+            'Shows skipped fillers & noises ("ummm", "cough", etc.) in muted red strikethrough above the box and in chat bubbles while stripping them from the AI prompt (Ctrl+Alt+F).'
         )
-        box2_hint = QLabel('Shown as [um] in input box; stripped from AI.\nSurround each filler word with "…":')
+        box2_hint = QLabel('Shown struck-out when ON; always stripped from AI.\nSurround each filler word with "…":')
         box2_hint.setObjectName('muted')
         box2_hint.setWordWrap(True)
         box2_left.addWidget(self.highlight_spoken_fillers_check)
@@ -6202,27 +6227,45 @@ class ManageAIsDialog(QDialog):
             self.mic_test_status_label.setText(f'🔴 Recording 3 seconds on "{dev_desc}" — say a test phrase now…')
 
             def _finish_3s():
-                self.mic_transcribe_test_btn.setEnabled(True)
+                if getattr(self, '_voice_dlg_closed', False):
+                    return
                 s_active = getattr(self, '_settings_mic_session', None)
                 if s_active is None:
+                    self.mic_transcribe_test_btn.setEnabled(True)
                     return
                 self._settings_mic_session = None
                 wav_p = s_active.stop('fairybread_settings_test.wav')
                 self.mic_level_bar.setValue(0)
                 if not wav_p:
+                    self.mic_transcribe_test_btn.setEnabled(True)
                     self.mic_test_status_label.setStyleSheet('font-size: 12px; color: #f85149;')
                     self.mic_test_status_label.setText('⚠ No audio captured.')
                     return
                 self.mic_test_status_label.setStyleSheet('font-size: 12px; color: #58a6ff;')
                 self.mic_test_status_label.setText('⏳ Transcribing your 3-second test clip…')
-                QApplication.processEvents()
-                try:
-                    txt = transcribe_audio_file(wav_p, credential_store=self.credential_store)
+                cred_store = self.credential_store
+                worker = TaskThread(lambda: transcribe_audio_file(wav_p, credential_store=cred_store), self)
+                self._mic_test_worker = worker
+
+                def _on_test_stt_ok(txt):
+                    self._mic_test_worker = None
+                    if getattr(self, '_voice_dlg_closed', False):
+                        return
+                    self.mic_transcribe_test_btn.setEnabled(True)
                     self.mic_test_status_label.setStyleSheet('font-size: 12px; color: #22c55e; font-weight: 600;')
                     self.mic_test_status_label.setText(f'✓ Heard you: "{txt}"')
-                except Exception as exc:
+
+                def _on_test_stt_err(err_msg):
+                    self._mic_test_worker = None
+                    if getattr(self, '_voice_dlg_closed', False):
+                        return
+                    self.mic_transcribe_test_btn.setEnabled(True)
                     self.mic_test_status_label.setStyleSheet('font-size: 12px; color: #f85149;')
-                    self.mic_test_status_label.setText(f'⚠ {exc}')
+                    self.mic_test_status_label.setText(f'⚠ {err_msg}')
+
+                worker.succeeded.connect(_on_test_stt_ok)
+                worker.failed.connect(_on_test_stt_err)
+                worker.start()
 
             QTimer.singleShot(3000, _finish_3s)
 
@@ -7665,15 +7708,48 @@ class ManageAIsDialog(QDialog):
         direct_lay.addWidget(direct_title)
         direct_sub = QLabel(
             'Configure each AI company directly (Gemini, OpenAI, DeepSeek, Groq, xAI Grok, Qwen, Cohere, Mistral, Cerebras) '
-            'with a direct API key from that company.'
+            'or connect Local / LAN Ollama & custom OpenAI-compatible servers.'
         )
         direct_sub.setObjectName('muted')
         direct_sub.setWordWrap(True)
         direct_lay.addWidget(direct_sub)
 
-        form = QFormLayout()
-        prov_row = QHBoxLayout()
-        self.provider_combo = QComboBox()
+        # --- CONFIGURED PROVIDERS OVERVIEW LIST (Always visible with clear Add / Remove actions) ---
+        cfg_list_hdr_row = QHBoxLayout()
+        cfg_list_hdr_row.setSpacing(8)
+        cfg_list_hdr = QLabel('<b>Configured AI Providers</b>')
+        cfg_list_hdr.setTextFormat(Qt.TextFormat.RichText)
+        cfg_list_hdr_row.addWidget(cfg_list_hdr)
+        cfg_list_hdr_row.addStretch(1)
+
+        self.add_provider_profile_btn = QPushButton('+ Add AI Provider…')
+        self.add_provider_profile_btn.setObjectName('primaryButton')
+        self.add_provider_profile_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_provider_profile_btn.setToolTip('Add a new Cloud AI vendor, Local/LAN Ollama server, or custom OpenAI-compatible provider without overwriting existing ones')
+        self.add_provider_profile_btn.clicked.connect(self._prompt_new_provider_profile)
+        cfg_list_hdr_row.addWidget(self.add_provider_profile_btn)
+
+        self.remove_provider_btn = QPushButton('🗑 Remove')
+        self.remove_provider_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.remove_provider_btn.setToolTip('Remove the selected AI provider from your configured list')
+        self.remove_provider_btn.clicked.connect(self._remove_selected_provider)
+        cfg_list_hdr_row.addWidget(self.remove_provider_btn)
+        direct_lay.addLayout(cfg_list_hdr_row)
+
+        self.configured_providers_list = QListWidget()
+        self.configured_providers_list.setObjectName('configuredProvidersList')
+        self.configured_providers_list.setMaximumHeight(150)
+        self.configured_providers_list.setMinimumHeight(96)
+        self.configured_providers_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.configured_providers_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.configured_providers_list.setToolTip(
+            'Click any configured provider to edit its settings below. Inactive providers appear greyed out on the bottom bar.'
+        )
+        self.configured_providers_list.itemClicked.connect(self._on_configured_provider_item_clicked)
+        direct_lay.addWidget(self.configured_providers_list)
+
+        # Keep hidden provider_combo in sync for internal/legacy callers while presenting a clean read-only Editing header
+        self.provider_combo = QComboBox(direct_card)
         self.provider_combo.setEditable(True)
         self.provider_combo.setMaxVisibleItems(18)
         self.provider_combo.setIconSize(QSize(18, 18))
@@ -7687,32 +7763,28 @@ class ManageAIsDialog(QDialog):
             self.provider_combo.addItem(provider_qicon(prov_name), prov_name)
             idx_last = self.provider_combo.count() - 1
             self.provider_combo.setItemData(idx_last, f'{disp} ({prov_name})', Qt.ItemDataRole.ToolTipRole)
-        # FIX: Do NOT connect currentTextChanged on an editable QComboBox. It fires on
-        # every keystroke while the user is typing into the combo's lineEdit, feeding
-        # partial strings ("M", "My", "MyC", "MyCu…") into _load_selected_provider and
-        # clobbering _active_provider_slug / enabled_check / use_openrouter_check /
-        # base_url_edit / model_combo mid-typing. Only run the loader when the user
-        # actually commits a selection (popup pick, arrow-key, or programmatic
-        # _prompt_new_provider_profile, which already calls _load_selected_provider
-        # explicitly after blocking signals).
         if hasattr(self.provider_combo, 'textActivated'):
             self.provider_combo.textActivated.connect(self._load_selected_provider)
         else:  # Qt <5.14 / PySide5 fallback
             self.provider_combo.activated.connect(
                 lambda _idx, cb=self.provider_combo: self._load_selected_provider(cb.currentText())
             )
-        prov_row.addWidget(self.provider_combo, 1)
+        self.provider_combo.hide()
 
-        self.add_provider_profile_btn = QPushButton('+ New Profile…')
-        self.add_provider_profile_btn.setToolTip('Create a named custom or local AI provider profile and add it to the dropdown')
-        self.add_provider_profile_btn.clicked.connect(self._prompt_new_provider_profile)
-        prov_row.addWidget(self.add_provider_profile_btn)
+        form = QFormLayout()
+        edit_hdr_row = QHBoxLayout()
+        edit_hdr_row.setContentsMargins(0, 0, 0, 0)
+        edit_hdr_row.setSpacing(8)
+        self.editing_provider_label = QLabel('<b>Select a provider above to edit</b>')
+        self.editing_provider_label.setTextFormat(Qt.TextFormat.RichText)
+        edit_hdr_row.addWidget(self.editing_provider_label, 1)
 
         self.get_key_portal_btn = QPushButton('🔑 Get Key ↗')
+        self.get_key_portal_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.get_key_portal_btn.setToolTip('Open this AI provider’s official API Key creation page in your browser')
         self.get_key_portal_btn.clicked.connect(self._open_selected_provider_key_portal)
-        prov_row.addWidget(self.get_key_portal_btn)
-        form.addRow('AI Provider:', prov_row)
+        edit_hdr_row.addWidget(self.get_key_portal_btn)
+        form.addRow('Editing Provider:', edit_hdr_row)
 
         self.provider_billing_label = QLabel('')
         self.provider_billing_label.setObjectName('muted')
@@ -7760,12 +7832,13 @@ class ManageAIsDialog(QDialog):
         )
 
         name_row = QHBoxLayout()
+        name_row.setContentsMargins(0, 0, 0, 0)
         self.agent_given_name_edit = QLineEdit()
-        self.agent_given_name_edit.setPlaceholderText('Optional custom AI name (e.g. Max, Ash) — overrides preset roleplay name')
+        self.agent_given_name_edit.setPlaceholderText('Optional custom AI name (e.g. Max, Ash, Laptop Ollama)')
         self.agent_given_name_edit.setToolTip('Custom name this AI accepts and answers to across Solo Chat, Democratic Council, and Voice Mode')
         self.agent_given_name_edit.editingFinished.connect(self._auto_save_current_provider)
         name_row.addWidget(self.agent_given_name_edit, 1)
-        form.addRow('3. Given Name:', name_row)
+        form.addRow('3. Display Name:', name_row)
 
         voice_mode_row = QHBoxLayout()
         voice_mode_row.setSpacing(6)
@@ -8358,6 +8431,22 @@ class ManageAIsDialog(QDialog):
         self.squad_list_widget.setToolTip('Select a Profile to customize, tick/untick its checkbox to show/hide in quick menus, or drag to reorder')
         left_col.addWidget(self.squad_list_widget, 1)
 
+        self.single_ai_empty_hint = QLabel(
+            'No custom Single-AI text profiles yet. Pick a configured AI below to create one, '
+            'or use the Solo AI list in the chat bar.'
+        )
+        self.single_ai_empty_hint.setObjectName('muted')
+        self.single_ai_empty_hint.setWordWrap(True)
+        self.single_ai_empty_hint.setMaximumWidth(205)
+        self.single_ai_empty_hint.hide()
+        left_col.addWidget(self.single_ai_empty_hint)
+
+        self.add_single_from_configured_btn = QPushButton('+ From Configured AI…')
+        self.add_single_from_configured_btn.setMaximumWidth(205)
+        self.add_single_from_configured_btn.setToolTip('Create a Single-AI text profile from one of your configured AI providers')
+        self.add_single_from_configured_btn.hide()
+        left_col.addWidget(self.add_single_from_configured_btn)
+
         order_btn_row = QHBoxLayout()
         order_btn_row.setSpacing(4)
         move_up_sq_btn = QPushButton('↑ Up')
@@ -8398,15 +8487,27 @@ class ManageAIsDialog(QDialog):
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        self._squad_icon_manually_picked = False
+        name_row = QHBoxLayout()
+        name_row.setContentsMargins(0, 0, 0, 0)
+        name_row.setSpacing(6)
+        self.squad_icon_combo = QComboBox()
+        self.squad_icon_combo.setToolTip('Choose an icon for this Profile / Squad (auto-suggests from name while editing)')
+        self.squad_icon_combo.setFixedWidth(64)
+        self.squad_icon_combo.setMaxVisibleItems(14)
+        for ic_glyph, ic_desc in SQUAD_ICON_CHOICES:
+            self.squad_icon_combo.addItem(ic_glyph or '—', ic_glyph)
+            self.squad_icon_combo.setItemData(
+                self.squad_icon_combo.count() - 1,
+                f'{ic_glyph} {ic_desc}' if ic_glyph else 'No Icon',
+                Qt.ItemDataRole.ToolTipRole,
+            )
         self.squad_label_edit = QLineEdit()
         self.squad_label_edit.setToolTip('Display name for this Profile')
-        form.addRow('Profile Name:', self.squad_label_edit)
+        name_row.addWidget(self.squad_icon_combo, 0)
+        name_row.addWidget(self.squad_label_edit, 1)
+        form.addRow('Profile Name:', name_row)
 
-        self.squad_category_combo = QComboBox()
-        self.squad_category_combo.setToolTip('Group this Profile under Chat or Code & Work in the bottom AIs selector menu')
-        self.squad_category_combo.addItem('💬 Chat & Reasoning Profiles', 'chat')
-        self.squad_category_combo.addItem('💻 Code, Work & Graphics', 'work')
-        form.addRow('Menu Category:', self.squad_category_combo)
         self.squad_quick_show_check = QCheckBox('Show in Quick Profile List')
         self.squad_quick_show_check.setChecked(True)
         self.squad_quick_show_check.setToolTip('When checked, this Profile appears in the quick composer AIs dropdown list')
@@ -8500,6 +8601,35 @@ class ManageAIsDialog(QDialog):
         self.squad_code_check.setToolTip('Automatically enable read-only source code sharing in this Profile')
         right_lay.addWidget(self.squad_code_check)
 
+        self.squad_missing_ai_banner = QFrame()
+        self.squad_missing_ai_banner.setObjectName('squadMissingAiBanner')
+        self.squad_missing_ai_banner.setStyleSheet(
+            '#squadMissingAiBanner { background: rgba(245, 158, 11, 0.12); '
+            'border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 8px; }'
+        )
+        miss_lay = QHBoxLayout(self.squad_missing_ai_banner)
+        miss_lay.setContentsMargins(10, 8, 10, 8)
+        miss_lay.setSpacing(8)
+        self.squad_missing_ai_label = QLabel('')
+        self.squad_missing_ai_label.setWordWrap(True)
+        self.squad_missing_ai_label.setStyleSheet('color: #fcd34d; font-size: 12px;')
+        miss_lay.addWidget(self.squad_missing_ai_label, 1)
+        self.squad_open_providers_btn = QPushButton('Configure AI Providers…')
+        self.squad_open_providers_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.squad_open_providers_btn.clicked.connect(
+            lambda: self._rebuild_nav_list(target_page_idx=self.SETTINGS_PAGES.index('AI Providers'), voice_sub_idx=0)
+        )
+        miss_lay.addWidget(self.squad_open_providers_btn, 0)
+        self.squad_missing_ai_banner.hide()
+        right_lay.addWidget(self.squad_missing_ai_banner)
+
+        self.squad_optional_ai_hint = QLabel('')
+        self.squad_optional_ai_hint.setObjectName('muted')
+        self.squad_optional_ai_hint.setWordWrap(True)
+        self.squad_optional_ai_hint.setStyleSheet('font-size: 11.5px; color: #8b949e;')
+        self.squad_optional_ai_hint.hide()
+        right_lay.addWidget(self.squad_optional_ai_hint)
+
         right_lay.addWidget(QLabel('<b>Included AI Providers in this Profile:</b>'))
         prov_grid = QGridLayout()
         self._squad_prov_grid = prov_grid
@@ -8571,6 +8701,76 @@ class ManageAIsDialog(QDialog):
             finally:
                 self.squad_delib_check.blockSignals(blocked)
 
+        def _set_combo_icon(ic_glyph: str):
+            target_ic = str(ic_glyph or '').strip()
+            blocked = self.squad_icon_combo.blockSignals(True)
+            try:
+                idx = self.squad_icon_combo.findData(target_ic)
+                if idx < 0 and target_ic:
+                    self.squad_icon_combo.insertItem(0, target_ic, target_ic)
+                    idx = 0
+                self.squad_icon_combo.setCurrentIndex(idx if idx >= 0 else self.squad_icon_combo.count() - 1)
+            finally:
+                self.squad_icon_combo.blockSignals(blocked)
+
+        def _profile_readiness(slug: str, sq_entry: dict[str, Any]) -> dict[str, Any]:
+            conf_set = set(_configured_profile_provider_names())
+            is_off = os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
+            or_enabled = False
+            if not is_off:
+                try:
+                    cstore = CredentialStore()
+                    or_enabled = bool((cstore.get_api_key('openrouter') or '').strip())
+                except Exception:
+                    or_enabled = False
+            else:
+                configs_now = load_provider_configs(self.config_path)
+                or_cfg = configs_now.get('openrouter')
+                or_enabled = isinstance(or_cfg, dict) and bool(or_cfg.get('enabled'))
+            try:
+                gfx_cfg = load_graphics_settings(self.config_path)
+                slug_low = str(slug or '').strip().lower()
+                if slug_low == 'video_studio' or 'video' in str(sq_entry.get('label') or '').lower():
+                    comfy_ok = bool(
+                        str(gfx_cfg.get('local_video_model') or '').strip()
+                        or str(gfx_cfg.get('local_video_workflow_path') or '').strip()
+                    )
+                else:
+                    comfy_ok = bool(
+                        'comfyui' in str(gfx_cfg.get('primary_image_engine') or '').lower()
+                        or str(gfx_cfg.get('local_image_model') or '').strip()
+                    )
+            except Exception:
+                comfy_ok = False
+            return assess_squad_readiness(
+                sq_entry,
+                conf_set,
+                openrouter_enabled=or_enabled,
+                local_comfyui_configured=comfy_ok,
+                slug=slug,
+            )
+
+        def _update_missing_ai_banner(slug: str, sq_entry: dict[str, Any]):
+            rd = _profile_readiness(slug, sq_entry)
+            if rd['is_missing_required']:
+                self.squad_missing_ai_label.setText(f"⚠ Missing AIs for this profile — {rd['hint']}.")
+                self.squad_missing_ai_banner.show()
+                self.squad_optional_ai_hint.hide()
+            else:
+                self.squad_missing_ai_banner.hide()
+                missing_opt = rd['missing']
+                ready_list = rd['ready']
+                if missing_opt and ready_list:
+                    ready_txt = ', '.join(provider_display_name(p) for p in ready_list[:4])
+                    miss_txt = ', '.join(provider_display_name(p) for p in missing_opt[:4])
+                    self.squad_optional_ai_hint.setText(f'Ready: {ready_txt}  ·  Optional not configured: {miss_txt}')
+                    self.squad_optional_ai_hint.show()
+                elif rd.get('local_comfyui_ready') and not ready_list:
+                    self.squad_optional_ai_hint.setText('Ready via Local ComfyUI (cloud AIs optional).')
+                    self.squad_optional_ai_hint.show()
+                else:
+                    self.squad_optional_ai_hint.hide()
+
         def _save_current_squad_edits():
             key = self._active_squad_key
             if self._loading_squad_ui or not key:
@@ -8579,7 +8779,9 @@ class ManageAIsDialog(QDialog):
             if entry is None or not _visible_profile(entry):
                 return
             kind = _profile_kind(entry)
-            lbl = self.squad_label_edit.text().strip() or key
+            chosen_icon = str(self.squad_icon_combo.currentData() or '').strip()
+            raw_name = self.squad_label_edit.text().strip() or key
+            lbl = combine_squad_icon_and_name(chosen_icon, raw_name)
             provs = [
                 p for p in entry.get('providers', [])
                 if p not in self.squad_provider_checks or self.squad_provider_checks[p].isChecked()
@@ -8587,15 +8789,18 @@ class ManageAIsDialog(QDialog):
             provs.extend(p for p, c in self.squad_provider_checks.items() if c.isChecked() and p not in provs)
             depth_val = self.squad_context_depth_combo.currentData() or 'standard'
             tp_val = self.squad_timing_profile_combo.currentData() or 'unlimited'
-            cat_val = self.squad_category_combo.currentData() or 'chat'
+            cat_val = str(entry.get('category') or 'chat').strip().lower()
+            if cat_val not in {'voice', 'chat', 'work'}:
+                cat_val = 'chat'
             show_q_val = self.squad_quick_show_check.isChecked()
             rounds_data = self.squad_rounds_combo.currentData()
             rounds = 1 if kind == 'single' else (2 if rounds_data is None else int(rounds_data))
             _set_legacy_deliberation(rounds)
             lo, hi, locked = self.squad_thinking_slider.values()
-            self._squads_data[key] = {
+            saved_entry = {
                 **entry,
                 'label': lbl,
+                'icon': chosen_icon,
                 'providers': provs,
                 'profile_kind': kind,
                 'thinking_min_tick': lo,
@@ -8613,11 +8818,20 @@ class ManageAIsDialog(QDialog):
                 'show_in_quick_list': show_q_val,
                 'model_overrides': _parse_overrides(self.squad_overrides_edit.text()),
             }
+            self._squads_data[key] = saved_entry
+            _update_missing_ai_banner(key, saved_entry)
+            rd = _profile_readiness(key, saved_entry)
             cur_item = self.squad_list_widget.currentItem()
             if cur_item is not None and _item_key(cur_item) == key:
                 blocked = self.squad_list_widget.blockSignals(True)
                 try:
-                    cur_item.setText(f'{lbl} ({len(provs)} AIs)')
+                    if rd['is_missing_required']:
+                        cur_item.setText(f'{lbl} (⚠ 0 ready)')
+                        cur_item.setForeground(QColor('#f59e0b'))
+                    else:
+                        cnt_disp = len(rd['ready']) if saved_entry.get('providers') else 0
+                        cur_item.setText(f'{lbl} ({cnt_disp} AIs)')
+                        cur_item.setData(Qt.ItemDataRole.ForegroundRole, None)
                     cur_item.setCheckState(Qt.CheckState.Checked if show_q_val else Qt.CheckState.Unchecked)
                 finally:
                     self.squad_list_widget.blockSignals(blocked)
@@ -8630,11 +8844,16 @@ class ManageAIsDialog(QDialog):
             for k, v in self._squads_data.items():
                 if not _visible_profile(v):
                     continue
-                if self.squad_provider_checks:
-                    cnt = sum(1 for p in (v.get('providers') or []) if p in self.squad_provider_checks)
+                disp_lbl = combine_squad_icon_and_name(str(v.get('icon') or ''), str(v.get('label') or k))
+                rd = _profile_readiness(k, v)
+                if rd['is_missing_required']:
+                    item_txt = f'{disp_lbl} (⚠ 0 ready)'
                 else:
-                    cnt = len(v.get('providers') or [])
-                it = QListWidgetItem(f'{v.get("label", k)} ({cnt} AIs)')
+                    cnt = len(rd['ready']) if self.squad_provider_checks else len(v.get('providers') or [])
+                    item_txt = f'{disp_lbl} ({cnt} AIs)'
+                it = QListWidgetItem(item_txt)
+                if rd['is_missing_required']:
+                    it.setForeground(QColor('#f59e0b'))
                 it.setData(Qt.ItemDataRole.UserRole, k)
                 it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled)
                 it.setCheckState(Qt.CheckState.Checked if bool(v.get('show_in_quick_list', True)) else Qt.CheckState.Unchecked)
@@ -8647,6 +8866,9 @@ class ManageAIsDialog(QDialog):
             del_sq_btn.setEnabled(has_profiles)
             move_up_sq_btn.setEnabled(self.squad_list_widget.count() > 1)
             move_dn_sq_btn.setEnabled(self.squad_list_widget.count() > 1)
+            show_single_helper = (self._profiles_submode == 0) and (not has_profiles)
+            self.single_ai_empty_hint.setVisible(show_single_helper)
+            self.add_single_from_configured_btn.setVisible(self._profiles_submode == 0)
             if has_profiles:
                 self.squad_list_widget.setCurrentRow(target_row)
 
@@ -8712,9 +8934,11 @@ class ManageAIsDialog(QDialog):
             self._active_squad_key = key
             try:
                 single = _profile_kind(sq) == 'single'
-                self.squad_label_edit.setText(str(sq.get('label') or key))
-                c_idx = self.squad_category_combo.findData(str(sq.get('category') or 'chat').strip().lower())
-                self.squad_category_combo.setCurrentIndex(c_idx if c_idx >= 0 else 0)
+                raw_lbl = str(sq.get('label') or key)
+                ic_glyph, clean_name = split_squad_icon_and_name(raw_lbl, str(sq.get('icon') or ''))
+                _set_combo_icon(ic_glyph)
+                self.squad_label_edit.setText(clean_name or raw_lbl)
+                self._squad_icon_manually_picked = bool(ic_glyph and ic_glyph != '✨')
                 self.squad_quick_show_check.setChecked(bool(sq.get('show_in_quick_list', True)))
                 max_idx = self.squad_max_ais_combo.findData(1 if single else int(sq.get('max_ais') or 0))
                 self.squad_max_ais_combo.setCurrentIndex(max_idx if max_idx >= 0 else 0)
@@ -8751,6 +8975,7 @@ class ManageAIsDialog(QDialog):
                 inc = set(sq.get('providers') or [])
                 for p, c in self.squad_provider_checks.items():
                     c.setChecked(p in inc)
+                _update_missing_ai_banner(key, sq)
             finally:
                 self._loading_squad_ui = False
 
@@ -8764,6 +8989,7 @@ class ManageAIsDialog(QDialog):
             init_provs = avail[:1 if single else 2] if avail else (['gemini'] if single else ['gemini', 'openai'])
             self._squads_data[new_key] = {
                 'label': '✨ Custom Profile' if single else '✨ Custom Squad',
+                'icon': '✨',
                 'profile_kind': 'single' if single else 'squad',
                 'providers': init_provs,
                 'deliberation_rounds': 1 if single else 2,
@@ -8781,6 +9007,62 @@ class ManageAIsDialog(QDialog):
             }
             _populate_squad_list(select_key=new_key)
             self._schedule_autosave()
+
+        def _add_single_from_configured():
+            configured = _configured_profile_provider_names()
+            if not configured:
+                QMessageBox.information(
+                    self,
+                    'No Configured AIs',
+                    'No AI providers are configured yet. Add an API key or Local/LAN Ollama in AI Providers & Keys first.',
+                )
+                return
+            cfgs_now = load_provider_configs(self.config_path)
+            labels = []
+            for pname in configured:
+                pcfg = cfgs_now.get(pname, {}) if isinstance(cfgs_now.get(pname), dict) else {}
+                disp = provider_display_name(pname, config_path=self.config_path, include_given_name=True)
+                mdl = str(pcfg.get('model') or PROVIDER_CATALOG.get(pname, {}).get('default_model') or '').strip()
+                labels.append(f'{disp} ({mdl})' if mdl else disp)
+            choice, ok = QInputDialog.getItem(
+                self,
+                'Create Single-AI Text Profile',
+                'Choose a configured AI provider:',
+                labels,
+                0,
+                False,
+            )
+            if not ok or choice not in labels:
+                return
+            pname = configured[labels.index(choice)]
+            _save_current_squad_edits()
+            new_key = f'single_{pname}'
+            while new_key in self._squads_data:
+                new_key += '_'
+            disp_clean = provider_display_name(pname, config_path=self.config_path, include_given_name=True)
+            self._squads_data[new_key] = {
+                'label': disp_clean,
+                'icon': provider_icon(pname),
+                'profile_kind': 'single',
+                'providers': [pname],
+                'deliberation_rounds': 1,
+                'deliberate': False,
+                'code_access': False,
+                'max_ais': 1,
+                'thinking_min_tick': 3,
+                'thinking_max_tick': 4,
+                'thinking_locked': False,
+                'use_memory_palace': True,
+                'use_user_profile': True,
+                'context_depth': 'standard',
+                'category': 'chat',
+                'show_in_quick_list': True,
+                'model_overrides': {},
+            }
+            _populate_squad_list(select_key=new_key)
+            self._schedule_autosave()
+
+        self.add_single_from_configured_btn.clicked.connect(_add_single_from_configured)
 
         def _del_selected_squad():
             cur = self.squad_list_widget.currentItem()
@@ -8828,6 +9110,8 @@ class ManageAIsDialog(QDialog):
             for label, template in header_labels:
                 label.setText(template.replace(titles[0], titles[sub_idx]).replace(subtitles[0], subtitles[sub_idx]))
             self.squad_rounds_row_widget.setVisible(sub_idx == 1)
+            if hasattr(self.squad_thinking_slider, 'set_squad_mode'):
+                self.squad_thinking_slider.set_squad_mode(sub_idx == 1)
             _populate_squad_list(select_key=previous_key)
 
         def _persist_profile_change(*_args):
@@ -8845,11 +9129,20 @@ class ManageAIsDialog(QDialog):
             out_names: list[str] = []
             for pname in dict.fromkeys([*PROVIDER_CATALOG.keys(), *configs.keys()]):
                 cfg_p = configs.get(pname)
-                if not isinstance(cfg_p, dict) or not bool(cfg_p.get('enabled')):
+                if not isinstance(cfg_p, dict):
                     continue
-                if pname == 'ollama' or is_offscreen:
-                    out_names.append(pname)
-                elif creds is not None and bool((creds.get_api_key(pname) or '').strip()):
+                is_en = bool(cfg_p.get('enabled'))
+                if is_local_or_lan_endpoint(pname, str(cfg_p.get('base_url') or '')):
+                    if is_en or bool((cfg_p.get('model') or '').strip()) or bool((cfg_p.get('base_url') or '').strip()):
+                        out_names.append(pname)
+                elif is_offscreen:
+                    if is_en:
+                        out_names.append(pname)
+                elif (creds is not None and bool((creds.get_api_key(pname) or '').strip())) or (
+                    bool(cfg_p.get('use_openrouter'))
+                    and creds is not None
+                    and bool((creds.get_api_key('openrouter') or '').strip())
+                ):
                     out_names.append(pname)
             return out_names
 
@@ -8902,6 +9195,19 @@ class ManageAIsDialog(QDialog):
             if depth_idx >= 0:
                 self.squad_context_depth_combo.setCurrentIndex(depth_idx)
 
+        def _on_squad_name_edited(_txt: str = ''):
+            if self._loading_squad_ui or not self._active_squad_key:
+                return
+            if not self._squad_icon_manually_picked and str(self.squad_icon_combo.currentData() or '') in {'', '✨'}:
+                suggested_ic = suggest_squad_icon_for_name(self.squad_label_edit.text())
+                if suggested_ic:
+                    _set_combo_icon(suggested_ic)
+            _persist_profile_change()
+
+        def _on_squad_icon_activated(_idx: int):
+            self._squad_icon_manually_picked = True
+            _persist_profile_change()
+
         self._flush_squad_editor = _save_current_squad_edits
         self._apply_profiles_submode = _apply_submode
         self.squad_list_widget.currentItemChanged.connect(_on_squad_selected)
@@ -8910,8 +9216,8 @@ class ManageAIsDialog(QDialog):
             self.squad_list_widget.model().rowsMoved.connect(lambda *_a: QTimer.singleShot(0, _sync_order_from_list_widget))
         move_up_sq_btn.clicked.connect(lambda: _move_selected_squad(-1))
         move_dn_sq_btn.clicked.connect(lambda: _move_selected_squad(1))
-        self.squad_label_edit.textEdited.connect(_persist_profile_change)
-        self.squad_category_combo.currentIndexChanged.connect(_persist_profile_change)
+        self.squad_icon_combo.activated.connect(_on_squad_icon_activated)
+        self.squad_label_edit.textEdited.connect(_on_squad_name_edited)
         self.squad_quick_show_check.toggled.connect(_persist_profile_change)
         self.squad_max_ais_combo.currentIndexChanged.connect(_persist_profile_change)
         self.squad_context_depth_combo.currentIndexChanged.connect(_on_depth_combo_changed)
@@ -10254,6 +10560,14 @@ class ManageAIsDialog(QDialog):
         bk_lay.addLayout(btn_row)
         lay.addWidget(bak_card)
 
+        self.backup_restore_progress = QProgressBar()
+        self.backup_restore_progress.setRange(0, 100)
+        self.backup_restore_progress.setValue(0)
+        self.backup_restore_progress.setTextVisible(True)
+        self.backup_restore_progress.setFixedHeight(18)
+        self.backup_restore_progress.hide()
+        lay.addWidget(self.backup_restore_progress)
+
         self.backup_status_label = QLabel(
             f'Config: {self.config_path}  |  Active Data Root: {get_palace_appdata_root()}'
         )
@@ -10323,6 +10637,8 @@ class ManageAIsDialog(QDialog):
                 self.backup_status_label.setText(f'⚠ Backup failed: {exc}')
 
         def _do_restore():
+            from backup_service import format_restore_report_text
+
             src_str, _ = QFileDialog.getOpenFileName(
                 self,
                 'Select Fairybread Backup Archive to Restore',
@@ -10331,38 +10647,86 @@ class ManageAIsDialog(QDialog):
             )
             if not src_str:
                 return
+            src_path = Path(src_str)
             try:
-                info = inspect_backup_zip(Path(src_str))
-                pw = self.backup_password_edit.text().strip()
-                if info.get('password_protected') and self.backup_include_settings_check.isChecked() and not pw:
-                    pw_in, ok = QInputDialog.getText(
-                        self,
-                        'Unlock Password-Protected Backup',
-                        'Enter the backup password to unlock and restore your API keys:',
-                        QLineEdit.EchoMode.Password,
-                    )
-                    if not ok:
-                        return
-                    pw = pw_in.strip()
-                    self.backup_password_edit.setText(pw)
+                info = inspect_backup_zip(src_path)
+            except Exception as exc:
+                self.backup_status_label.setStyleSheet('font-size: 12px; color: #f85149;')
+                self.backup_status_label.setText(f'⚠ Backup archive rejected: {exc}')
+                if os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+                    QMessageBox.warning(self, 'Invalid Backup Archive', str(exc))
+                return
 
-                summary = restore_full_backup_zip(
-                    Path(src_str),
-                    config_path=self.config_path,
-                    backup_password=pw,
-                    restore_memory=bool(info.get('included_memory', True)) and self.backup_include_memory_check.isChecked(),
-                    restore_settings=bool(info.get('included_settings', True)) and self.backup_include_settings_check.isChecked(),
+            ver_status = str(info.get('version_status') or 'match')
+            ver_note = str(info.get('version_note') or '')
+            if ver_status == 'incompatible_format':
+                self.backup_status_label.setStyleSheet('font-size: 12px; color: #f85149;')
+                self.backup_status_label.setText(f'⛔ {ver_note}')
+                if os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+                    QMessageBox.warning(self, 'Incompatible Backup Format', ver_note)
+                return
+
+            # Immediate archive acceptance & contents preview before modifying live disk state
+            parts = []
+            if info.get('has_memory'):
+                parts.append('Memory & Chats')
+            if info.get('has_settings'):
+                parts.append('Settings & Themes')
+            if info.get('has_credentials'):
+                parts.append('Encrypted API Keys' + (' [Password-Locked]' if info.get('password_protected') else ' [Same-PC DPAPI]'))
+            created_txt = str(info.get('created_at') or '')[:19].replace('T', ' ')
+            preview_lines = [
+                f"✓ Backup archive accepted: {src_path.name}",
+                f"Files: {info.get('file_count', 0)}  ·  Created: {created_txt or 'unknown'}",
+                f"Version: Backup {info.get('backup_version', 'unknown')} → This PC v{info.get('current_version', '')}",
+                f"Contains: {', '.join(parts) if parts else 'No recognized sections'}",
+            ]
+            if ver_status in {'older_backup', 'newer_backup'} and ver_note:
+                preview_lines.append('')
+                preview_lines.append(f"⚠ {ver_note}")
+            preview_lines.append('')
+            preview_lines.append('Proceed with restoring the selected sections from this archive?')
+            if os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+                confirm = QMessageBox.question(
+                    self,
+                    'Backup Archive Accepted — Confirm Restore',
+                    '\n'.join(preview_lines),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes,
                 )
-                if summary.get('password_unlocked'):
-                    cred_note = f"Unlocked & re-sealed {summary.get('restored_keys_count', 0)} API keys into Windows DPAPI."
-                elif not summary.get('skipped_credentials'):
-                    cred_note = 'Settings restored.'
-                else:
-                    cred_note = 'Different PC detected: re-enter API keys in AI Providers.'
+                if confirm != QMessageBox.StandardButton.Yes:
+                    self.backup_status_label.setStyleSheet('font-size: 12px; color: #8b949e;')
+                    self.backup_status_label.setText('Restore cancelled — no files were modified.')
+                    return
+
+            pw = self.backup_password_edit.text().strip()
+            if info.get('password_protected') and self.backup_include_settings_check.isChecked() and not pw:
+                pw_in, ok = QInputDialog.getText(
+                    self,
+                    'Unlock Password-Protected Backup',
+                    'Enter the backup password to unlock and restore your API keys:',
+                    QLineEdit.EchoMode.Password,
+                )
+                if not ok:
+                    return
+                pw = pw_in.strip()
+                self.backup_password_edit.setText(pw)
+
+            do_mem = bool(info.get('included_memory', True)) and self.backup_include_memory_check.isChecked()
+            do_set = bool(info.get('included_settings', True)) and self.backup_include_settings_check.isChecked()
+
+            restore_btn.setEnabled(False)
+            self.backup_restore_progress.setValue(0)
+            self.backup_restore_progress.show()
+            self.backup_status_label.setStyleSheet('font-size: 12px; color: #93c5fd;')
+            self.backup_status_label.setText(f'✓ Archive accepted ({src_path.name}) — starting restore…')
+
+            def _finish_ok(summary: dict[str, Any]):
+                restore_btn.setEnabled(True)
+                self.backup_restore_progress.setValue(100)
+                report_txt = format_restore_report_text(summary)
                 self.backup_status_label.setStyleSheet('font-size: 12px; color: #22c55e;')
-                self.backup_status_label.setText(
-                    f'✓ Restored {summary["restored_files"]} files from archive ({summary["created_at"]}). {cred_note}'
-                )
+                self.backup_status_label.setText(f'✓ Restore Complete\n{report_txt}')
                 _refresh_storage_summary_labels()
                 _refresh_stored_files_list()
                 parent = self.parent()
@@ -10375,9 +10739,67 @@ class ManageAIsDialog(QDialog):
                         parent.refresh_sessions()
                     if hasattr(parent, 'load_history'):
                         parent.load_history()
-            except Exception as exc:
+                if os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+                    QMessageBox.information(self, 'Fairybread Restore Report', report_txt)
+
+            def _finish_err(err_txt: str):
+                restore_btn.setEnabled(True)
+                self.backup_restore_progress.hide()
                 self.backup_status_label.setStyleSheet('font-size: 12px; color: #f85149;')
-                self.backup_status_label.setText(f'⚠ Restore failed: {exc}')
+                self.backup_status_label.setText(f'⚠ Restore failed: {err_txt}')
+                if os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+                    QMessageBox.warning(self, 'Restore Failed', f'Could not restore backup:\n\n{err_txt}')
+
+            if os.environ.get('QT_QPA_PLATFORM') == 'offscreen':
+                try:
+                    summary = restore_full_backup_zip(
+                        src_path,
+                        config_path=self.config_path,
+                        backup_password=pw,
+                        restore_memory=do_mem,
+                        restore_settings=do_set,
+                        progress_cb=lambda cur, tot, msg: (
+                            self.backup_restore_progress.setValue(int(cur * 100 / max(1, tot))),
+                            self.backup_status_label.setText(msg),
+                        ),
+                    )
+                except Exception as exc:
+                    _finish_err(str(exc))
+                    return
+                _finish_ok(summary)
+                return
+
+            class _SettingsRestoreWorker(QThread):
+                progress = Signal(int, str)
+                finished_ok = Signal(dict)
+                failed = Signal(str)
+
+                def run(self_w):
+                    try:
+                        res = restore_full_backup_zip(
+                            src_path,
+                            config_path=self.config_path,
+                            backup_password=pw,
+                            restore_memory=do_mem,
+                            restore_settings=do_set,
+                            progress_cb=lambda cur, tot, msg: self_w.progress.emit(int(cur * 100 / max(1, tot)), msg),
+                        )
+                        self_w.finished_ok.emit(res)
+                    except Exception as exc:
+                        self_w.failed.emit(str(exc))
+
+            r_worker = _SettingsRestoreWorker(self)
+            self._settings_restore_worker = r_worker
+            r_worker.progress.connect(
+                lambda pct, msg: (
+                    self.backup_restore_progress.setValue(pct),
+                    self.backup_status_label.setText(msg),
+                )
+            )
+            r_worker.finished_ok.connect(_finish_ok)
+            r_worker.failed.connect(_finish_err)
+            r_worker.finished.connect(r_worker.deleteLater)
+            r_worker.start()
 
         def _do_restore_defaults():
             rd = RestoreDefaultSettingsDialog(
@@ -10603,17 +11025,192 @@ class ManageAIsDialog(QDialog):
             deadline.start(3000)
 
     def _prompt_new_provider_profile(self):
-        raw, accepted = QInputDialog.getText(
-            self,
-            'New AI Provider / Profile',
-            'Enter a profile slug (e.g. local_ollama, comfy_llm, openrouter_coding):',
+        """Open a clean, plain-English Add AI Provider dialog (never overwrites existing providers)."""
+        from palace_config import fetch_live_provider_models
+
+        existing_cfgs = load_provider_configs(self.config_path)
+        existing_slugs = set(existing_cfgs.keys())
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle('Add AI Provider')
+        dlg.setMinimumWidth(520)
+        root = QVBoxLayout(dlg)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
+
+        intro = QLabel(
+            '<b>Add a new AI vendor or local/LAN Ollama server</b><br>'
+            '<span style="color:#8b949e;">This always creates a new entry and never overwrites an existing provider.</span>'
         )
-        if not accepted:
+        intro.setTextFormat(Qt.TextFormat.RichText)
+        intro.setWordWrap(True)
+        root.addWidget(intro)
+
+        grid = QFormLayout()
+        grid.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        grid.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(8)
+
+        type_combo = QComboBox()
+        type_combo.addItem('Local or LAN Ollama / LM Studio (Free, no API key)', 'ollama')
+        type_combo.addItem('Cloud AI Vendor (OpenAI, Claude, Grok, Gemini, etc.)', 'cloud')
+        type_combo.addItem('Custom OpenAI-Compatible Endpoint / Proxy', 'custom')
+        grid.addRow('Provider Type:', type_combo)
+
+        vendor_combo = QComboBox()
+        unconfigured = [k for k in PROVIDER_CATALOG.keys() if k not in existing_slugs and k != 'ollama']
+        configured_cloud = [k for k in PROVIDER_CATALOG.keys() if k in existing_slugs and k != 'ollama']
+        for k in unconfigured + configured_cloud:
+            disp = str(PROVIDER_CATALOG[k].get('display_name') or k.capitalize())
+            tag = ' (already added — creates separate copy)' if k in existing_slugs else ''
+            vendor_combo.addItem(provider_qicon(k), f'{disp}{tag}', k)
+        vendor_lbl = QLabel('Cloud Vendor:')
+        grid.addRow(vendor_lbl, vendor_combo)
+
+        name_edit = QLineEdit()
+        name_edit.setPlaceholderText('e.g. Laptop Ollama, Local Ollama, Claude Coding')
+        grid.addRow('Display Name:', name_edit)
+
+        url_row = QHBoxLayout()
+        url_row.setContentsMargins(0, 0, 0, 0)
+        url_row.setSpacing(6)
+        url_edit = QLineEdit()
+        url_edit.setPlaceholderText('http://localhost:11434/v1  or  http://192.168.0.182:11434/v1')
+        this_pc_btn = QPushButton('This PC')
+        this_pc_btn.setToolTip('Fill http://localhost:11434/v1')
+        this_pc_btn.clicked.connect(lambda: url_edit.setText('http://localhost:11434/v1'))
+        url_row.addWidget(url_edit, 1)
+        url_row.addWidget(this_pc_btn)
+        url_lbl = QLabel('Server URL:')
+        grid.addRow(url_lbl, url_row)
+
+        key_edit = QLineEdit()
+        key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        key_edit.setPlaceholderText('Paste API key (encrypted with Windows DPAPI)')
+        key_lbl = QLabel('API Key:')
+        grid.addRow(key_lbl, key_edit)
+
+        model_row = QHBoxLayout()
+        model_row.setContentsMargins(0, 0, 0, 0)
+        model_row.setSpacing(6)
+        model_combo = QComboBox()
+        model_combo.setEditable(True)
+        model_combo.lineEdit().setPlaceholderText('Click Detect Models or type model name')
+        detect_btn = QPushButton('↻ Detect Models')
+        detect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        model_row.addWidget(model_combo, 1)
+        model_row.addWidget(detect_btn)
+        grid.addRow('Default Model:', model_row)
+
+        status_lbl = QLabel('')
+        status_lbl.setObjectName('muted')
+        status_lbl.setWordWrap(True)
+        root.addLayout(grid)
+        root.addWidget(status_lbl)
+
+        for r in range(grid.rowCount()):
+            li = grid.itemAt(r, QFormLayout.ItemRole.LabelRole)
+            if li is not None and li.widget() is not None:
+                li.widget().setFixedWidth(120)
+
+        def _sync_mode():
+            mode = str(type_combo.currentData() or 'ollama')
+            is_cloud = (mode == 'cloud')
+            is_ollama = (mode == 'ollama')
+            vendor_lbl.setVisible(is_cloud)
+            vendor_combo.setVisible(is_cloud)
+            url_lbl.setVisible(not is_cloud)
+            url_edit.setVisible(not is_cloud)
+            this_pc_btn.setVisible(is_ollama)
+            key_lbl.setVisible(not is_ollama)
+            key_edit.setVisible(not is_ollama)
+            if is_ollama and not url_edit.text().strip():
+                url_edit.setText('http://localhost:11434/v1')
+            elif is_cloud:
+                vk = str(vendor_combo.currentData() or '')
+                cat = PROVIDER_CATALOG.get(vk, {})
+                model_combo.clear()
+                for m in list(cat.get('suggested_models') or []):
+                    model_combo.addItem(m)
+                if cat.get('default_model'):
+                    model_combo.setCurrentText(str(cat['default_model']))
+
+        def _detect_models():
+            mode = str(type_combo.currentData() or 'ollama')
+            slug_probe = str(vendor_combo.currentData() or 'ollama') if mode == 'cloud' else 'ollama'
+            eff_u = url_edit.text().strip() if mode != 'cloud' else ''
+            found = fetch_live_provider_models(slug_probe, key_edit.text().strip(), eff_u)
+            if found:
+                model_combo.clear()
+                for m in found:
+                    model_combo.addItem(m)
+                model_combo.setCurrentText(found[0])
+                status_lbl.setText(f'✓ Found {len(found)} model(s) — selected {found[0]}')
+            else:
+                status_lbl.setText('⚠ Could not reach server to detect models — check URL/key or type a model name.')
+
+        type_combo.currentIndexChanged.connect(_sync_mode)
+        vendor_combo.currentIndexChanged.connect(_sync_mode)
+        detect_btn.clicked.connect(_detect_models)
+        _sync_mode()
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        cancel_btn = QPushButton('Cancel')
+        add_btn = QPushButton('Add Provider')
+        add_btn.setObjectName('primaryButton')
+        add_btn.setDefault(True)
+        cancel_btn.clicked.connect(dlg.reject)
+        add_btn.clicked.connect(dlg.accept)
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(add_btn)
+        root.addLayout(btn_row)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        slug = re.sub(r'[^a-z0-9_-]+', '_', str(raw or '').strip().lower()).strip('_')
-        if not slug:
-            QMessageBox.warning(self, 'New AI Provider / Profile', 'Please enter a valid profile slug.')
-            return
+
+        mode = str(type_combo.currentData() or 'ollama')
+        display_name = clean_given_name(name_edit.text())
+        if mode == 'cloud':
+            base_slug = str(vendor_combo.currentData() or '').strip().lower()
+            if not base_slug:
+                return
+            slug = base_slug
+            if slug in existing_slugs:
+                cand_base = re.sub(r'[^a-z0-9_-]+', '_', display_name.lower()).strip('_') if display_name else f'{base_slug}_2'
+                slug = cand_base or f'{base_slug}_2'
+                n = 2
+                while slug in existing_slugs:
+                    slug = f'{cand_base}_{n}'
+                    n += 1
+            base_url = str(PROVIDER_CATALOG.get(base_slug, {}).get('default_base_url') or '')
+            model_val = model_combo.currentText().strip() or str(PROVIDER_CATALOG.get(base_slug, {}).get('default_model') or '')
+        else:
+            raw_base = display_name or ('local_ollama' if 'localhost' in url_edit.text().lower() or '127.0.0.1' in url_edit.text() else 'lan_ollama')
+            cand_base = re.sub(r'[^a-z0-9_-]+', '_', raw_base.lower()).strip('_') or 'custom_ai'
+            slug = cand_base
+            n = 2
+            while slug in existing_slugs:
+                slug = f'{cand_base}_{n}'
+                n += 1
+            base_url = url_edit.text().strip()
+            model_val = model_combo.currentText().strip()
+
+        raw_key = key_edit.text().strip()
+        if raw_key:
+            try:
+                self.credential_store.set_api_key(slug, raw_key)
+            except Exception:
+                pass
+        save_provider_config(
+            provider_name=slug,
+            enabled=True,
+            model=model_val,
+            base_url=base_url,
+            given_name=display_name or slug.replace('_', ' ').title(),
+            config_path=self.config_path,
+        )
         combo = self.provider_combo
         was_blocked = combo.blockSignals(True)
         try:
@@ -10626,7 +11223,49 @@ class ManageAIsDialog(QDialog):
         finally:
             combo.blockSignals(was_blocked)
         self._load_selected_provider(slug)
-        self._auto_save_current_provider()
+        self._refresh_configured_providers_list(selected_slug=slug)
+        parent = self.parent()
+        if parent is not None and hasattr(parent, 'reload_providers_from_config'):
+            parent.reload_providers_from_config()
+
+    def _remove_selected_provider(self):
+        """Remove the currently selected AI provider from palace_config.json after confirmation."""
+        slug = (getattr(self, '_active_provider_slug', '') or '').strip().lower()
+        if not slug:
+            lw = getattr(self, 'configured_providers_list', None)
+            cur = lw.currentItem() if lw is not None else None
+            slug = str(cur.data(Qt.ItemDataRole.UserRole) or '').strip().lower() if cur is not None else ''
+        if not slug:
+            return
+        disp = provider_display_name(slug, config_path=self.config_path, include_given_name=True)
+        reply = QMessageBox.question(
+            self,
+            'Remove AI Provider',
+            f'Remove "{disp}" ({slug}) from your configured AI providers list?\n\n'
+            'You can re-add it anytime with "+ Add AI Provider…".',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            raw = json.loads(self.config_path.read_text(encoding='utf-8')) if self.config_path.exists() else {}
+            provs = raw.get('providers')
+            if isinstance(provs, dict) and slug in provs:
+                del provs[slug]
+                self.config_path.write_text(json.dumps(raw, indent=2), encoding='utf-8')
+        except Exception as exc:
+            QMessageBox.warning(self, 'Remove AI Provider', f'Could not remove provider: {exc}')
+            return
+        self._refresh_configured_providers_list()
+        lw = getattr(self, 'configured_providers_list', None)
+        if lw is not None and lw.count() > 0:
+            first_slug = str(lw.item(0).data(Qt.ItemDataRole.UserRole) or '').strip().lower()
+            if first_slug:
+                self._load_selected_provider(first_slug)
+        parent = self.parent()
+        if parent is not None and hasattr(parent, 'reload_providers_from_config'):
+            parent.reload_providers_from_config()
 
     def _auto_save_current_provider(self, *_args):
         if getattr(self, '_loading_provider_fields', False):
@@ -10645,7 +11284,11 @@ class ManageAIsDialog(QDialog):
         try:
             use_or = (
                 bool(self.use_openrouter_check.isChecked())
-                if (hasattr(self, 'use_openrouter_check') and name not in {'openrouter', 'ollama'})
+                if (
+                    hasattr(self, 'use_openrouter_check')
+                    and name != 'openrouter'
+                    and not is_local_or_lan_endpoint(name, self.base_url_edit.text().strip())
+                )
                 else False
             )
             kwargs: dict[str, Any] = {
@@ -10687,11 +11330,151 @@ class ManageAIsDialog(QDialog):
                 gn = kwargs.get('given_name') or ''
                 tag = f'"{gn}" · {disp}' if gn else disp
                 self.auto_save_status_label.setText(f'✓ Auto-saved {tag} (Windows DPAPI encrypted)')
+            if hasattr(self, '_refresh_configured_providers_list'):
+                self._refresh_configured_providers_list(selected_slug=name)
             parent = self.parent()
             if parent is not None and hasattr(parent, 'reload_providers_from_config'):
                 parent.reload_providers_from_config()
         except Exception:
             pass
+
+    def _refresh_configured_providers_list(self, selected_slug: str = ''):
+        """Populate the visible Configured AI Providers & Profiles list on the AI Providers page."""
+        lw = getattr(self, 'configured_providers_list', None)
+        if lw is None:
+            return
+        configs = load_provider_configs(self.config_path)
+        stored_keys: set[str] = set()
+        try:
+            if os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+                stored_keys = {
+                    str(p).strip().lower()
+                    for p in self.credential_store.list_providers()
+                    if str(p).strip().lower() not in _NON_AI_CREDENTIAL_KEYS
+                }
+        except Exception:
+            stored_keys = set()
+
+        ordered_slugs = [
+            p for p in dict.fromkeys([*configs.keys(), *sorted(stored_keys)])
+            if p and p not in {'test', 'off'} and p not in _NON_AI_CREDENTIAL_KEYS
+        ]
+        target_sel = (selected_slug or getattr(self, '_active_provider_slug', '') or '').strip().lower()
+        was_blocked = lw.blockSignals(True)
+        try:
+            lw.clear()
+            if not ordered_slugs:
+                empty_it = QListWidgetItem('No AI providers configured yet — select a provider below or click + New Profile…')
+                empty_it.setFlags(Qt.ItemFlag.NoItemFlags)
+                empty_it.setForeground(QColor('#8b949e'))
+                lw.addItem(empty_it)
+                return
+            sel_row = -1
+            for idx, slug in enumerate(ordered_slugs):
+                cfg = configs.get(slug, {}) if isinstance(configs.get(slug), dict) else {}
+                cat = PROVIDER_CATALOG.get(slug, {})
+                base_disp = str(cat.get('display_name') or slug.replace('_', ' ').title())
+                given = clean_given_name(cfg.get('given_name'))
+                title = f'{given} ({base_disp})' if (given and given.lower() != base_disp.lower()) else base_disp
+                base_url = str(cfg.get('base_url') or cat.get('default_base_url') or '').strip()
+                model = str(cfg.get('model') or cat.get('default_model') or '').strip() or '(default model)'
+                has_key = slug in stored_keys
+                is_local = is_local_or_lan_endpoint(slug, base_url)
+                use_or = bool(cfg.get('use_openrouter')) and not is_local
+                enabled = bool(cfg.get('enabled', has_key or is_local))
+                if is_local:
+                    route = 'Local / LAN'
+                elif use_or:
+                    route = 'OpenRouter'
+                elif has_key:
+                    route = 'Direct API'
+                else:
+                    route = 'No Key'
+                dot = '●' if enabled else '○'
+                state_txt = 'Active' if enabled else 'Inactive'
+                row_txt = f'{dot} {title}  —  {route}  ·  {model}  [{state_txt}]'
+                it = QListWidgetItem(provider_qicon(slug), row_txt)
+                it.setData(Qt.ItemDataRole.UserRole, slug)
+                if not enabled:
+                    it.setForeground(QColor('#8b949e'))
+                tip_parts = [f'Provider slug: {slug}', f'Status: {state_txt}', f'Route: {route}', f'Model: {model}']
+                if base_url:
+                    tip_parts.append(f'Endpoint: {base_url}')
+                it.setToolTip('\n'.join(tip_parts))
+                lw.addItem(it)
+                if slug == target_sel:
+                    sel_row = idx
+            if sel_row >= 0:
+                lw.setCurrentRow(sel_row)
+        finally:
+            lw.blockSignals(was_blocked)
+
+    def _on_configured_provider_item_clicked(self, item: QListWidgetItem):
+        if item is None:
+            return
+        slug = str(item.data(Qt.ItemDataRole.UserRole) or '').strip().lower()
+        if not slug:
+            return
+        combo = self.provider_combo
+        was_blocked = combo.blockSignals(True)
+        try:
+            idx = combo.findText(slug, Qt.MatchFlag.MatchFixedString)
+            if idx < 0:
+                combo.addItem(provider_qicon(slug), slug)
+                idx = combo.count() - 1
+            combo.setCurrentIndex(idx)
+            combo.setCurrentText(slug)
+        finally:
+            combo.blockSignals(was_blocked)
+        self._load_selected_provider(slug)
+
+    def _apply_live_fetched_models(self, expected_slug: str, models: list[str], *, auto: bool = False):
+        cur_slug = (getattr(self, '_active_provider_slug', '') or self.provider_combo.currentText()).strip().lower()
+        if not models or cur_slug != expected_slug or not hasattr(self, 'model_combo'):
+            return
+        cur_text = self.model_edit.text().strip()
+        switched = False
+        self._loading_provider_fields = True
+        try:
+            self.model_combo.clear()
+            for m in models:
+                self.model_combo.addItem(m)
+            if cur_text and cur_text in models:
+                self.model_combo.setCurrentText(cur_text)
+            else:
+                self.model_combo.setCurrentText(models[0])
+                switched = (models[0] != cur_text)
+        finally:
+            self._loading_provider_fields = False
+        if not auto or switched:
+            self._auto_save_current_provider()
+        if hasattr(self, 'auto_save_status_label'):
+            note = f' (switched to installed model {models[0]})' if switched else ''
+            self.auto_save_status_label.setText(
+                f'✓ Loaded {len(models)} live model(s) from {expected_slug.capitalize()}{note}'
+            )
+
+    def _start_background_model_fetch_if_local(self, slug: str, base_url: str):
+        if os.environ.get('QT_QPA_PLATFORM') == 'offscreen':
+            return
+        if not is_local_or_lan_endpoint(slug, base_url):
+            return
+        seq = int(getattr(self, '_local_model_fetch_seq', 0)) + 1
+        self._local_model_fetch_seq = seq
+
+        def _worker():
+            try:
+                from palace_config import fetch_live_provider_models
+                found = fetch_live_provider_models(slug, '', base_url)
+            except Exception:
+                found = []
+            if found:
+                def _deliver():
+                    if getattr(self, '_local_model_fetch_seq', 0) == seq:
+                        self._apply_live_fetched_models(slug, found, auto=True)
+                QTimer.singleShot(0, self, _deliver)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _fetch_live_models_for_current_provider(self):
         from palace_config import fetch_live_provider_models
@@ -10705,22 +11488,8 @@ class ManageAIsDialog(QDialog):
             except Exception:
                 key = ''
         models = fetch_live_provider_models(clean, key, self.base_url_edit.text().strip())
-        if models and hasattr(self, 'model_combo'):
-            cur_text = self.model_edit.text().strip()
-            self._loading_provider_fields = True
-            try:
-                self.model_combo.clear()
-                for m in models:
-                    self.model_combo.addItem(m)
-                if cur_text and cur_text in models:
-                    self.model_combo.setCurrentText(cur_text)
-                elif models:
-                    self.model_combo.setCurrentText(models[0])
-            finally:
-                self._loading_provider_fields = False
-            self._auto_save_current_provider()
-            if hasattr(self, 'auto_save_status_label'):
-                self.auto_save_status_label.setText(f'✓ Loaded {len(models)} live models from {clean.capitalize()} API')
+        if models:
+            self._apply_live_fetched_models(clean, models, auto=False)
 
     def _on_use_openrouter_toggled(self, checked: bool):
         if getattr(self, '_loading_provider_fields', False):
@@ -10769,7 +11538,11 @@ class ManageAIsDialog(QDialog):
             cat = PROVIDER_CATALOG.get(clean, {})
             self._active_provider_slug = clean
 
-            disp = cat.get('display_name', clean.capitalize())
+            disp = cat.get('display_name', clean.replace('_', ' ').title())
+            given_hdr = clean_given_name(cfg.get('given_name'))
+            if hasattr(self, 'editing_provider_label'):
+                hdr_txt = f'<b>{given_hdr}</b> <span style="color:#8b949e;">({disp} · {clean})</span>' if (given_hdr and given_hdr.lower() != disp.lower()) else f'<b>{disp}</b> <span style="color:#8b949e;">({clean})</span>'
+                self.editing_provider_label.setText(hdr_txt)
             billing = cat.get('billing_note', 'Custom OpenAI-compatible provider.')
             sugg = list(cat.get('suggested_models', []))
             or_sugg = list(cat.get('openrouter_suggested_models', []))
@@ -10788,14 +11561,14 @@ class ManageAIsDialog(QDialog):
             except Exception:
                 pass
 
-            default_en = bool(cfg.get('enabled', has_key))
+            eff_base_url = str(cfg.get('base_url') or cat.get('default_base_url') or '').strip()
+            is_local_lan = is_local_or_lan_endpoint(clean, eff_base_url)
+
+            default_en = bool(cfg.get('enabled', has_key or is_local_lan))
             self.enabled_check.setChecked(default_en)
             use_or_active = False
             if hasattr(self, 'use_openrouter_check'):
-                _cfg_base = str(cfg.get('base_url') or '').strip().lower()
-                show_or = (clean not in {'openrouter', 'ollama'}) and not any(
-                    h in _cfg_base for h in ('localhost', '127.0.0.1', '::1')
-                )
+                show_or = (clean != 'openrouter') and (not is_local_lan)
                 use_or_active = bool(cfg.get('use_openrouter', False)) if show_or else False
                 self.use_openrouter_check.setVisible(show_or)
                 self.use_openrouter_check.setChecked(use_or_active)
@@ -10841,15 +11614,21 @@ class ManageAIsDialog(QDialog):
             if hasattr(self, 'agent_role_edit'):
                 self.agent_role_edit.setPlainText(str(attr.get('role_attribution') or ''))
             if hasattr(self, 'adv_url_check'):
-                needs_url = clean not in PROVIDER_CATALOG or clean == 'ollama'
+                needs_url = clean not in PROVIDER_CATALOG or is_local_lan
                 self.adv_url_check.setChecked(needs_url)
             self.api_key_edit.clear()
             if has_key:
                 self.api_key_edit.setPlaceholderText('✓ Encrypted in Windows DPAPI Vault (paste new key to replace)')
+            elif is_local_lan:
+                self.api_key_edit.setPlaceholderText('Optional for Local / LAN Ollama (no API key required)')
             else:
                 self.api_key_edit.setPlaceholderText('Paste API key here — auto-saves & encrypts immediately')
         finally:
             self._loading_provider_fields = False
+        if hasattr(self, '_refresh_configured_providers_list'):
+            self._refresh_configured_providers_list(selected_slug=clean)
+        if is_local_lan:
+            self._start_background_model_fetch_if_local(clean, eff_base_url)
 
     def _persist_all_settings(self, *, show_warnings: bool = False) -> bool:
         name = self.provider_combo.currentText().strip().lower()
@@ -11118,6 +11897,8 @@ class ManageAIsDialog(QDialog):
 class PalaceWindow(QMainWindow):
     _cost_event_signal = Signal(object)
     _catalog_sync_done = Signal(object, bool)
+    _update_dl_progress = Signal(int, int)
+    _update_dl_finished = Signal(bool, str, str)
     _ui_call_signal = Signal(object)
     connectors_config_changed = Signal()
 
@@ -11144,6 +11925,7 @@ class PalaceWindow(QMainWindow):
         self.palace_factory = palace_factory or self._build_palace
         self.attachments = []
         self.worker = None
+        self._orphaned_workers: set[Any] = set()
         self.active_jobs: dict[int, dict[str, Any]] = {}
         self._next_parallel_job_id: int = 1
         self._target_steer_job_id: int | None = None
@@ -11165,11 +11947,29 @@ class PalaceWindow(QMainWindow):
         self._ephemeral_session_messages: dict[str, list[dict[str, Any]]] = {}
         self._running_automation_ids: set[str] = set()
         self._archived_expanded = False
+        if hasattr(self.store, 'get_sidebar_expansion'):
+            try:
+                _init_idle_exp, _init_proj_exp = self.store.get_sidebar_expansion()
+                self._idle_expanded = bool(_init_idle_exp)
+                self._expanded_project_ids = set(_init_proj_exp)
+            except Exception:
+                self._idle_expanded = False
+                self._expanded_project_ids = set()
+        else:
+            self._idle_expanded = False
+            self._expanded_project_ids = set()
         self._suppress_mail_auto_read = False
         self._background_delegated_from_voice = False
         self._talk_only_mode = False
-        self.active_voice_mode = 'full_conversation'
+        try:
+            from voice_service import load_voice_settings as _init_lvs
+            _init_vm = str(_init_lvs(self.config_path).get('speech_button_mode') or 'full_conversation').strip().lower()
+            self.active_voice_mode = _init_vm if _init_vm in {'full_conversation', 'auto_send_silent', 'input_only'} else 'full_conversation'
+        except Exception:
+            self.active_voice_mode = 'full_conversation'
         self._voice_input_clause_stack: list[str] = []
+        self._voice_input_heard_clauses: list[str] = []
+        self._last_skipped_voice_words: list[str] = []
         self._turn_silent_screen_only = False
         self._pending_workspace_actions = []
         self.last_answer = ''
@@ -11469,14 +12269,16 @@ class PalaceWindow(QMainWindow):
         self.profile_combo.hide()
         top_strip.addWidget(self.profile_combo)
 
-        self.update_available_btn = QPushButton('⬆ Update')
+        self.update_available_btn = QPushButton('⬆ Update Available')
         self.update_available_btn.setObjectName('updateAvailableButton')
         self.update_available_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.update_available_btn.setToolTip('A newer version of Fairybread is available — click for details and download')
+        self.update_available_btn.setToolTip('A newer version of Fairybread is available — click to install, reset, or recover')
+        self.update_available_btn.setMinimumHeight(28)
+        self.update_available_btn.setMinimumWidth(152)
         self.update_available_btn.setStyleSheet(
-            'QPushButton { background: #12281c; color: #3fb950; border: 1px solid #2ea043; '
-            'padding: 4px 8px; border-radius: 6px; font-weight: 700; font-size: 11.5px; } '
-            'QPushButton:hover { background: #193b28; color: #7ee787; border-color: #3fb950; }'
+            'QPushButton { background: #166534; color: #ffffff; border: 1.5px solid #22c55e; '
+            'padding: 4px 14px; border-radius: 7px; font-weight: 800; font-size: 12px; } '
+            'QPushButton:hover { background: #15803d; color: #ffffff; border-color: #4ade80; }'
         )
         self.update_available_btn.clicked.connect(self.show_update_available_dialog)
         self.update_available_btn.hide()
@@ -11864,6 +12666,18 @@ class PalaceWindow(QMainWindow):
         self._draft_choice_bar.hide()
         card_layout.addWidget(self._draft_choice_bar)
 
+        self.voice_heard_strip = QLabel('')
+        self.voice_heard_strip.setObjectName('voiceHeardStrip')
+        self.voice_heard_strip.setTextFormat(Qt.TextFormat.RichText)
+        self.voice_heard_strip.setWordWrap(True)
+        self.voice_heard_strip.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.voice_heard_strip.setStyleSheet(
+            'QLabel#voiceHeardStrip { background: #131822; color: #c9d1d9; border: 1px solid #262e3d; '
+            'border-radius: 6px; padding: 3px 8px; font-size: 11.5px; }'
+        )
+        self.voice_heard_strip.hide()
+        card_layout.addWidget(self.voice_heard_strip)
+
         self.composer = Composer(
             enter_to_send=bool(ui_cfg.get('enter_to_send', True)),
             spellcheck_enabled=bool(ui_cfg.get('spellcheck_enabled', True)),
@@ -11878,7 +12692,7 @@ class PalaceWindow(QMainWindow):
 
         # Single Decluttered Composer Toolbar Row (Design 1A Slim 22px Bar:
         # Left: [+] [{}] [↗] [N AIs ▾] [⚙ Options ▾] + Removable Override Chips
-        # Right (only when active/processing): [🧭 Steer ▾] [⚡ Parallel] · Always: [🎤] [|||✨ ▾] [↑])
+        # Right (only when active/processing): [🧭 Steer ▾] [⚡ Parallel] · Always: [↑] [🎙] [▾])
         controls = QHBoxLayout()
         controls.setContentsMargins(0, 2, 0, 0)
         controls.setSpacing(5)
@@ -11894,7 +12708,7 @@ class PalaceWindow(QMainWindow):
         self.slash_cmd_btn.setMinimumWidth(86)
         self.slash_cmd_btn.setFixedHeight(22)
         self.slash_cmd_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.slash_cmd_btn.setToolTip('Insert slash command switch (/autopatch, /restore, /code, /search, /searchm, /searchd, /tangent, /fullrender)')
+        self.slash_cmd_btn.setToolTip('Insert slash command switch (/restore, /code, /search, /searchm, /searchd, /tangent, /fullrender)')
         self.slash_cmd_btn.setStyleSheet(
             'QPushButton { background: #161b22; color: #8b949e; border: 1px solid #21262d; '
             'padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 600; } '
@@ -12141,20 +12955,12 @@ class PalaceWindow(QMainWindow):
         self.stop_button.hide()
         controls.addWidget(self.stop_button)
 
-        self.mic_button = QPushButton()
-        self.mic_button.setIcon(mic_qicon(False))
-        self.mic_button.setIconSize(QSize(15, 15))
-        self.mic_button.setCheckable(True)
-        self.mic_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.mic_button.setFixedSize(30, 30)
-        self.mic_button.setToolTip('Quick dictate into text box (or use Speech Mode selector ▾)')
-        self.mic_button.setStyleSheet(
-            'QPushButton { background: transparent; border: 1px solid transparent; border-radius: 15px; } '
-            'QPushButton:hover { background: #161b22; border-color: #30363d; } '
-            'QPushButton:checked { background: #2c1517; border: 1px solid #ef4444; }'
-        )
-        self.mic_button.toggled.connect(self._toggle_voice_dictation)
-        controls.addWidget(self.mic_button)
+        self.send_button = QPushButton('↑')
+        self.send_button.setObjectName('sendButton')
+        self.send_button.setToolTip('Send message (Enter)')
+        self.send_button.setFixedSize(30, 30)
+        self.send_button.clicked.connect(lambda _checked=False: self.send_message())
+        controls.addWidget(self.send_button)
 
         self._live_voice_idle_style = (
             'QPushButton { background: #d0d7de; border: 1px solid #d0d7de; border-radius: 15px; } '
@@ -12171,7 +12977,7 @@ class PalaceWindow(QMainWindow):
         self.live_voice_button.setCheckable(True)
         self.live_voice_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.live_voice_button.setFixedSize(30, 30)
-        self.live_voice_button.setToolTip('Start / stop Speech Mode for active Profile (right-click or click ▾ to expand Speech Modes)')
+        self.live_voice_button.setToolTip('Start / stop Speech Mode (click ▾ for Speak Only vs Full Conversation)')
         self.live_voice_button.setStyleSheet(self._live_voice_idle_style)
         self.live_voice_button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.live_voice_button.customContextMenuRequested.connect(lambda _p: self._show_speech_mode_menu())
@@ -12182,7 +12988,7 @@ class PalaceWindow(QMainWindow):
         self.speech_mode_expand_btn.setObjectName('speechModeExpandButton')
         self.speech_mode_expand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.speech_mode_expand_btn.setFixedSize(16, 22)
-        self.speech_mode_expand_btn.setToolTip('Expand Speech Mode options: 🎙️ Full Conversation vs 🎤 Voice Input Only (Stream to Box → Vocal Command)')
+        self.speech_mode_expand_btn.setToolTip('Speech Mode options: 🎙️ Full Conversation vs 🎤 Speak Only (No Voice Reply) & Skipped-Words Toggle (Ctrl+Alt+F)')
         self.speech_mode_expand_btn.setStyleSheet(
             'QPushButton { background: #161b22; color: #8b949e; border: 1px solid #21262d; '
             'border-radius: 5px; font-size: 10px; font-weight: 700; padding: 0px; } '
@@ -12190,13 +12996,6 @@ class PalaceWindow(QMainWindow):
         )
         self.speech_mode_expand_btn.clicked.connect(self._show_speech_mode_menu)
         controls.addWidget(self.speech_mode_expand_btn)
-
-        self.send_button = QPushButton('↑')
-        self.send_button.setObjectName('sendButton')
-        self.send_button.setToolTip('Send message (Enter)')
-        self.send_button.setFixedSize(30, 30)
-        self.send_button.clicked.connect(lambda _checked=False: self.send_message())
-        controls.addWidget(self.send_button)
         card_layout.addLayout(controls)
         normal_lay.addWidget(composer_card)
         self._refresh_permission_pill_text()
@@ -12684,7 +13483,7 @@ class PalaceWindow(QMainWindow):
             if enabled == 'inactive':
                 self.set_provider_status(name, 'Inactive', NEUTRAL_GREY, 'INACTIVE_IN_PROFILE: Loaded in background, click to activate.')
             else:
-                self.set_provider_status(name, 'Enabled' if enabled else 'Off', provider_color(name) if enabled else NEUTRAL_GREY)
+                self.set_provider_status(name, 'Enabled' if enabled else 'Inactive', provider_color(name) if enabled else NEUTRAL_GREY)
         self._relayout_agent_bar()
         self.providers_layout.addSpacing(10)
 
@@ -12849,6 +13648,7 @@ class PalaceWindow(QMainWindow):
         QShortcut(QKeySequence('Ctrl+O'), self, self.choose_files)
         QShortcut(QKeySequence('Ctrl+N'), self, self.new_conversation)
         QShortcut(QKeySequence('Escape'), self, self.stop_active_turn)
+        QShortcut(QKeySequence('Ctrl+Alt+F'), self, lambda: self._toggle_show_skipped_fillers())
         self.apply_theme(self.active_theme, render_chat=False)
         self._last_session_mtime = 0.0
         self.external_sync_timer = QTimer(self)
@@ -12870,12 +13670,24 @@ class PalaceWindow(QMainWindow):
         self._backfill_shared_memory_once()
         self._force_quit = False
         self._tray_hint_shown = False
+        self._update_ready_exe_path = ''
+        self._update_ready_version = ''
+        self._update_dl_in_progress = False
+        self._update_dl_cancel_event = None
+        self._update_dl_status_msg = ''
+        self._active_update_dialog_hooks = None
         self._catalog_sync_done.connect(self._apply_catalog_sync_result)
+        self._update_dl_progress.connect(self._on_update_download_progress)
+        self._update_dl_finished.connect(self._on_update_download_finished)
         self._ui_call_signal.connect(self._on_ui_call)
         self._refresh_busy_mode_controls()
+        self._catalog_periodic_timer = QTimer(self)
+        self._catalog_periodic_timer.setInterval(6 * 3600 * 1000)
+        self._catalog_periodic_timer.timeout.connect(lambda: self.check_for_updates_and_catalog(manual=False))
         if os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
             self._ensure_system_tray()
             QTimer.singleShot(1500, lambda: self.check_for_updates_and_catalog(manual=False))
+            self._catalog_periodic_timer.start()
             if self._should_auto_launch_setup_wizard(ui_cfg=ui_cfg, demo=demo):
                 QTimer.singleShot(600, self.open_setup_wizard)
         # Emit READY heartbeat inline so palace_watchdog.py's hardcoded 10s boot
@@ -13355,23 +14167,48 @@ class PalaceWindow(QMainWindow):
         self.audio_menu.clear()
         talk_active = bool(getattr(self, '_talk_only_mode', False))
         live_active = bool(hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())
+        cur_vmode = str(getattr(self, 'active_voice_mode', '') or 'full_conversation').strip().lower()
+        input_only_active = live_active and (cur_vmode in {'input_only', 'auto_send_silent'})
+        full_voice_active = talk_active or (live_active and not input_only_active)
         toggle_label = (
             '⏹  Stop Voice Mode (Currently ON)'
-            if (talk_active or live_active)
+            if full_voice_active
             else '▶  Start Voice Mode (Current Profile)'
         )
         talk_toggle_act = QAction(toggle_label, self.audio_menu)
         talk_toggle_act.setCheckable(True)
-        talk_toggle_act.setChecked(talk_active or live_active)
+        talk_toggle_act.setChecked(full_voice_active)
         talk_toggle_act.setToolTip('Start or stop live two-way voice conversation mode')
         talk_toggle_act.triggered.connect(
-            lambda checked=False, _was_on=(talk_active or live_active): self.stop_all_voice_modes(
+            lambda checked=False, _was_on=full_voice_active: self.stop_all_voice_modes(
                 notice='Voice Mode stopped.'
             )
             if (_was_on or not checked)
             else self._activate_talk_only_mode(auto_start_live_voice=True)
         )
         self.audio_menu.addAction(talk_toggle_act)
+
+        input_only_label = (
+            '⏹  Stop Voice Input Only (Currently ON)'
+            if input_only_active
+            else '🎤  Voice Input Only (Current Profile)'
+        )
+        input_only_act = QAction(input_only_label, self.audio_menu)
+        input_only_act.setCheckable(True)
+        input_only_act.setChecked(input_only_active)
+        input_only_act.setToolTip(
+            'Stream spoken words live into the input box using your current profile without switching profiles '
+            '(say a 2+ word vocal command like "Submit Query" to send)'
+        )
+        input_only_act.triggered.connect(
+            lambda checked=False, _was_on=input_only_active: self.stop_all_voice_modes(
+                exit_talk_only=True,
+                notice='Voice Input Only stopped.',
+            )
+            if (_was_on or not checked)
+            else self._activate_voice_input_only_mode(auto_start_live_voice=True)
+        )
+        self.audio_menu.addAction(input_only_act)
 
         open_win_act = QAction('◫  Open Visual Voice Window (Windowed)', self.audio_menu)
         open_win_act.setToolTip('Open the Visual Voice Window (Windowed by default) with Profile selector, On-the-Fly Agent switcher, and ⚙ Settings shortcut')
@@ -13450,7 +14287,7 @@ class PalaceWindow(QMainWindow):
         self.audio_menu.addAction(mute_act)
         self.audio_menu.addSeparator()
 
-        audio_opts_act = QAction('⚙ Voice Profiles, Thinking Slider & Squad Settings…', self.audio_menu)
+        audio_opts_act = QAction('⚙ Voice Profiles, Thinking Slider && Squad Settings…', self.audio_menu)
         audio_opts_act.setToolTip('Open Settings directly on Voice & Audio (Single-Agent Voice Profiles, Min–Max Thinking Slider, Conversation Memory Depth, and Multi-Agent Squads)')
         audio_opts_act.triggered.connect(lambda: self.open_manage_ais('Voice & Audio'))
         self.audio_menu.addAction(audio_opts_act)
@@ -14242,7 +15079,7 @@ class PalaceWindow(QMainWindow):
         if item is None:
             return
         raw_role = str(item.data(Qt.ItemDataRole.UserRole) or '')
-        if not raw_role or raw_role == 'archived_toggle':
+        if not raw_role or raw_role in {'archived_toggle', 'idle_more_toggle'} or raw_role.startswith('proj_more_toggle:'):
             return
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
@@ -14373,67 +15210,7 @@ class PalaceWindow(QMainWindow):
 
         menu.setToolTipsVisible(True)
         talk_active = bool(getattr(self, '_talk_only_mode', False))
-        live_active = bool(hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())
-        from palace_config import load_voice_profiles
-        from voice_service import load_voice_settings
-        v_cfg = load_voice_settings(self.config_path)
-        v_profiles = load_voice_profiles(self.config_path)
-        cur_v_prof = str(v_cfg.get('active_voice_profile') or 'moderate_chat')
-        multi_on = bool(v_cfg.get('multi_ai_voice_enabled', False))
 
-        voice_menu_title = (
-            '⏹  Voice Mode (Currently ON — Manage in Voice && Audio)'
-            if (talk_active or live_active)
-            else '🎙️  Voice Mode (Dedicated in Voice && Audio Menu →)'
-        )
-        voice_menu = menu.addMenu(voice_menu_title)
-        voice_menu.setToolTipsVisible(True)
-        if menu_style:
-            voice_menu.setStyleSheet(menu_style)
-        voice_root_act = voice_menu.menuAction()
-        voice_root_act.setCheckable(True)
-        voice_root_act.setChecked(talk_active or live_active)
-        voice_root_act.setToolTip(
-            'Voice Mode has its own clear section in the top Voice & Audio menu and Settings → Voice & Audio'
-        )
-
-        toggle_label = (
-            '⏹  Stop Voice Mode (Currently ON)'
-            if (talk_active or live_active)
-            else '▶  Start Voice Mode (Current Voice Profile)'
-        )
-        talk_toggle_act = QAction(toggle_label, voice_menu)
-        talk_toggle_act.setCheckable(True)
-        talk_toggle_act.setChecked(talk_active or live_active)
-        talk_toggle_act.triggered.connect(
-            lambda checked=False, _was_on=(talk_active or live_active): self.stop_all_voice_modes(
-                notice='Voice Mode stopped.'
-            )
-            if (_was_on or not checked)
-            else self._activate_talk_only_mode(auto_start_live_voice=True)
-        )
-        voice_menu.addAction(talk_toggle_act)
-
-        open_win_act = QAction('◫  Open Visual Voice Window (Windowed)', voice_menu)
-        open_win_act.triggered.connect(lambda: self._set_voice_avatar_mode('windowed', persist=True))
-        voice_menu.addAction(open_win_act)
-        voice_menu.addSeparator()
-
-        for vp_id, vp_meta in v_profiles.items():
-            vp_lbl = str(vp_meta.get('label') or vp_id)
-            p_act = QAction(_esc_amp(vp_lbl), voice_menu)
-            p_act.setCheckable(True)
-            p_act.setChecked((not multi_on) and (vp_id == cur_v_prof))
-            p_act.setToolTip(str(vp_meta.get('description') or 'Single-Agent Voice Profile'))
-            p_act.triggered.connect(lambda _c=False, pid=vp_id: self._activate_voice_profile(pid, auto_start_live_voice=True))
-            voice_menu.addAction(p_act)
-
-        voice_menu.addSeparator()
-        cust_v_act = QAction('⚙ Open Voice && Audio Settings (Profiles, Sliders && Squads)…', voice_menu)
-        cust_v_act.triggered.connect(lambda: self.open_manage_ais('Voice & Audio'))
-        voice_menu.addAction(cust_v_act)
-
-        menu.addSeparator()
         squads_hdr = QAction('Text Mode Profiles && AI Squads (Standard Chat)', menu)
         squads_hdr.setEnabled(False)
         menu.addAction(squads_hdr)
@@ -14453,8 +15230,41 @@ class PalaceWindow(QMainWindow):
                 if str(v.get('category') or '').strip().lower() != 'voice'
                 and k not in {'voice_1', 'voice_intermediate', 'voice_2'}
             ] or list(squad_dict.items())
+        cur_squad_norm = str(getattr(self, 'current_squad_label', '') or '').strip()
+        live_reg = self.registry.all() if hasattr(self, 'registry') and self.registry is not None else {}
+        is_offscreen_menu = os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
+        configured_menu_set: set[str] = {str(k).strip().lower() for k in live_reg.keys() if str(k).strip()}
+        for pname, pcfg in (configs or {}).items():
+            if not isinstance(pcfg, dict):
+                continue
+            pk = str(pname).strip().lower()
+            if is_local_or_lan_endpoint(pk, str(pcfg.get('base_url') or '')) and (
+                bool(pcfg.get('enabled')) or bool((pcfg.get('model') or '').strip()) or bool((pcfg.get('base_url') or '').strip())
+            ):
+                configured_menu_set.add(pk)
+            elif is_offscreen_menu and pk in prov_states and bool(pcfg.get('enabled')):
+                configured_menu_set.add(pk)
+        if is_offscreen_menu and not configured_menu_set:
+            configured_menu_set = {str(n).strip().lower() for n in all_names if prov_states.get(n) is True}
+        or_menu_enabled = False
+        if is_offscreen_menu:
+            or_cfg_m = (configs or {}).get('openrouter')
+            or_menu_enabled = isinstance(or_cfg_m, dict) and bool(or_cfg_m.get('enabled'))
+        else:
+            try:
+                from credential_store import CredentialStore as _CredStoreMenu
+                or_menu_enabled = bool((_CredStoreMenu().get_api_key('openrouter') or '').strip())
+            except Exception:
+                or_menu_enabled = False
+        try:
+            _gfx_m = load_graphics_settings(self.config_path)
+        except Exception:
+            _gfx_m = {}
+        img_comfy_ok = bool('comfyui' in str(_gfx_m.get('primary_image_engine') or '').lower() or str(_gfx_m.get('local_image_model') or '').strip())
+        vid_comfy_ok = bool(str(_gfx_m.get('local_video_model') or '').strip() or str(_gfx_m.get('local_video_workflow_path') or '').strip())
+
         for _sq_key, sq_val in shown_squads:
-            squad_title = str(sq_val.get('label') or _sq_key)
+            squad_title = combine_squad_icon_and_name(str(sq_val.get('icon') or ''), str(sq_val.get('label') or _sq_key))
             squad_title_menu = _esc_amp(squad_title)
             members = list(sq_val.get('providers') or [])
             default_delib = bool(sq_val.get('deliberate', True))
@@ -14468,55 +15278,41 @@ class PalaceWindow(QMainWindow):
             avail_members = [m for m in members if m in all_names] or members
             if 'anthropic' in avail_members and 'claude' in avail_members:
                 avail_members = [m for m in avail_members if m != 'claude']
-            sub = menu.addMenu(f'{squad_title_menu}')
-            sub.setToolTipsVisible(True)
-            if menu_style:
-                sub.setStyleSheet(menu_style)
-            joined_disp = ', '.join(_esc_amp(provider_display_name(m)) for m in avail_members)
+            use_vid_comfy = (_sq_key == 'video_studio') or ('video' in squad_title.lower())
+            rd = assess_squad_readiness(
+                sq_val,
+                configured_menu_set,
+                openrouter_enabled=or_menu_enabled,
+                local_comfyui_configured=(vid_comfy_ok if use_vid_comfy else img_comfy_ok),
+                slug=_sq_key,
+            )
+            ready_members = [m for m in avail_members if m in rd['ready']] or avail_members
             cap_note = f' [Max {max_cap}]' if max_cap > 0 else ''
             depth_note = ' [Deep 64K]' if sq_depth == 'deep' else (' [Extended]' if sq_depth == 'extended' else '')
-            all_act = QAction(f'All {squad_title_menu}{cap_note}{depth_note}: {joined_disp}', sub)
-            all_act.triggered.connect(
-                lambda _c=False, st=squad_title, ms=avail_members, dl=default_delib, dc=default_code, mc=max_cap, ov=sq_ov, cd=sq_depth, tp=sq_tp, vm=sq_vm, av=sq_auto_v:
-                self._apply_squad_preset(st, ms, deliberate=dl, palace_code=dc, max_ais=mc, model_overrides=ov, context_depth=cd, timing_profile=tp, voice_mode=vm, auto_start_voice=av)
-            )
-            sub.addAction(all_act)
-            talk_sq_act = QAction(f'🎙️ Full Conversation with {squad_title_menu} (Speak & Listen)', sub)
-            talk_sq_act.setToolTip(f'Activate {squad_title} and turn on Two-Way Voice Conversation')
-            talk_sq_act.triggered.connect(
-                lambda _c=False, st=squad_title, ms=avail_members, dl=default_delib, dc=default_code, mc=max_cap, ov=sq_ov, cd=sq_depth, tp=sq_tp:
-                self._apply_squad_preset(st, ms, deliberate=dl, palace_code=dc, max_ais=mc, model_overrides=ov, context_depth=cd, timing_profile=tp, voice_mode='full_conversation', auto_start_voice=True)
-            )
-            sub.addAction(talk_sq_act)
-            input_sq_act = QAction(f'🎤 Voice Input Only with {squad_title_menu} (Stream to Box → Say "Submit Query")', sub)
-            input_sq_act.setToolTip(f'Activate {squad_title} with Voice Input Only (words stream live to input box; say a 2+ word vocal command like "Submit Query" to send)')
-            input_sq_act.triggered.connect(
-                lambda _c=False, st=squad_title, ms=avail_members, dl=default_delib, dc=default_code, mc=max_cap, ov=sq_ov, cd=sq_depth, tp=sq_tp:
-                self._apply_squad_preset(st, ms, deliberate=dl, palace_code=dc, max_ais=mc, model_overrides=ov, context_depth=cd, timing_profile=tp, voice_mode='input_only', auto_start_voice=True)
-            )
-            sub.addAction(input_sq_act)
-            sub.addSeparator()
-            for m in avail_members:
-                single_ov = {m: sq_ov[m]} if m in sq_ov else {}
-                single_act = QAction(
-                    provider_qicon(m, checked=None),
-                    f'Only {_esc_amp(provider_display_name(m))} ({squad_title_menu})',
-                    sub,
-                )
-                single_act.triggered.connect(
-                    lambda _c=False, m_name=m, dc=default_code, sov=single_ov, cd=sq_depth, tp=sq_tp:
-                    self._apply_squad_preset(
-                        f'{provider_icon(m_name)} {provider_display_name(m_name)}',
-                        [m_name],
-                        deliberate=False,
-                        palace_code=dc,
-                        max_ais=1,
-                        model_overrides=sov,
-                        context_depth=cd,
-                        timing_profile=tp,
+            if rd['is_missing_required']:
+                sq_act = QAction(f'{squad_title_menu}  ⚠ Needs AI', menu)
+                sq_act.setToolTip(f'Missing required AIs — {rd["hint"]}. Click to open Settings → AI Providers.')
+                sq_act.triggered.connect(
+                    lambda _c=False, st=squad_title, h=rd['hint']: (
+                        self.show_notice(f'⚠ {st}: {h}'),
+                        self.open_manage_ais('AI Providers'),
                     )
                 )
-                sub.addAction(single_act)
+            else:
+                ready_plain = ', '.join(provider_display_name(m) for m in ready_members)
+                tip_txt = f'Activate {squad_title}{cap_note}{depth_note}: {ready_plain}'
+                if rd['missing']:
+                    miss_plain = ', '.join(provider_display_name(m) for m in rd['missing'][:4])
+                    tip_txt += f' (Optional not configured: {miss_plain})'
+                sq_act = QAction(squad_title_menu, menu)
+                sq_act.setCheckable(True)
+                sq_act.setChecked((not talk_active) and (cur_squad_norm == squad_title.strip()))
+                sq_act.setToolTip(tip_txt)
+                sq_act.triggered.connect(
+                    lambda _c=False, st=squad_title, ms=ready_members, dl=default_delib, dc=default_code, mc=max_cap, ov=sq_ov, cd=sq_depth, tp=sq_tp, vm=sq_vm, av=sq_auto_v:
+                    self._apply_squad_preset(st, ms, deliberate=dl, palace_code=dc, max_ais=mc, model_overrides=ov, context_depth=cd, timing_profile=tp, voice_mode=vm, auto_start_voice=av)
+                )
+            menu.addAction(sq_act)
 
         menu.addSeparator()
         council_hdr = QAction('Multi-AI Selection', menu)
@@ -14554,9 +15350,11 @@ class PalaceWindow(QMainWindow):
         live_reg = self.registry.all() if hasattr(self, 'registry') and self.registry is not None else {}
         for name in all_names:
             is_solo_selected = (not talk_active) and len(active_names_now) == 1 and active_names_now[0] == name
-            disp = _esc_amp(provider_display_name(name, config_path=self.config_path))
+            pcfg_menu = configs.get(name, {}) if isinstance(configs.get(name), dict) else {}
+            show_given = is_local_or_lan_endpoint(name, str(pcfg_menu.get('base_url') or '')) or (name not in PROVIDER_CATALOG)
+            disp = _esc_amp(provider_display_name(name, config_path=self.config_path, include_given_name=show_given))
             live_prov = live_reg.get(name)
-            raw_model_hint = str(getattr(live_prov, 'model', '') or configs.get(name, {}).get('model', '') or '').strip()
+            raw_model_hint = str(getattr(live_prov, 'model', '') or pcfg_menu.get('model', '') or '').strip()
             model_hint = _esc_amp(raw_model_hint)
             label_txt = f'  {disp}  ({model_hint})' if model_hint else f'  {disp}'
             act = QAction(provider_qicon(name, checked=True if is_solo_selected else None), label_txt, menu)
@@ -14904,7 +15702,12 @@ class PalaceWindow(QMainWindow):
 
     def _activate_talk_only_mode(self, auto_start_live_voice: bool = True):
         self._talk_only_mode = True
-        self.active_voice_mode = 'full_conversation'
+        try:
+            from voice_service import load_voice_settings as _init_lvs
+            _init_vm = str(_init_lvs(self.config_path).get('speech_button_mode') or 'full_conversation').strip().lower()
+            self.active_voice_mode = _init_vm if _init_vm in {'full_conversation', 'auto_send_silent', 'input_only'} else 'full_conversation'
+        except Exception:
+            self.active_voice_mode = 'full_conversation'
         if not self.current_squad_label:
             self.current_squad_label = '🎙️ Voice 1 — Light & Fast'
         if self.idle_switch_btn.isChecked():
@@ -14940,6 +15743,32 @@ class PalaceWindow(QMainWindow):
             and not self.live_voice_button.isChecked()
         ):
             self.live_voice_button.setChecked(True)
+
+    def _activate_voice_input_only_mode(self, auto_start_live_voice: bool = True):
+        from voice_service import get_voice_command_phrases_map, save_voice_settings
+
+        self.active_voice_mode = 'input_only'
+        self._talk_only_mode = False
+        save_voice_settings({'speech_button_mode': 'input_only'}, config_path=self.config_path)
+        for btn_attr in ('voice_brain_btn', 'voice_tts_btn', 'voice_avatar_btn'):
+            if hasattr(self, btn_attr):
+                getattr(self, btn_attr).hide()
+        self._update_ai_pill_text()
+        self._refresh_voice_bar_pills()
+        self._sync_composer_live_bar_visibility()
+        self._sync_voice_footer_state()
+        cmd_map = get_voice_command_phrases_map(self.config_path)
+        submit_examples = ', '.join(f'"{p}"' for p in (cmd_map.get('submit') or [])[:3]) or '"submit query", "send this now"'
+        notice_msg = f'🎤 Voice Input Only active — words stream live into the input box; say {submit_examples} to send.'
+        if (
+            auto_start_live_voice
+            and os.environ.get('QT_QPA_PLATFORM') != 'offscreen'
+            and hasattr(self, 'live_voice_button')
+            and not self.live_voice_button.isChecked()
+        ):
+            self.live_voice_button.setChecked(True)
+        else:
+            self.show_notice(notice_msg)
 
     def _exit_talk_only_mode(self, silent: bool = False, *, stop_voice: bool = True):
         if stop_voice:
@@ -16293,6 +17122,12 @@ class PalaceWindow(QMainWindow):
 
     @staticmethod
     def _format_human_agent_issue_tooltip(display_name: str, status: str, detail: str) -> str:
+        if status == 'Inactive':
+            return (
+                f'{display_name} — Inactive\n'
+                f'{display_name} is loaded and ready, currently turned OFF for this conversation.\n'
+                f'Click {display_name} here in the bottom Agents bar to turn it ON.'
+            )
         low = (detail or '').lower()
         if any(k in low for k in ('402', 'insufficient_quota', 'billing', 'budget', 'subscription', 'credit', 'balance', 'payment')) or status == 'No Plan':
             what = f'{display_name} requires an active billing plan, Experiment tier, or API budget.'
@@ -16336,7 +17171,18 @@ class PalaceWindow(QMainWindow):
             label.setParent(self.agent_chips_host)
         label.setVisible(True)
         icon = provider_icon(name)
-        display_name = provider_display_name(name, config_path=self.config_path)
+        _pcfg_bar = {}
+        try:
+            _pcfg_bar = load_provider_configs(self.config_path).get(name, {}) or {}
+        except Exception:
+            _pcfg_bar = {}
+        _is_custom_or_local = is_local_or_lan_endpoint(name, str(_pcfg_bar.get('base_url') or '')) or (name not in PROVIDER_CATALOG)
+        display_name = provider_display_name(
+            name,
+            config_path=self.config_path,
+            include_given_name=_is_custom_or_local,
+            include_provider_tag=False,
+        )
         fg = provider_color(name)
 
         if status in {'Enabled', 'Responded', 'Working'}:
@@ -17434,18 +18280,165 @@ class PalaceWindow(QMainWindow):
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _set_update_pill_state(self, text: str, *, style_kind: str = 'ready', tooltip: str = ''):
+        if not hasattr(self, 'update_available_btn'):
+            return
+        if style_kind == 'downloading':
+            css = (
+                'QPushButton { background: #0c4a6e; color: #ffffff; border: 1.5px solid #38bdf8; '
+                'padding: 4px 14px; border-radius: 7px; font-weight: 800; font-size: 12px; } '
+                'QPushButton:hover { background: #0369a1; color: #ffffff; border-color: #7dd3fc; }'
+            )
+        else:
+            css = (
+                'QPushButton { background: #166534; color: #ffffff; border: 1.5px solid #22c55e; '
+                'padding: 4px 14px; border-radius: 7px; font-weight: 800; font-size: 12px; } '
+                'QPushButton:hover { background: #15803d; color: #ffffff; border-color: #4ade80; }'
+            )
+        self.update_available_btn.setStyleSheet(css)
+        self.update_available_btn.setText(text)
+        fm_w = self.update_available_btn.fontMetrics().horizontalAdvance(text) + 34
+        self.update_available_btn.setMinimumWidth(max(152, int(len(text) * 7.4 + 34), fm_w))
+        if tooltip:
+            self.update_available_btn.setToolTip(tooltip)
+        self.update_available_btn.show()
+
+    def _start_background_update_download(self, info: dict | None = None, *, manual: bool = False):
+        import threading
+        from catalog_sync import download_and_verify_installer
+        from palace_config import get_palace_data_root
+
+        if bool(getattr(self, '_update_dl_in_progress', False)):
+            return
+        if not manual and (is_msix_packaged() or os.environ.get('QT_QPA_PLATFORM') == 'offscreen'):
+            return
+        data = dict(info or getattr(self, '_latest_catalog_info', {}) or {})
+        dl_url = str(data.get('download_url') or '').strip()
+        if not dl_url.startswith('https://'):
+            return
+        exp_sha = str(data.get('installer_sha256') or '').strip()
+        ver = str(data.get('latest_app_version') or '').lstrip('vV')
+        dest_dir = get_palace_data_root(self.config_path) / 'updates'
+        cancel_ev = threading.Event()
+        self._update_dl_cancel_event = cancel_ev
+        self._update_dl_in_progress = True
+        self._update_dl_status_msg = f'Downloading Fairybread v{ver} in the background…'
+        self._set_update_pill_state(
+            f'⬇ Downloading v{ver}…',
+            style_kind='downloading',
+            tooltip=f'Downloading & verifying Fairybread v{ver} in the background — click to view progress or options',
+        )
+        hooks = getattr(self, '_active_update_dialog_hooks', None)
+        if isinstance(hooks, dict) and callable(hooks.get('on_progress')):
+            try:
+                hooks['on_progress'](0, 0)
+            except Exception:
+                pass
+
+        def _dl_worker():
+            def _on_prog(done: int, total: int):
+                try:
+                    self._update_dl_progress.emit(int(done), int(total))
+                except RuntimeError:
+                    pass
+
+            try:
+                ok, msg, saved_path = download_and_verify_installer(
+                    dl_url,
+                    dest_dir,
+                    expected_sha256=exp_sha,
+                    timeout_sec=180.0,
+                    on_progress=_on_prog,
+                    cancel_event=cancel_ev,
+                )
+            except Exception as exc:
+                ok, msg, saved_path = False, f'Download failed: {exc}', None
+            try:
+                self._update_dl_finished.emit(bool(ok), str(msg), str(saved_path) if saved_path is not None else '')
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_dl_worker, daemon=True).start()
+
+    @Slot(int, int)
+    def _on_update_download_progress(self, done_bytes: int, total_bytes: int):
+        info = dict(getattr(self, '_latest_catalog_info', {}) or {})
+        ver = str(info.get('latest_app_version') or '').lstrip('vV')
+        if total_bytes > 0:
+            pct = min(100, max(0, int((done_bytes * 100) / total_bytes)))
+            self._set_update_pill_state(
+                f'⬇ Downloading v{ver} ({pct}%)',
+                style_kind='downloading',
+                tooltip=f'Downloading Fairybread v{ver} ({done_bytes / 1048576:.1f} / {total_bytes / 1048576:.1f} MB)',
+            )
+        hooks = getattr(self, '_active_update_dialog_hooks', None)
+        if isinstance(hooks, dict) and callable(hooks.get('on_progress')):
+            try:
+                hooks['on_progress'](done_bytes, total_bytes)
+            except Exception:
+                pass
+
+    @Slot(bool, str, str)
+    def _on_update_download_finished(self, ok: bool, msg: str, saved_path_str: str):
+        self._update_dl_in_progress = False
+        self._update_dl_status_msg = str(msg or '')
+        info = dict(getattr(self, '_latest_catalog_info', {}) or {})
+        ver = str(info.get('latest_app_version') or '').lstrip('vV')
+        summary = str(info.get('release_summary') or 'A newer Fairybread release is ready.').strip()
+        if ok and saved_path_str and Path(saved_path_str).is_file():
+            self._update_ready_exe_path = saved_path_str
+            self._update_ready_version = ver
+            self._set_update_pill_state(
+                f'🚀 Install v{ver} Ready',
+                style_kind='ready',
+                tooltip=f'Fairybread v{ver} downloaded & SHA-256 verified — click to install, reset, or open recovery options.\n{summary}',
+            )
+            if hasattr(self, 'status_label'):
+                self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+                self.status_label.setText(
+                    f'✓ Fairybread v{ver} downloaded & verified — click "🚀 Install v{ver} Ready" in the top bar.'
+                )
+        elif ver:
+            self._set_update_pill_state(
+                f'⬆ Update v{ver} Available',
+                style_kind='available',
+                tooltip=f'Fairybread v{ver} available — click to download, install, or open recovery options.\n{summary}',
+            )
+        hooks = getattr(self, '_active_update_dialog_hooks', None)
+        if isinstance(hooks, dict) and callable(hooks.get('on_finished')):
+            try:
+                hooks['on_finished'](bool(ok), str(msg), str(saved_path_str))
+            except Exception:
+                pass
+
     @Slot(object, bool)
     def _apply_catalog_sync_result(self, res: dict, manual: bool = False):
         data = dict(res or {})
         self._latest_catalog_info = data
         if data.get('update_available'):
             ver = str(data.get('latest_app_version') or '').lstrip('vV')
-            txt = f'⬆ v{ver} — Update'
-            self.update_available_btn.setText(txt)
-            self.update_available_btn.setMinimumWidth(max(118, int(len(txt) * 6.5 + 18)))
             summary = str(data.get('release_summary') or 'A newer Fairybread release is available.').strip()
-            self.update_available_btn.setToolTip(f'Fairybread v{ver} available — click to download.\n{summary}')
-            self.update_available_btn.show()
+            dl_url = str(data.get('download_url') or '').strip()
+            ready_path = str(getattr(self, '_update_ready_exe_path', '') or '')
+            already_ready = (
+                bool(ready_path)
+                and getattr(self, '_update_ready_version', '') == ver
+                and Path(ready_path).is_file()
+            )
+            if already_ready:
+                self._set_update_pill_state(
+                    f'🚀 Install v{ver} Ready',
+                    style_kind='ready',
+                    tooltip=f'Fairybread v{ver} downloaded & SHA-256 verified — click to install.\n{summary}',
+                )
+            elif not getattr(self, '_update_dl_in_progress', False):
+                self._set_update_pill_state(
+                    f'⬆ Update v{ver} Available',
+                    style_kind='available',
+                    tooltip=f'Fairybread v{ver} available — click to install, reset, or recover.\n{summary}',
+                )
+                if dl_url.lower().endswith('.exe') and dl_url.startswith('https://'):
+                    self._start_background_update_download(data, manual=False)
         else:
             self.update_available_btn.hide()
 
@@ -17466,9 +18459,9 @@ class PalaceWindow(QMainWindow):
                     msg += f"\n\nNote: Could not reach update feed right now ({err}); using bundled/cached defaults."
                 QMessageBox.information(self, 'Updates & Model Catalog', msg)
 
-    def show_update_available_dialog(self):
-        from catalog_sync import DEFAULT_RELEASES_URL, download_and_verify_installer
-        from palace_config import FAIRYBREAD_VERSION
+    def _build_update_available_dialog(self) -> tuple[QDialog, dict]:
+        from catalog_sync import DEFAULT_RELEASES_URL
+        from palace_config import FAIRYBREAD_VERSION, restore_default_settings
 
         info = dict(getattr(self, '_latest_catalog_info', {}) or {})
         latest_ver = str(info.get('latest_app_version') or FAIRYBREAD_VERSION).lstrip('vV')
@@ -17476,19 +18469,18 @@ class PalaceWindow(QMainWindow):
         summary = str(info.get('release_summary') or 'Newer version available on GitHub Releases.').strip()
         dl_url = str(info.get('download_url') or '').strip()
         rel_url = str(info.get('release_page_url') or DEFAULT_RELEASES_URL).strip()
-        exp_sha = str(info.get('installer_sha256') or '').strip()
 
         dlg = QDialog(self)
         _apply_windows_dialog_flags(dlg, resizable=False)
-        dlg.setWindowTitle('Fairybread Update Available')
-        dlg.resize(520, 320)
+        dlg.setWindowTitle('Fairybread Update & Recovery')
+        dlg.resize(650, 620)
         lay = QVBoxLayout(dlg)
         lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(10)
 
         hdr = QLabel(f'<b>⬆ Fairybread v{html.escape(latest_ver)} Available</b> (installed: v{html.escape(cur_ver)})')
         hdr.setTextFormat(Qt.TextFormat.RichText)
-        hdr.setStyleSheet('font-size: 14.5px; color: #f0f6fc;')
+        hdr.setStyleSheet('font-size: 15px; color: #f0f6fc;')
         lay.addWidget(hdr)
 
         notes_lbl = QLabel(html.escape(summary).replace('\n', '<br>'))
@@ -17496,114 +18488,261 @@ class PalaceWindow(QMainWindow):
         notes_lbl.setWordWrap(True)
         notes_lbl.setStyleSheet(
             'background:#131720; color:#c9d1d9; border:1px solid #262c3a; '
-            'border-radius:8px; padding:12px; font-size:12.5px;'
+            'border-radius:8px; padding:10px 12px; font-size:12.5px;'
         )
-        lay.addWidget(notes_lbl, 1)
+        lay.addWidget(notes_lbl)
 
         dl_status = QLabel('')
         dl_status.setWordWrap(True)
         dl_status.setStyleSheet('font-size: 12px; color: #8b949e;')
         lay.addWidget(dl_status)
 
+        dl_progress_bar = QProgressBar()
+        dl_progress_bar.setRange(0, 100)
+        dl_progress_bar.setTextVisible(True)
+        dl_progress_bar.setStyleSheet(
+            'QProgressBar { background:#0d1117; border:1px solid #30363d; border-radius:6px; '
+            'height:18px; text-align:center; color:#e6edf3; font-size:11px; font-weight:700; } '
+            'QProgressBar::chunk { background:#22c55e; border-radius:5px; }'
+        )
+        dl_progress_bar.hide()
+        lay.addWidget(dl_progress_bar)
+
+        mode_box = QGroupBox('Install Mode')
+        mode_lay = QVBoxLayout(mode_box)
+        mode_lay.setSpacing(6)
+        mode_group = QButtonGroup(dlg)
+
+        radio_standard = QRadioButton('🚀 Standard Update (Recommended — Preserve Everything)')
+        radio_standard.setChecked(True)
+        std_hint = QLabel('    Preserves all settings, encrypted API keys, custom squads, and Memory Palace; updates binaries and hot-reboots.')
+        std_hint.setWordWrap(True)
+        std_hint.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding)
+        std_hint.setStyleSheet('color:#8b949e; font-size:11.5px; margin-bottom:2px;')
+
+        radio_reset_update = QRadioButton('↺ Update && Restore Default Settings')
+        rst_hint = QLabel('    Saves an automatic JSON backup, resets settings to factory defaults (API keys & Memory Palace stay safe), updates, and relaunches.')
+        rst_hint.setWordWrap(True)
+        rst_hint.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding)
+        rst_hint.setStyleSheet('color:#8b949e; font-size:11.5px; margin-bottom:2px;')
+
+        radio_clean_reinstall = QRadioButton('✨ Complete New Installation (Clean Reinstall)')
+        cln_hint = QLabel('    Opens Setup pre-selected on Clean Reinstall to replace all program binaries cleanly (API keys & Memory Palace in AppData remain safe).')
+        cln_hint.setWordWrap(True)
+        cln_hint.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding)
+        cln_hint.setStyleSheet('color:#8b949e; font-size:11.5px; margin-bottom:2px;')
+
+        clean_reset_settings_chk = QCheckBox('Also reset Fairybread settings to factory defaults before reinstalling')
+        clean_reset_settings_chk.setChecked(False)
+        clean_reset_settings_chk.setEnabled(False)
+        clean_reset_settings_chk.setStyleSheet('margin-left: 20px; color: #c9d1d9;')
+        radio_clean_reinstall.toggled.connect(clean_reset_settings_chk.setEnabled)
+
+        mode_group.addButton(radio_standard, 0)
+        mode_group.addButton(radio_reset_update, 1)
+        mode_group.addButton(radio_clean_reinstall, 2)
+        mode_lay.addWidget(radio_standard)
+        mode_lay.addWidget(std_hint)
+        mode_lay.addWidget(radio_reset_update)
+        mode_lay.addWidget(rst_hint)
+        mode_lay.addWidget(radio_clean_reinstall)
+        mode_lay.addWidget(cln_hint)
+        mode_lay.addWidget(clean_reset_settings_chk)
+        lay.addWidget(mode_box)
+
+        rec_box = QGroupBox('Recovery && Safety Options (Optional Before Updating)')
+        rec_row = QHBoxLayout(rec_box)
+        rec_row.setSpacing(8)
+        rec_reset_btn = QPushButton('↺ Reset Settings…')
+        rec_reset_btn.setToolTip('Open Restore Default Settings with automatic backup and optional exclusion/bridge options')
+        rec_theme_btn = QPushButton('🎨 Safe Theme Reset')
+        rec_theme_btn.setToolTip('Immediately reset appearance back to Midnight Dark without resetting other preferences')
+        rec_backup_btn = QPushButton('💾 Backup && Restore…')
+        rec_backup_btn.setToolTip('Open Storage & Backups to export an AES-256 encrypted backup before updating')
+        rec_row.addWidget(rec_reset_btn)
+        rec_row.addWidget(rec_theme_btn)
+        rec_row.addWidget(rec_backup_btn)
+        rec_row.addStretch()
+        lay.addWidget(rec_box)
+
         btn_row = QHBoxLayout()
-        dl_btn = QPushButton('⬇ Download && Verify Installer')
-        dl_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        dl_btn.setToolTip('Download verified installer archive to your Downloads folder')
-        dl_btn.setStyleSheet(
-            'QPushButton { background:#238636; color:#ffffff; border:none; '
-            'padding:7px 12px; border-radius:6px; font-weight:700; }'
+        primary_btn = QPushButton('⬇ Download && Verify Update')
+        primary_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        primary_btn.setStyleSheet(
+            'QPushButton { background:#166534; color:#ffffff; border:1px solid #22c55e; '
+            'padding:8px 14px; border-radius:6px; font-weight:800; }'
         )
-        install_now_btn = QPushButton('🚀 Install Update && Hot-Reboot Now')
-        install_now_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        install_now_btn.setToolTip('Update Fairybread binaries cleanly without touching API keys or memory, and relaunch automatically')
-        install_now_btn.setStyleSheet(
-            'QPushButton { background:#1f6feb; color:#ffffff; border:none; '
-            'padding:7px 12px; border-radius:6px; font-weight:700; }'
-        )
-        install_now_btn.hide()
-        open_installer_btn = QPushButton('⚙ Open Full Installer')
-        open_installer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        open_installer_btn.setToolTip('Launch the interactive Setup wizard (Update only / Reinstall clean copy / Source code / Uninstall)')
-        open_installer_btn.hide()
-        rel_btn = QPushButton('🌐 Open Release Page')
+        rel_btn = QPushButton('🌐 Release Page')
         rel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         skip_btn = QPushButton('Skip This Version')
-        close_btn = QPushButton('Close')
-        btn_row.addWidget(dl_btn)
-        btn_row.addWidget(install_now_btn)
-        btn_row.addWidget(open_installer_btn)
+        close_btn = QPushButton('Later')
+        btn_row.addWidget(primary_btn)
         btn_row.addWidget(rel_btn)
         btn_row.addWidget(skip_btn)
         btn_row.addStretch()
         btn_row.addWidget(close_btn)
         lay.addLayout(btn_row)
 
-        downloaded_exe: list[Path | None] = [None]
+        def _ready_exe() -> Path | None:
+            p_str = str(getattr(self, '_update_ready_exe_path', '') or '')
+            p = Path(p_str) if p_str else None
+            if p is not None and getattr(self, '_update_ready_version', '') == latest_ver and p.is_file():
+                return p
+            return None
 
-        def _do_download():
-            if not dl_url:
-                webbrowser.open(rel_url)
-                dl_status.setText(f'Opened release page in browser: {rel_url}')
-                return
-            dl_btn.setEnabled(False)
-            dl_status.setStyleSheet('font-size: 12px; color: #58a6ff;')
-            dl_status.setText('Downloading installer archive to Downloads folder & verifying SHA-256…')
-            QApplication.processEvents()
-            ok, msg, saved_path = download_and_verify_installer(
-                dl_url,
-                Path.home() / 'Downloads',
-                expected_sha256=exp_sha,
-            )
-            dl_btn.setEnabled(True)
-            dl_status.setStyleSheet(f'font-size: 12px; color: {"#22c55e" if ok else "#f85149"};')
-            dl_status.setText(f'{"✓" if ok else "⚠"} {msg}')
-            if ok and saved_path is not None:
-                if saved_path.suffix.lower() == '.exe' and saved_path.is_file():
-                    downloaded_exe[0] = saved_path
-                    install_now_btn.show()
-                    open_installer_btn.show()
-                elif hasattr(os, 'startfile'):
-                    try:
-                        os.startfile(str(saved_path.parent))
-                    except OSError:
-                        pass
+        def _refresh_dl_ui(done_bytes: int = 0, total_bytes: int = 0, *, finished_ok: bool | None = None, msg_override: str = ''):
+            exe_ready = _ready_exe()
+            if exe_ready is not None:
+                dl_progress_bar.setRange(0, 100)
+                dl_progress_bar.setValue(100)
+                dl_progress_bar.show()
+                dl_status.setStyleSheet('font-size: 12px; color: #22c55e;')
+                dl_status.setText(msg_override or f'✓ Verified v{latest_ver} installer ready: {exe_ready.name}')
+                primary_btn.setText('🚀 Install Update Now')
+                primary_btn.setEnabled(True)
+                primary_btn.setStyleSheet(
+                    'QPushButton { background:#1f6feb; color:#ffffff; border:1px solid #58a6ff; '
+                    'padding:8px 14px; border-radius:6px; font-weight:800; }'
+                )
+            elif bool(getattr(self, '_update_dl_in_progress', False)):
+                dl_progress_bar.show()
+                if total_bytes > 0:
+                    pct = min(100, max(0, int((done_bytes * 100) / total_bytes)))
+                    dl_progress_bar.setRange(0, 100)
+                    dl_progress_bar.setValue(pct)
+                    dl_status.setText(f'Downloading v{latest_ver} & verifying SHA-256… {pct}% ({done_bytes / 1048576:.1f} / {total_bytes / 1048576:.1f} MB)')
+                else:
+                    dl_progress_bar.setRange(0, 0)
+                    dl_status.setText(f'Downloading v{latest_ver} in the background…')
+                dl_status.setStyleSheet('font-size: 12px; color: #58a6ff;')
+                primary_btn.setText('⬇ Downloading…')
+                primary_btn.setEnabled(False)
+            else:
+                dl_progress_bar.hide()
+                if finished_ok is False:
+                    dl_status.setStyleSheet('font-size: 12px; color: #f85149;')
+                    dl_status.setText(f'⚠ {msg_override or getattr(self, "_update_dl_status_msg", "Download failed.")}')
+                else:
+                    dl_status.setStyleSheet('font-size: 12px; color: #8b949e;')
+                    dl_status.setText(
+                        'Ready to download and SHA-256 verify installer in the background.'
+                        if dl_url
+                        else 'Open GitHub Releases to download the latest installer.'
+                    )
+                primary_btn.setText('⬇ Download && Verify Update' if dl_url else '🌐 Open Release Page')
+                primary_btn.setEnabled(True)
+                primary_btn.setStyleSheet(
+                    'QPushButton { background:#166534; color:#ffffff; border:1px solid #22c55e; '
+                    'padding:8px 14px; border-radius:6px; font-weight:800; }'
+                )
 
-        def _do_install_hot_reboot():
-            exe_p = downloaded_exe[0]
-            if exe_p is None or not exe_p.is_file():
+        def _do_primary():
+            exe_p = _ready_exe()
+            if exe_p is None:
+                if not dl_url:
+                    webbrowser.open(rel_url)
+                    dl_status.setText(f'Opened release page: {rel_url}')
+                    return
+                self._start_background_update_download(info, manual=True)
+                _refresh_dl_ui()
                 return
+
+            mode = mode_group.checkedId()
+            if mode == 1:
+                ans = QMessageBox.question(
+                    dlg,
+                    'Update & Restore Default Settings',
+                    'Reset Fairybread settings to factory defaults and install the update?\n\n'
+                    'An automatic JSON backup is saved first, and your API keys and Memory Palace are kept safe.',
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Yes,
+                )
+                if ans != QMessageBox.StandardButton.Yes:
+                    return
+                restore_default_settings(self.config_path)
+                launch_args = [str(exe_p), '/SILENT', '/UPDATEONLY', '/NORESTART']
+            elif mode == 2:
+                if clean_reset_settings_chk.isChecked():
+                    ans = QMessageBox.question(
+                        dlg,
+                        'Clean Reinstall & Reset Settings',
+                        'Reset Fairybread settings to factory defaults and launch Clean Reinstall?\n\n'
+                        'An automatic JSON backup is saved first, and your API keys and Memory Palace in AppData stay safe.',
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                        QMessageBox.StandardButton.Yes,
+                    )
+                    if ans != QMessageBox.StandardButton.Yes:
+                        return
+                    restore_default_settings(self.config_path)
+                launch_args = [str(exe_p), '/REINSTALL']
+            else:
+                launch_args = [str(exe_p), '/SILENT', '/UPDATEONLY', '/NORESTART']
+
             try:
-                subprocess.Popen([str(exe_p), '/SILENT', '/UPDATEONLY', '/NORESTART'])
+                subprocess.Popen(launch_args)
             except Exception as exc:
                 dl_status.setStyleSheet('font-size: 12px; color: #f85149;')
-                dl_status.setText(f'⚠ Could not launch updater: {exc}')
+                dl_status.setText(f'⚠ Could not launch installer: {exc}')
                 return
             self._force_quit = True
             dlg.accept()
             QTimer.singleShot(50, self.exit_application)
 
-        def _do_open_full_installer():
-            exe_p = downloaded_exe[0]
-            if exe_p is None or not exe_p.is_file():
-                return
-            try:
-                subprocess.Popen([str(exe_p)])
-            except Exception as exc:
-                dl_status.setStyleSheet('font-size: 12px; color: #f85149;')
-                dl_status.setText(f'⚠ Could not launch installer: {exc}')
+        def _do_rec_reset():
+            rdlg = RestoreDefaultSettingsDialog(dlg, config_path=self.config_path)
+            if rdlg.exec() == QDialog.DialogCode.Accepted:
+                self._reload_all_ui_after_settings_change('✓ Settings reset to defaults (backup saved).')
+                dl_status.setStyleSheet('font-size: 12px; color: #22c55e;')
+                dl_status.setText('✓ Settings reset to factory defaults (automatic JSON backup saved).')
+
+        def _do_rec_theme():
+            save_ui_settings({'theme': 'dark'}, config_path=self.config_path)
+            self.apply_theme('dark', render_chat=True)
+            dl_status.setStyleSheet('font-size: 12px; color: #22c55e;')
+            dl_status.setText('✓ Theme reset to factory Midnight Dark.')
+
+        def _do_rec_backup():
+            dlg.accept()
+            self.open_manage_ais('Backup & Restore')
 
         def _do_skip():
             save_ui_settings({'dismissed_update_version': latest_ver}, config_path=self.config_path)
             self.update_available_btn.hide()
             dlg.accept()
 
-        dl_btn.clicked.connect(_do_download)
-        install_now_btn.clicked.connect(_do_install_hot_reboot)
-        open_installer_btn.clicked.connect(_do_open_full_installer)
+        primary_btn.clicked.connect(_do_primary)
+        rec_reset_btn.clicked.connect(_do_rec_reset)
+        rec_theme_btn.clicked.connect(_do_rec_theme)
+        rec_backup_btn.clicked.connect(_do_rec_backup)
         rel_btn.clicked.connect(lambda: webbrowser.open(rel_url))
         skip_btn.clicked.connect(_do_skip)
         close_btn.clicked.connect(dlg.reject)
-        dlg.exec()
+
+        _refresh_dl_ui()
+        hooks = {
+            'dlg': dlg,
+            'dl_status': dl_status,
+            'dl_progress_bar': dl_progress_bar,
+            'primary_btn': primary_btn,
+            'radio_standard': radio_standard,
+            'radio_reset_update': radio_reset_update,
+            'radio_clean_reinstall': radio_clean_reinstall,
+            'clean_reset_settings_chk': clean_reset_settings_chk,
+            'rec_reset_btn': rec_reset_btn,
+            'rec_theme_btn': rec_theme_btn,
+            'rec_backup_btn': rec_backup_btn,
+            'on_progress': lambda done, tot: _refresh_dl_ui(done, tot),
+            'on_finished': lambda ok, msg, _p: _refresh_dl_ui(finished_ok=ok, msg_override=msg),
+        }
+        return dlg, hooks
+
+    def show_update_available_dialog(self):
+        dlg, hooks = self._build_update_available_dialog()
+        self._active_update_dialog_hooks = hooks
+        try:
+            dlg.exec()
+        finally:
+            self._active_update_dialog_hooks = None
 
     def _refresh_permission_pill_text(self):
         if not hasattr(self, 'permission_pill_btn'):
@@ -18204,7 +19343,7 @@ class PalaceWindow(QMainWindow):
 
             talk_active = bool(getattr(self, '_talk_only_mode', False)) or (
                 bool(hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())
-                and str(getattr(self, 'active_voice_mode', 'full_conversation')) != 'input_only'
+                and str(getattr(self, 'active_voice_mode', 'full_conversation')) not in {'input_only', 'auto_send_silent'}
             )
             self.chat_model_control_btn.setVisible(talk_active)
             if hasattr(self, 'voice_brain_btn'):
@@ -18940,7 +20079,69 @@ class PalaceWindow(QMainWindow):
                 _add_session_row(s, indented=False, project_tag=ptag, promoted_status=bool(ptag))
                 placed_sids.add(sid_s)
 
-        # 3. Projects (remaining idle/read conversations per Project folder)
+        _SIDEBAR_COLLAPSE_LIMIT = 5
+
+        def _add_more_toggle_row(
+            label: str,
+            toggle_key: str,
+            *,
+            expanded: bool,
+            hidden_count: int,
+            indented: bool,
+        ) -> None:
+            t_item = QListWidgetItem(label)
+            t_item.setData(Qt.ItemDataRole.UserRole, toggle_key)
+            t_item.setData(
+                SIDEBAR_META_ROLE,
+                {
+                    'kind': 'more_toggle',
+                    'id': toggle_key,
+                    'title': label,
+                    'expanded': bool(expanded),
+                    'hidden_count': int(hidden_count),
+                    'indented': bool(indented),
+                },
+            )
+            t_item.setSizeHint(QSize(0, 24))
+            t_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            if expanded:
+                t_item.setToolTip('Collapse to 5 most recent conversations')
+            else:
+                noun = 'conversation' if hidden_count == 1 else 'conversations'
+                t_item.setToolTip(f'Show {hidden_count} more {noun}')
+            self.session_list.addItem(t_item)
+
+        def _populate_collapsible_rows(
+            rows: list[dict],
+            *,
+            expanded: bool,
+            toggle_key: str,
+            indented: bool,
+        ) -> None:
+            if len(rows) <= _SIDEBAR_COLLAPSE_LIMIT:
+                for s in rows:
+                    _add_session_row(s, indented=indented)
+                return
+            if expanded:
+                for s in rows:
+                    _add_session_row(s, indented=indented)
+                lbl = '  Show Less' if indented else 'Show Less'
+                _add_more_toggle_row(lbl, toggle_key, expanded=True, hidden_count=0, indented=indented)
+                return
+            for s in rows[:_SIDEBAR_COLLAPSE_LIMIT]:
+                _add_session_row(s, indented=indented)
+            active_hidden = next((s for s in rows[_SIDEBAR_COLLAPSE_LIMIT:] if s.get('id') == self.session_id), None)
+            if active_hidden is not None:
+                _add_session_row(active_hidden, indented=indented)
+                hidden_count = len(rows) - _SIDEBAR_COLLAPSE_LIMIT - 1
+            else:
+                hidden_count = len(rows) - _SIDEBAR_COLLAPSE_LIMIT
+            if hidden_count > 0:
+                lbl = f'  Show {hidden_count} More' if indented else f'Show {hidden_count} More'
+                _add_more_toggle_row(lbl, toggle_key, expanded=False, hidden_count=hidden_count, indented=indented)
+
+        # 3. Projects (remaining idle/read conversations per Project folder, capped at 5 by default)
+        expanded_proj_ids = getattr(self, '_expanded_project_ids', set())
         if projects:
             for proj in projects:
                 pid = proj['id']
@@ -18987,20 +20188,28 @@ class PalaceWindow(QMainWindow):
                     empty_row.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsDropEnabled)
                     self.session_list.addItem(empty_row)
                 else:
-                    for s in proj_idle_sessions:
-                        _add_session_row(s, indented=True)
-                        placed_sids.add(str(s.get('id') or ''))
+                    _populate_collapsible_rows(
+                        proj_idle_sessions,
+                        expanded=(pid in expanded_proj_ids),
+                        toggle_key=f'proj_more_toggle:{pid}',
+                        indented=True,
+                    )
+                    placed_sids.update(str(s.get('id') or '') for s in proj_idle_sessions)
 
-        # 4. Idle (always visible — standalone non-project threads not in Running/Unread)
+        # 4. Idle (always visible — standalone non-project threads not in Running/Unread, capped at 5 by default)
         self.session_list.addItem(_make_status_hdr('Idle', 'proj:', drop_enabled=True))
         idle_rows = [
             s for s in active_sessions
             if str(s.get('id') or '') not in placed_sids and (not projects or not s.get('project_id'))
         ]
         if idle_rows:
-            for s in idle_rows:
-                _add_session_row(s, indented=False)
-                placed_sids.add(str(s.get('id') or ''))
+            _populate_collapsible_rows(
+                idle_rows,
+                expanded=bool(getattr(self, '_idle_expanded', False)),
+                toggle_key='idle_more_toggle',
+                indented=False,
+            )
+            placed_sids.update(str(s.get('id') or '') for s in idle_rows)
         else:
             empty_idle = QListWidgetItem('No idle conversations')
             empty_idle.setData(Qt.ItemDataRole.UserRole, 'proj:')
@@ -19237,7 +20446,7 @@ class PalaceWindow(QMainWindow):
                 elif en is True:
                     self.set_provider_status(name, 'Enabled', provider_color(name))
                 else:
-                    self.set_provider_status(name, 'Off', '#6e7681')
+                    self.set_provider_status(name, 'Inactive', NEUTRAL_GREY, 'Inactive — click to activate for this discussion')
         self._relayout_agent_bar()
 
     @Slot()
@@ -19581,13 +20790,13 @@ class PalaceWindow(QMainWindow):
             badge_mode = 'barge'
         elif self.worker is not None:
             new_txt = f'🎙 {lvl:2d}%'
-            badge_mode = 'active_green' if (speech_detected or lvl >= 8) else 'idle_blue'
+            badge_mode = 'active_green' if speech_detected else 'idle_blue'
         else:
             is_live = hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked()
             mode_tag = 'Listening' if is_live else 'Dictating'
-            hint = '✓' if speech_detected or lvl >= 8 else mode_tag
+            hint = '✓ Hearing speech' if speech_detected else mode_tag
             new_txt = f'🎙 {bars} {lvl:2d}% · {hint}'
-            badge_mode = 'active_green' if (speech_detected or lvl >= 8) else 'idle_blue'
+            badge_mode = 'active_green' if speech_detected else 'idle_blue'
 
         if self.voice_level_badge.text() != new_txt:
             self.voice_level_badge.setText(new_txt)
@@ -20048,11 +21257,9 @@ class PalaceWindow(QMainWindow):
             if hasattr(self, '_live_voice_idle_style'):
                 self.live_voice_button.setStyleSheet(self._live_voice_idle_style)
             self.live_voice_button.blockSignals(False)
-        if hasattr(self, 'mic_button'):
-            self.mic_button.blockSignals(True)
-            self.mic_button.setChecked(False)
-            self.mic_button.setIcon(mic_qicon(False))
-            self.mic_button.blockSignals(False)
+        if hasattr(self, 'voice_heard_strip'):
+            self.voice_heard_strip.clear()
+            self.voice_heard_strip.hide()
         if hasattr(self, 'voice_mute_btn'):
             self.voice_mute_btn.blockSignals(True)
             self.voice_mute_btn.setChecked(False)
@@ -20086,51 +21293,69 @@ class PalaceWindow(QMainWindow):
         if notice:
             self.show_notice(notice)
 
-    def _toggle_voice_dictation(self, recording: bool):
-        from voice_service import LiveAudioSession, transcribe_audio_file
-        self.mic_button.setIcon(mic_qicon(recording))
-        if recording:
-            if (hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked()) or getattr(self, '_active_voice_session', None) is not None:
-                self.stop_all_voice_modes(exit_talk_only=False)
-            sess = LiveAudioSession(
-                config_path=self.config_path,
-                live_mode=False,
-                on_level=self._on_voice_level_update,
-            )
-            ok, dev_desc = sess.start(self)
-            if not ok:
-                self.mic_button.blockSignals(True)
-                self.mic_button.setChecked(False)
-                self.mic_button.setIcon(mic_qicon(False))
-                self.mic_button.blockSignals(False)
-                self.show_notice(dev_desc)
-                return
-            self._active_voice_session = sess
-            self._on_voice_level_update(0, '▁▁▁▁▁▁', False)
-            self.show_notice(f'🎤 Dictating on "{dev_desc}" — speak now (watch the green soundwave bar), then click 🎤 again to insert text.')
-        else:
-            sess = getattr(self, '_active_voice_session', None)
-            self._active_voice_session = None
-            if hasattr(self, 'voice_level_badge'):
-                self.voice_level_badge.hide()
-            self._sync_composer_live_bar_visibility()
-            if sess is None:
-                return
-            wav_p = sess.stop('fairybread_dictation.wav')
-            if not wav_p:
-                self.show_notice('No audio captured. Try speaking a little longer or check Settings → Voice & Audio.')
-                return
-            self.show_notice('⏳ Transcribing your voice for all Council AIs…')
-            QApplication.processEvents()
-            try:
-                text = transcribe_audio_file(wav_p)
-                cur = self.composer.toPlainText().strip()
-                combined = f'{cur} {text}'.strip() if cur else text
-                self.composer.setPlainText(combined)
-                self.composer.setFocus()
-                self.show_notice(f'✓ Heard you: "{text[:80]}"')
-            except Exception as exc:
-                self.show_notice(f'Voice transcription notice: {exc}')
+    @staticmethod
+    def _format_skipped_fillers_html(text: str) -> str:
+        """Render `~~skipped~~` words (and legacy short `[um]` brackets) in muted red strikethrough."""
+        safe = html.escape(str(text or '')).replace('\n', '<br>')
+        tip = 'Skipped by voice cleanup — not sent to AI (tell the AI in plain English to keep this word)'
+        span_open = (
+            '<span style="color:#f87171; text-decoration:line-through; opacity:0.88;" '
+            f'title="{tip}">'
+        )
+        safe = re.sub(
+            r'~~([^~\n]{1,45})~~',
+            lambda m: f'{span_open}{m.group(1)}</span>',
+            safe,
+        )
+        safe = re.sub(
+            r'\[((?:u+m+|u+h+|a+h+|e+r+m*|h+m+|eh+|mm+|cough|coughing|sniff|sniffle|sigh|clears?\s+throat))\]',
+            lambda m: f'{span_open}{m.group(1)}</span>',
+            safe,
+            flags=re.IGNORECASE,
+        )
+        return safe
+
+    def _update_voice_heard_strip(self, display_text: str = '', *, note: str = '') -> None:
+        """Show or hide the read-only live 'Heard:' preview strip above the composer."""
+        if not hasattr(self, 'voice_heard_strip'):
+            return
+        from voice_service import load_voice_settings
+        try:
+            show_skipped = bool(load_voice_settings(self.config_path).get('highlight_spoken_fillers', True))
+        except Exception:
+            show_skipped = True
+        raw_disp = str(display_text or '').strip()
+        if not raw_disp or not show_skipped:
+            self.voice_heard_strip.clear()
+            self.voice_heard_strip.hide()
+            return
+        body_html = self._format_skipped_fillers_html(raw_disp)
+        suffix = f' <span style="color:#8b949e;">({html.escape(note)})</span>' if note else ''
+        self.voice_heard_strip.setText(f'<b style="color:#7dd3fc;">Heard:</b> {body_html}{suffix}')
+        self.voice_heard_strip.show()
+
+    def _toggle_show_skipped_fillers(self, enabled: bool | None = None) -> bool:
+        """Toggle muted-red strikethrough display for skipped fillers & noises (Ctrl+Alt+F / ▾ menu / Settings)."""
+        from voice_service import load_voice_settings, save_voice_settings
+        try:
+            cur = bool(load_voice_settings(self.config_path).get('highlight_spoken_fillers', True))
+        except Exception:
+            cur = True
+        new_val = (not cur) if enabled is None else bool(enabled)
+        save_voice_settings({'highlight_spoken_fillers': new_val}, config_path=self.config_path)
+        if hasattr(self, 'voice_heard_strip'):
+            if new_val:
+                heard_clauses = list(getattr(self, '_voice_input_heard_clauses', []) or [])
+                if heard_clauses:
+                    joined_h = ' '.join(heard_clauses).replace(' \n ', '\n').strip()
+                    self._update_voice_heard_strip(joined_h)
+            else:
+                self.voice_heard_strip.clear()
+                self.voice_heard_strip.hide()
+        self.show_notice(
+            f'Skipped Fillers & Noises (Red Strikethrough): {"ON" if new_val else "OFF"} · Ctrl+Alt+F'
+        )
+        return new_val
 
     @Slot()
     def _show_speech_mode_menu(self):
@@ -20138,8 +21363,9 @@ class PalaceWindow(QMainWindow):
 
         v_cfg = load_voice_settings(self.config_path)
         cur_mode = str(getattr(self, 'active_voice_mode', '') or v_cfg.get('speech_button_mode') or 'full_conversation').strip().lower()
-        if cur_mode not in {'full_conversation', 'input_only'}:
+        if cur_mode not in {'full_conversation', 'auto_send_silent', 'input_only'}:
             cur_mode = 'full_conversation'
+        show_skipped_on = bool(v_cfg.get('highlight_spoken_fillers', True))
         live_on = bool(hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())
         cmd_map = get_voice_command_phrases_map(self.config_path)
         submit_examples = ', '.join(f'"{p}"' for p in (cmd_map.get('submit') or [])[:3]) or '"submit query", "send this now"'
@@ -20158,7 +21384,7 @@ class PalaceWindow(QMainWindow):
 
         def _pick_speech_mode(mode_slug: str, start_now: bool = True):
             self.active_voice_mode = mode_slug
-            if mode_slug == 'input_only':
+            if mode_slug in {'input_only', 'auto_send_silent'}:
                 self._talk_only_mode = False
             save_voice_settings({'speech_button_mode': mode_slug}, config_path=self.config_path)
             self._update_ai_pill_text()
@@ -20168,29 +21394,50 @@ class PalaceWindow(QMainWindow):
                         self.live_voice_button.setChecked(True)
                     else:
                         self._refresh_voice_bar_pills()
-                        mode_banner = (
-                            f'🎤 Voice Input Only active — words stream live into the input box; say {submit_examples} to send.'
-                            if mode_slug == 'input_only'
-                            else '🎙️ Full Conversation active — two-way spoken audio.'
-                        )
+                        if mode_slug == 'input_only':
+                            mode_banner = (
+                                f'🎤 Dictate to Box active — words stream into input box (no auto-send, no voice reply); press Enter or say {submit_examples}.'
+                            )
+                        elif mode_slug == 'auto_send_silent':
+                            mode_banner = (
+                                '💬 Speak & Auto-Send active — pause to send straight to AI with silent screen reply (no spoken audio).'
+                            )
+                        else:
+                            mode_banner = '🎙️ Full Conversation active — two-way spoken audio.'
                         self.show_notice(mode_banner)
 
-        act_full = QAction('🎙️ Full Conversation (Speak & Listen — Two-Way Audio)', menu)
+        act_full = QAction('🎙️ Full Conversation (Speak & Voice Reply)', menu)
         act_full.setCheckable(True)
         act_full.setChecked(cur_mode == 'full_conversation')
-        act_full.setToolTip('Talk back and forth out loud with your active Profile without switching profiles')
+        act_full.setToolTip('Auto-sends on pause and speaks the AI reply out loud')
         act_full.triggered.connect(lambda: _pick_speech_mode('full_conversation', start_now=True))
         menu.addAction(act_full)
 
-        act_input = QAction(f'🎤 Voice Input Only (Live Stream to Box → Say {submit_examples})', menu)
+        act_auto_silent = QAction('💬 Speak & Auto-Send (No Voice Reply)', menu)
+        act_auto_silent.setCheckable(True)
+        act_auto_silent.setChecked(cur_mode == 'auto_send_silent')
+        act_auto_silent.setToolTip('Shows your words in chat and sends automatically after a pause — silent screen reply only, zero spoken audio')
+        act_auto_silent.triggered.connect(lambda: _pick_speech_mode('auto_send_silent', start_now=True))
+        menu.addAction(act_auto_silent)
+
+        act_input = QAction('🎤 Dictate to Box (Manual Send)', menu)
         act_input.setCheckable(True)
         act_input.setChecked(cur_mode == 'input_only')
         act_input.setToolTip(
-            'Streams your spoken words live into the input box (highlighting fillers as [um], [ahh] and ignoring coughs/sniffs). '
-            'Never auto-sends on silence — say any 2+ word vocal command like "Submit Query" or "Send This Now" to submit!'
+            f'Streams your spoken words into the input box with zero spoken reply — edit, press Enter/Send, or say {submit_examples} to submit!'
         )
         act_input.triggered.connect(lambda: _pick_speech_mode('input_only', start_now=True))
         menu.addAction(act_input)
+
+        menu.addSeparator()
+        act_show_skipped = QAction('Show Skipped Words (Red Strikethrough)\tCtrl+Alt+F', menu)
+        act_show_skipped.setCheckable(True)
+        act_show_skipped.setChecked(show_skipped_on)
+        act_show_skipped.setToolTip(
+            'Show skipped fillers & noises ("ummm", "cough", etc.) in muted red strikethrough above the box and in chat bubbles (always stripped from AI prompt)'
+        )
+        act_show_skipped.triggered.connect(lambda checked=False: self._toggle_show_skipped_fillers(bool(checked)))
+        menu.addAction(act_show_skipped)
 
         if live_on:
             menu.addSeparator()
@@ -20199,7 +21446,7 @@ class PalaceWindow(QMainWindow):
             menu.addAction(stop_act)
 
         menu.addSeparator()
-        cfg_cmd_act = QAction('⚙ Customize Vocal Command Combinations ("Submit Query", etc.)…', menu)
+        cfg_cmd_act = QAction('⚙ Voice Settings & Vocal Commands…', menu)
         cfg_cmd_act.triggered.connect(lambda: self.open_manage_ais('Voice & Audio'))
         menu.addAction(cfg_cmd_act)
 
@@ -20222,20 +21469,17 @@ class PalaceWindow(QMainWindow):
                     prev_s.stop()
                 except Exception:
                     pass
-            if hasattr(self, 'mic_button') and self.mic_button.isChecked():
-                self.mic_button.blockSignals(True)
-                self.mic_button.setChecked(False)
-                self.mic_button.setIcon(mic_qicon(False))
-                self.mic_button.blockSignals(False)
             cur_vmode = str(getattr(self, 'active_voice_mode', 'full_conversation') or 'full_conversation').strip().lower()
-            if cur_vmode not in {'full_conversation', 'input_only'}:
+            if cur_vmode not in {'full_conversation', 'auto_send_silent', 'input_only'}:
                 cur_vmode = 'full_conversation'
             self.active_voice_mode = cur_vmode
             self._voice_input_clause_stack = []
+            self._voice_input_heard_clauses = []
             self._voice_session_gen = int(getattr(self, '_voice_session_gen', 0)) + 1
             sess = LiveAudioSession(
                 config_path=self.config_path,
                 live_mode=True,
+                progressive_chunk_sec=(3.5 if cur_vmode == 'input_only' else 0.0),
                 on_level=self._on_voice_level_update,
                 on_utterance_ready=self._on_live_voice_utterance,
                 on_error=self._on_voice_capture_error,
@@ -20256,21 +21500,21 @@ class PalaceWindow(QMainWindow):
             self._active_voice_session = sess
             self.live_voice_button.setIcon(QIcon())
             self.live_voice_button.setText('■')
-            self.live_voice_button.setToolTip('Stop Speech Mode (click ▾ to switch between Full Conversation & Voice Input Only)')
+            self.live_voice_button.setToolTip('Stop Speech Mode (click ▾ to switch Voice Modes)')
             if hasattr(self, '_live_voice_active_style'):
                 self.live_voice_button.setStyleSheet(self._live_voice_active_style)
             self._refresh_voice_bar_pills()
-            is_input_only = (self.active_voice_mode == 'input_only')
+            is_silent_mode = (self.active_voice_mode in {'input_only', 'auto_send_silent'})
             if hasattr(self, 'voice_brain_btn'):
-                self.voice_brain_btn.setVisible(not is_input_only)
+                self.voice_brain_btn.setVisible(not is_silent_mode)
             if hasattr(self, 'voice_tts_btn'):
-                self.voice_tts_btn.setVisible(not is_input_only)
+                self.voice_tts_btn.setVisible(not is_silent_mode)
             if hasattr(self, 'voice_cost_badge'):
                 self.voice_cost_badge.show()
                 self._refresh_bottom_cost_label()
             if hasattr(self, 'voice_avatar_btn'):
                 self._refresh_voice_avatar_btn_text()
-                self.voice_avatar_btn.setVisible(not is_input_only)
+                self.voice_avatar_btn.setVisible(not is_silent_mode)
             if hasattr(self, 'voice_mute_btn'):
                 self.voice_mute_btn.blockSignals(True)
                 self.voice_mute_btn.setChecked(False)
@@ -20281,22 +21525,26 @@ class PalaceWindow(QMainWindow):
                 self.end_talk_btn.show()
             self._on_voice_level_update(0, '▁▁▁▁▁▁', False)
             self._sync_voice_footer_state()
-            if not is_input_only:
+            if not is_silent_mode:
                 self._maybe_open_voice_avatar_for_live_voice()
                 self._sync_voice_avatar_status(state='listening', muted=False)
             if is_loopback_audio_device(dev_desc):
                 self.show_notice(
                     f'⚠ Speech opened "{dev_desc}" (speaker loopback, NOT a mic!). Open Settings → Voice & Audio to pick System default.'
                 )
-            elif is_input_only:
+            elif self.active_voice_mode == 'input_only':
                 cmd_map = get_voice_command_phrases_map(self.config_path)
                 sub_ex = ', '.join(f'"{p}"' for p in (cmd_map.get('submit') or [])[:3]) or '"submit query", "send this now"'
                 self.show_notice(
-                    f'🎤 Voice Input Only ON ({dev_desc}) — Words stream live into box as you talk (fillers shown as [um]). Say {sub_ex} to send!'
+                    f'🎤 Dictate to Box ON ({dev_desc}) — Words stream into box as you talk; press Enter/Send or say {sub_ex}!'
+                )
+            elif self.active_voice_mode == 'auto_send_silent':
+                self.show_notice(
+                    f'💬 Speak & Auto-Send ON ({dev_desc}) — Pause to send straight to AI with silent screen reply (no spoken audio).'
                 )
             else:
                 self.show_notice(
-                    f'🟢 Full Conversation Voice ON ({dev_desc}) — Switch 🧠 Thinking AI or 🔊 Voice anytime · Click ▾ for Voice Input Only.'
+                    f'🟢 Full Conversation Voice ON ({dev_desc}) — Switch 🧠 Thinking AI or 🔊 Voice anytime · Click ▾ to switch Speech Modes.'
                 )
         else:
             self.stop_all_voice_modes(exit_talk_only=True, notice='Speech Mode turned OFF.')
@@ -20479,6 +21727,12 @@ class PalaceWindow(QMainWindow):
                     parts_msg.append(f'Barge-in → {"ON" if updated_v_cfg["barge_in_enabled"] else "OFF"}')
                 if 'ignore_vocal_noises' in updated_v_cfg:
                     parts_msg.append(f'Ignore vocal noises → {"ON" if updated_v_cfg["ignore_vocal_noises"] else "OFF"}')
+                if 'highlight_spoken_fillers' in updated_v_cfg:
+                    _hsf = bool(updated_v_cfg['highlight_spoken_fillers'])
+                    parts_msg.append(f'Red-strikethrough skipped words → {"ON" if _hsf else "OFF"}')
+                    if hasattr(self, 'voice_heard_strip') and not _hsf:
+                        self.voice_heard_strip.clear()
+                        self.voice_heard_strip.hide()
                 if 'added_ignored_noises' in updated_v_cfg:
                     parts_msg.append(f'Ignored sounds += {updated_v_cfg["added_ignored_noises"]}')
                 if 'always_included_words' in updated_v_cfg:
@@ -20753,12 +22007,14 @@ class PalaceWindow(QMainWindow):
         return beats
 
     def _handle_voice_input_only_transcript(self, raw_transcript: str) -> None:
-        """Stream spoken clauses live into `self.composer` with `[um]` visual haptic filler tags,
+        """Stream clean spoken text into `self.composer` while showing skipped fillers & noises
+        (`~~um~~`, `~~cough~~`) in muted-red strikethrough in `voice_heard_strip` (when ON),
         and execute 2+ word vocal commands (`submit query`, `scratch that last`, `clear input box`, `insert new line`).
         """
         from voice_service import (
             match_voice_input_command,
             process_spoken_input_with_visual_haptics,
+            record_recent_skipped_voice_words,
             strip_visual_haptic_filler_tags,
         )
 
@@ -20769,45 +22025,65 @@ class PalaceWindow(QMainWindow):
             text,
             config_path=self.config_path,
         )
-        disp_clause, _clean_clause, flagged_fillers = process_spoken_input_with_visual_haptics(
+        disp_clause, clean_clause, flagged_fillers = process_spoken_input_with_visual_haptics(
             remaining_text,
             config_path=self.config_path,
         )
         if not hasattr(self, '_voice_input_clause_stack') or self._voice_input_clause_stack is None:
             self._voice_input_clause_stack = []
+        if not hasattr(self, '_voice_input_heard_clauses') or self._voice_input_heard_clauses is None:
+            self._voice_input_heard_clauses = []
+        if flagged_fillers:
+            self._last_skipped_voice_words = list(dict.fromkeys(list(getattr(self, '_last_skipped_voice_words', []) or []) + flagged_fillers))[-12:]
+            record_recent_skipped_voice_words(flagged_fillers)
 
-        if disp_clause:
+        if clean_clause:
             cur_box = self.composer.toPlainText()
             if not cur_box:
                 self._voice_input_clause_stack.clear()
-                new_box = disp_clause
+                self._voice_input_heard_clauses.clear()
+                new_box = clean_clause
             elif cur_box.endswith('\n'):
-                new_box = f'{cur_box}{disp_clause}'
+                new_box = f'{cur_box}{clean_clause}'
             else:
-                new_box = f'{cur_box.rstrip()} {disp_clause}'.strip()
-            self._voice_input_clause_stack.append(disp_clause)
+                new_box = f'{cur_box.rstrip()} {clean_clause}'.strip()
+            self._voice_input_clause_stack.append(clean_clause)
+            self._voice_input_heard_clauses.append(disp_clause or clean_clause)
             self.composer.setPlainText(new_box)
             cursor = self.composer.textCursor()
             cursor.movePosition(QTextCursor.MoveOperation.End)
             self.composer.setTextCursor(cursor)
+            joined_heard = ' '.join(self._voice_input_heard_clauses).replace(' \n ', '\n').strip()
+            self._update_voice_heard_strip(joined_heard)
+        elif disp_clause:
+            # Pure filler/noise utterance (nothing clean to insert into editable prompt box)
+            self._update_voice_heard_strip(disp_clause, note='skipped from AI prompt')
 
         if cmd_action == 'clear':
             self._voice_input_clause_stack.clear()
+            self._voice_input_heard_clauses.clear()
             self.composer.clear()
+            self._update_voice_heard_strip('')
             self.show_notice(f'🎤 Vocal Command "{matched_phrase}": Cleared input box.')
             return
 
         if cmd_action == 'undo':
             if self._voice_input_clause_stack:
                 removed = self._voice_input_clause_stack.pop()
+                if self._voice_input_heard_clauses:
+                    self._voice_input_heard_clauses.pop()
                 rebuilt = ' '.join(self._voice_input_clause_stack).replace(' \n ', '\n').strip()
                 self.composer.setPlainText(rebuilt)
                 cursor = self.composer.textCursor()
                 cursor.movePosition(QTextCursor.MoveOperation.End)
                 self.composer.setTextCursor(cursor)
+                joined_heard = ' '.join(self._voice_input_heard_clauses).replace(' \n ', '\n').strip()
+                self._update_voice_heard_strip(joined_heard)
                 self.show_notice(f'🎤 Vocal Command "{matched_phrase}": Removed last phrase ("{removed[:45]}").')
             else:
+                self._voice_input_heard_clauses.clear()
                 self.composer.clear()
+                self._update_voice_heard_strip('')
                 self.show_notice(f'🎤 Vocal Command "{matched_phrase}": Undid input.')
             return
 
@@ -20816,6 +22092,7 @@ class PalaceWindow(QMainWindow):
             if cur_box and not cur_box.endswith('\n'):
                 self.composer.setPlainText(cur_box + '\n')
                 self._voice_input_clause_stack.append('\n')
+                self._voice_input_heard_clauses.append('\n')
                 cursor = self.composer.textCursor()
                 cursor.movePosition(QTextCursor.MoveOperation.End)
                 self.composer.setTextCursor(cursor)
@@ -20830,7 +22107,6 @@ class PalaceWindow(QMainWindow):
                     f'🎤 Heard vocal command "{matched_phrase}", but the input box is empty — speak your question first.'
                 )
                 return
-            self._voice_input_clause_stack.clear()
             self.composer.setPlainText(clean_to_send)
             self._turn_silent_screen_only = True
             self._turn_triggered_by_live_voice = False
@@ -20839,9 +22115,9 @@ class PalaceWindow(QMainWindow):
             return
 
         if disp_clause:
-            filler_note = f' (ignored filler: {", ".join(f"[{w}]" for w in flagged_fillers)})' if flagged_fillers else ''
+            filler_note = f' (skipped: {", ".join(flagged_fillers)})' if flagged_fillers else ''
             self.show_notice(
-                f'🎤 Streamed to box: "{disp_clause[:70]}"{filler_note} — keep talking or say "Submit Query" to send.'
+                f'🎤 Streamed to box: "{(clean_clause or disp_clause)[:70]}"{filler_note} — press Enter/Send or say "Submit Query".'
             )
 
     def _on_live_voice_utterance(self, wav_path: Path):
@@ -20849,17 +22125,19 @@ class PalaceWindow(QMainWindow):
 
         v_cfg = load_voice_settings(self.config_path)
         is_barge_candidate = (wav_path.name == 'fairybread_barge_candidate.wav') or bool(is_speaking(cooldown_sec=0.0))
-        is_input_only = (str(getattr(self, 'active_voice_mode', 'full_conversation') or 'full_conversation').strip().lower() == 'input_only')
-        talk_only = False if is_input_only else bool(getattr(self, '_talk_only_mode', False))
-        companion_on = False if is_input_only else (True if talk_only else bool(v_cfg.get('voice_companion_enabled', True)))
+        cur_vmode = str(getattr(self, 'active_voice_mode', 'full_conversation') or 'full_conversation').strip().lower()
+        is_input_only = (cur_vmode == 'input_only')
+        is_auto_send_silent = (cur_vmode == 'auto_send_silent')
+        talk_only = False if (is_input_only or is_auto_send_silent) else bool(getattr(self, '_talk_only_mode', False))
+        companion_on = False if (is_input_only or is_auto_send_silent) else (True if talk_only else bool(v_cfg.get('voice_companion_enabled', True)))
         req_gen = int(getattr(self, '_voice_session_gen', 0))
         if hasattr(self, 'voice_level_badge') and not is_barge_candidate:
             self.voice_level_badge.setText(
-                '⏳ Streaming to input box…'
+                '⏳ Transcribing to box…'
                 if is_input_only
-                else ('⏳ Talk Mode listening…' if talk_only else ('⏳ Listening & thinking…' if companion_on else '⏳ Transcribing spoken prompt…'))
+                else ('⏳ Transcribing & sending…' if is_auto_send_silent else ('⏳ Talk Mode listening…' if talk_only else ('⏳ Listening & thinking…' if companion_on else '⏳ Transcribing spoken prompt…')))
             )
-        if not is_input_only and not is_barge_candidate:
+        if (not is_input_only) and (not is_auto_send_silent) and not is_barge_candidate:
             self._sync_voice_avatar_status(state='thinking', caption='Thinking…')
 
         recent_snip = self._recent_voice_context_snippet()
@@ -20880,9 +22158,13 @@ class PalaceWindow(QMainWindow):
             session_gen=req_gen,
             memory_db_path=self._memory_db_path(),
             include_palace_code=bool(self.palace_code_btn.isChecked()),
+            recent_skipped_words=list(getattr(self, '_last_skipped_voice_words', []) or []),
             parent=self,
         )
         self._voice_threads.append(worker)
+        user_bubble_posted = [False]
+        heard_disp_box = ['']
+        clean_disp_box = ['']
 
         def _cleanup_vw():
             try:
@@ -20892,12 +22174,42 @@ class PalaceWindow(QMainWindow):
                 pass
             worker.deleteLater()
 
-        def _on_vw_done(decision_payload, transcript: str, gen=req_gen, can_write=allow_mem_write, input_only_turn=is_input_only, barge_cand=is_barge_candidate):
+        def _on_vw_noise_skipped(raw_noise: str, gen=req_gen):
+            if gen != int(getattr(self, '_voice_session_gen', 0)):
+                return
+            cleaned_n = re.sub(r'^[\[\(*<]+|[\]\)*>]+$', '', str(raw_noise or '')).strip()
+            if not cleaned_n:
+                return
+            self._last_skipped_voice_words = (list(getattr(self, '_last_skipped_voice_words', []) or []) + [cleaned_n.lower()])[-12:]
+            disp_n = raw_noise if '~~' in cleaned_n else f'~~{cleaned_n}~~'
+            self._update_voice_heard_strip(disp_n, note='ignored')
+
+        def _on_vw_transcript_ready(disp_t: str, clean_t: str, gen=req_gen, input_only_turn=is_input_only, comp_on=companion_on, auto_silent=is_auto_send_silent):
+            if gen != int(getattr(self, '_voice_session_gen', 0)):
+                return
+            disp_clean = (disp_t or '').strip()
+            clean_txt = (clean_t or '').strip()
+            if not disp_clean and not clean_txt:
+                return
+            heard_disp_box[0] = disp_clean
+            clean_disp_box[0] = clean_txt
+            skipped_now = [s.strip().lower() for s in re.findall(r'~~([^~\n]{1,45})~~', disp_clean) if s.strip()]
+            if skipped_now:
+                self._last_skipped_voice_words = list(dict.fromkeys(list(getattr(self, '_last_skipped_voice_words', []) or []) + skipped_now))[-12:]
+            if disp_clean:
+                self._update_voice_heard_strip(disp_clean)
+            if hasattr(self, 'voice_level_badge'):
+                self.voice_level_badge.setText('✓ Ready' if input_only_turn else ('📤 Sending…' if auto_silent else '✓ Hearing speech'))
+            if (not input_only_turn) and comp_on and disp_clean:
+                self.append_message('user', f'🎙 {disp_clean}', render=True)
+                user_bubble_posted[0] = True
+
+        def _on_vw_done(decision_payload, transcript: str, gen=req_gen, can_write=allow_mem_write, input_only_turn=is_input_only, auto_silent_turn=is_auto_send_silent, barge_cand=is_barge_candidate):
             if gen != int(getattr(self, '_voice_session_gen', 0)):
                 return
             text = (transcript or '').strip()
             if not text:
-                if not input_only_turn and not barge_cand and not getattr(self, '_avatar_speaking_lock', False):
+                if not input_only_turn and not auto_silent_turn and not barge_cand and not getattr(self, '_avatar_speaking_lock', False):
                     self._sync_voice_avatar_status(state='listening', caption='Listening…')
                 return
             if barge_cand and is_speaking(cooldown_sec=0.0):
@@ -20911,15 +22223,22 @@ class PalaceWindow(QMainWindow):
                 return
             if decision_payload is None:
                 from voice_service import strip_visual_haptic_filler_tags
-                self.composer.setPlainText(strip_visual_haptic_filler_tags(text))
+                clean_send = clean_disp_box[0] or strip_visual_haptic_filler_tags(text)
+                if not clean_send:
+                    return
+                if heard_disp_box[0]:
+                    self._voice_input_clause_stack = [clean_send]
+                    self._voice_input_heard_clauses = [heard_disp_box[0]]
+                self.composer.setPlainText(clean_send)
                 if self.worker is None:
-                    self._turn_triggered_by_live_voice = True
+                    self._turn_silent_screen_only = bool(auto_silent_turn)
+                    self._turn_triggered_by_live_voice = (False if auto_silent_turn else True)
                     self.send_message()
                 else:
                     self.queue_next_turn()
                 return
 
-            user_disp = f'🎙 {text}'
+            user_disp = f'🎙 {heard_disp_box[0] or text}'
             beats = self._deliver_voice_quorum_decisions(
                 decision_payload,
                 user_disp=user_disp,
@@ -20927,7 +22246,7 @@ class PalaceWindow(QMainWindow):
                 raw_user_for_profile=text,
                 req_gen=gen,
                 talk_only=talk_only,
-                append_user_msg=True,
+                append_user_msg=(not user_bubble_posted[0]),
                 allow_mem_write=can_write,
             )
             if not beats:
@@ -21011,6 +22330,8 @@ class PalaceWindow(QMainWindow):
                 caption=f'⚠ {str(err or "Voice error")[:90]}',
             )
 
+        worker.noise_skipped.connect(_on_vw_noise_skipped)
+        worker.transcript_ready.connect(_on_vw_transcript_ready)
         worker.completed.connect(_on_vw_done)
         worker.failed.connect(_on_vw_failed)
         worker.finished.connect(_cleanup_vw)
@@ -21340,12 +22661,7 @@ class PalaceWindow(QMainWindow):
                     f'border-radius:5px; padding:1px 7px; font-size:10.5px; font-weight:700;">🧭 STEER{html.escape(job_lbl)}{html.escape(num_lbl)}</span>'
                     '</td></tr>'
                 )
-            safe_user = html.escape(disp_user_text).replace('\n', '<br>')
-            safe_user = re.sub(
-                r'\[([A-Za-z]{2,7})\]',
-                r'<span style="color:#d29922; background:#29230f; border:1px solid #854d0e; border-radius:4px; padding:0px 4px; font-size:12px;" title="Ignored spoken filler word (say \'Always include that word\' to keep it)">[\1]</span>',
-                safe_user,
-            )
+            safe_user = self._format_skipped_fillers_html(disp_user_text)
             att_rows_html = ''
             for att in user_atts:
                 a_kind = att.get('kind', 'text')
@@ -22179,6 +23495,51 @@ class PalaceWindow(QMainWindow):
             self._archived_expanded = not bool(getattr(self, '_archived_expanded', False))
             self.refresh_sessions()
             return
+        if raw_key == 'idle_more_toggle':
+            self._idle_expanded = not bool(getattr(self, '_idle_expanded', False))
+            if hasattr(self.store, 'set_sidebar_expansion'):
+                try:
+                    self.store.set_sidebar_expansion(
+                        idle_expanded=self._idle_expanded,
+                        expanded_projects=getattr(self, '_expanded_project_ids', set()),
+                    )
+                except Exception:
+                    pass
+            self.refresh_sessions()
+            if not self._idle_expanded:
+                for idx in range(self.session_list.count()):
+                    it_h = self.session_list.item(idx)
+                    if it_h is not None and str(it_h.data(Qt.ItemDataRole.UserRole) or '') == 'proj:':
+                        self.session_list.scrollToItem(it_h)
+                        break
+            return
+        if raw_key.startswith('proj_more_toggle:'):
+            pid = raw_key.split(':', 1)[1]
+            exp_set = getattr(self, '_expanded_project_ids', None)
+            if not isinstance(exp_set, set):
+                exp_set = set()
+                self._expanded_project_ids = exp_set
+            collapsing = pid in exp_set
+            if collapsing:
+                exp_set.discard(pid)
+            else:
+                exp_set.add(pid)
+            if hasattr(self.store, 'set_sidebar_expansion'):
+                try:
+                    self.store.set_sidebar_expansion(
+                        idle_expanded=bool(getattr(self, '_idle_expanded', False)),
+                        expanded_projects=exp_set,
+                    )
+                except Exception:
+                    pass
+            self.refresh_sessions()
+            if collapsing:
+                for idx in range(self.session_list.count()):
+                    it_h = self.session_list.item(idx)
+                    if it_h is not None and str(it_h.data(Qt.ItemDataRole.UserRole) or '') == f'proj:{pid}':
+                        self.session_list.scrollToItem(it_h)
+                        break
+            return
         if raw_key.startswith('proj:'):
             proj_id = raw_key.split(':', 1)[1] or None
             if proj_id != getattr(self.store, 'selected_project', None):
@@ -22212,7 +23573,11 @@ class PalaceWindow(QMainWindow):
         if current is None:
             return
         raw_key = str(current.data(Qt.ItemDataRole.UserRole) or '')
-        if not raw_key or raw_key.startswith('proj:') or raw_key.startswith('status:') or raw_key == 'archived_toggle':
+        if (
+            not raw_key
+            or raw_key.startswith(('proj:', 'status:', 'proj_more_toggle:'))
+            or raw_key in {'archived_toggle', 'idle_more_toggle'}
+        ):
             return
         key = raw_key
         if key == self.session_id:
@@ -22553,7 +23918,6 @@ class PalaceWindow(QMainWindow):
         commands = []
         if IS_DEVELOPER_EDITION:
             commands.extend([
-                ('/autopatch', '⚡ /autopatch — Read code, generate verified patch & hot-reboot'),
                 ('/restore', '♻ /restore — Roll back to previous verified code edition & hot-reboot'),
                 ('/restore list', '🕰️ /restore list — View all saved code editions & golden pins'),
                 ('/code', '{} /code — Attach Fairybread source code reference for this turn'),
@@ -22736,7 +24100,7 @@ class PalaceWindow(QMainWindow):
         menu.addAction(perm_act)
 
         cmd_act = QAction('/ Browse Slash Commands…', menu)
-        cmd_act.setToolTip('Insert /autopatch, /restore, /code, /search, /searchm, /searchd, /tangent, or /fullrender')
+        cmd_act.setToolTip('Insert /restore, /code, /search, /searchm, /searchd, /tangent, or /fullrender')
         cmd_act.triggered.connect(self._show_slash_commands_menu)
         menu.addAction(cmd_act)
 
@@ -23230,8 +24594,8 @@ class PalaceWindow(QMainWindow):
             and self.propose_self_patch_btn.isChecked()
             and not is_frozen_app()
         ):
-            if not question.startswith('/autopatch'):
-                question = '/autopatch ' + question
+            if 'patch' not in question.lower() and 'fix' not in question.lower():
+                question = 'Please inspect and patch Fairybread: ' + question
             self.propose_self_patch_btn.setChecked(False)
 
         try:
@@ -23662,16 +25026,19 @@ class PalaceWindow(QMainWindow):
         # Ensure the QThread actually stops before we drop our last reference.
         # Qt parent ownership is not guaranteed here; a running QThread whose
         # Python refcount hits zero causes "QThread: Destroyed while thread is
-        # still running" at interpreter shutdown.
+        # still running" at interpreter shutdown. Retain unjoined threads until finished.
+        stopped_cleanly = True
         try:
             if hasattr(w, "requestInterruption"):
                 w.requestInterruption()
             if hasattr(w, "quit"):
                 w.quit()
             if hasattr(w, "wait"):
-                w.wait(2000)
+                stopped_cleanly = bool(w.wait(2000))
         except Exception:
-            pass
+            stopped_cleanly = False
+        if not stopped_cleanly and hasattr(w, "isRunning") and w.isRunning():
+            self._retain_running_worker(w)
         if ctx is not None and ctx.automation_id:
             self._running_automation_ids.discard(ctx.automation_id)
             try:
@@ -23684,8 +25051,11 @@ class PalaceWindow(QMainWindow):
                 )
             except Exception:
                 pass
-        self.worker = None
-        self._active_working_session_id = None
+        if target_worker is self.worker:
+            self.worker = None
+        if cur_sid and cur_sid == getattr(self, '_active_working_session_id', None):
+            rem_turns = getattr(self, '_session_turns', None) or {}
+            self._active_working_session_id = next(iter(rem_turns), None)
         self.pending_status_text = ''
         if not getattr(self, '_session_turns', None) and not getattr(self, '_bg_session_workers', None) and not self._has_running_parallel_jobs():
             self.pulse_timer.stop()
@@ -24252,8 +25622,8 @@ class PalaceWindow(QMainWindow):
             and self.propose_self_patch_btn.isChecked()
             and not is_frozen_app()
         ):
-            if not question.startswith('/autopatch'):
-                question = '/autopatch ' + question
+            if 'patch' not in question.lower() and 'fix' not in question.lower():
+                question = 'Please inspect and patch Fairybread: ' + question
             self.propose_self_patch_btn.setChecked(False)
 
         bypass_choice = bool(getattr(self, '_bypass_draft_choice_once', False))
@@ -24334,8 +25704,34 @@ class PalaceWindow(QMainWindow):
         if tool_cfg.get('project_folder_tool', True) and hasattr(self.store, 'get_project_folder'):
             proj_folder = self.store.get_project_folder()
 
+        display_question = ''
         is_fg = target_session_id == self.session_id
         if is_fg and _from_queue_entry is None:
+            try:
+                from voice_service import load_voice_settings, strip_visual_haptic_filler_tags
+                clean_q_now = strip_visual_haptic_filler_tags(question)
+                heard_clauses = list(getattr(self, '_voice_input_heard_clauses', []) or [])
+                clean_stack = ' '.join(list(getattr(self, '_voice_input_clause_stack', []) or [])).replace(' \n ', '\n').strip()
+                if (
+                    heard_clauses
+                    and clean_stack == question.strip()
+                    and bool(load_voice_settings(self.config_path).get('highlight_spoken_fillers', True))
+                ):
+                    heard_full = ' '.join(heard_clauses).replace(' \n ', '\n').strip()
+                    if heard_full and heard_full != clean_q_now:
+                        display_question = f'🎙 {heard_full}'
+                if clean_q_now and clean_q_now != question:
+                    question = clean_q_now
+                    prompt = compose_question(question, self.attachments, allow_unlimited=True)
+            except Exception:
+                pass
+            if hasattr(self, '_voice_input_clause_stack'):
+                self._voice_input_clause_stack.clear()
+            if hasattr(self, '_voice_input_heard_clauses'):
+                self._voice_input_heard_clauses.clear()
+            if hasattr(self, 'voice_heard_strip'):
+                self.voice_heard_strip.clear()
+                self.voice_heard_strip.hide()
             self.composer.clear()
             self.attachments = []
             self.refresh_attachments()
@@ -24344,6 +25740,7 @@ class PalaceWindow(QMainWindow):
             target_session_id=target_session_id,
             question=question,
             prompt=prompt,
+            display_question=display_question,
             save_history=save_history,
             use_history=use_history,
             is_tangent=is_tangent,
@@ -24356,7 +25753,7 @@ class PalaceWindow(QMainWindow):
             is_live_voice=bool(getattr(self, '_turn_triggered_by_live_voice', False)),
             silent_screen_only=bool(
                 getattr(self, '_turn_silent_screen_only', False)
-                or str(getattr(self, 'active_voice_mode', 'full_conversation') or '').strip().lower() == 'input_only'
+                or str(getattr(self, 'active_voice_mode', 'full_conversation') or '').strip().lower() in {'input_only', 'auto_send_silent'}
             ),
             delegated_from_voice=bool(getattr(self, '_background_delegated_from_voice', False)),
         )
@@ -24370,6 +25767,7 @@ class PalaceWindow(QMainWindow):
         target_session_id: str,
         question: str,
         prompt: str,
+        display_question: str = '',
         save_history: bool,
         use_history: bool,
         is_tangent: bool,
@@ -24479,9 +25877,10 @@ class PalaceWindow(QMainWindow):
         self._session_turns[target_session_id] = ctx
         self._session_last_qa[target_session_id] = (question, '')
 
+        user_disp_content = display_question or prompt
         if not save_history:
             self._ephemeral_session_messages.setdefault(target_session_id, []).append(
-                {'role': 'user', 'content': prompt, 'timestamp': datetime.now().isoformat()}
+                {'role': 'user', 'content': user_disp_content, 'timestamp': datetime.now().isoformat()}
             )
         if save_history and not automation_id:
             try:
@@ -24522,7 +25921,7 @@ class PalaceWindow(QMainWindow):
                 self._item_html_cache.clear()
                 self._render_chat_items()
             else:
-                self.append_message('user', prompt)
+                self.append_message('user', user_disp_content)
             self._update_inline_status_banner()
 
         if not self.pulse_timer.isActive():
@@ -24756,7 +26155,7 @@ class PalaceWindow(QMainWindow):
                 v_cfg = load_voice_settings(self.config_path)
                 silent_screen_only = bool(
                     getattr(self, '_turn_silent_screen_only', False)
-                    or str(getattr(self, 'active_voice_mode', 'full_conversation') or '').strip().lower() == 'input_only'
+                    or str(getattr(self, 'active_voice_mode', 'full_conversation') or '').strip().lower() in {'input_only', 'auto_send_silent'}
                 )
                 self._turn_silent_screen_only = False
                 live_active = (not silent_screen_only) and bool(
@@ -24766,6 +26165,14 @@ class PalaceWindow(QMainWindow):
                 )
                 self._turn_triggered_by_live_voice = False
                 self._background_delegated_from_voice = False
+                if hasattr(self, '_active_voice_session') and self._active_voice_session is not None:
+                    try:
+                        self._active_voice_session.reload_live_settings()
+                    except Exception:
+                        pass
+                if hasattr(self, 'voice_heard_strip') and not bool(v_cfg.get('highlight_spoken_fillers', True)):
+                    self.voice_heard_strip.clear()
+                    self.voice_heard_strip.hide()
                 if live_active:
                     if (
                         bool(v_cfg.get('spoken_summary_for_background', True))
@@ -24919,7 +26326,7 @@ class PalaceWindow(QMainWindow):
         applied_ap = getattr(result, 'applied_autopatch_files', None) or []
         ap_sum = str(getattr(result, 'autopatch_reboot_summary', '') or '')
         if applied_ap and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
-            self.show_notice(f'⚡ /autopatch Verified & Staged ({", ".join(applied_ap)}): {ap_sum} — Hot-Rebooting in 1.5s…')
+            self.show_notice(f'⚡ Self-Patch Verified & Staged ({", ".join(applied_ap)}): {ap_sum} — Hot-Rebooting in 1.5s…')
             try:
                 import re
                 from palace_ouroboros import write_post_reboot_task
@@ -24932,7 +26339,7 @@ class PalaceWindow(QMainWindow):
                         instructions = [
                             'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
                             'Verify that the latest patch is working cleanly.',
-                            'If there are remaining planned improvements in your sequence, proceed autonomously to apply the next planned patch via /autopatch.',
+                            'If there are remaining planned improvements in your sequence, proceed autonomously to apply the next planned patch directly using [IDLE_PATCH].',
                             'If all planned improvements are complete, or if you hit any blocker/ambiguity, confirm to the user and report completion.',
                         ]
                     else:
@@ -24966,7 +26373,7 @@ class PalaceWindow(QMainWindow):
                 | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
             )
             subprocess.Popen(
-                [sys.executable, str(wd_script), '--skip-tests', '--summary', summary or 'Normal Mode /autopatch'],
+                [sys.executable, str(wd_script), '--skip-tests', '--summary', summary or 'Normal Mode Self-Patch'],
                 creationflags=flags,
                 close_fds=True,
             )
@@ -25245,13 +26652,21 @@ class PalaceWindow(QMainWindow):
                 v_cfg = load_voice_settings(self.config_path)
                 silent_screen_only = bool(
                     ctx.silent_screen_only
-                    or str(getattr(self, 'active_voice_mode', 'full_conversation') or '').strip().lower() == 'input_only'
+                    or str(getattr(self, 'active_voice_mode', 'full_conversation') or '').strip().lower() in {'input_only', 'auto_send_silent'}
                 )
                 live_active = (not silent_screen_only) and bool(
                     ctx.is_live_voice
                     or ctx.delegated_from_voice
                     or (hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())
                 )
+                if hasattr(self, '_active_voice_session') and self._active_voice_session is not None:
+                    try:
+                        self._active_voice_session.reload_live_settings()
+                    except Exception:
+                        pass
+                if hasattr(self, 'voice_heard_strip') and not bool(v_cfg.get('highlight_spoken_fillers', True)):
+                    self.voice_heard_strip.clear()
+                    self.voice_heard_strip.hide()
                 if live_active:
                     if (
                         bool(v_cfg.get('spoken_summary_for_background', True))
@@ -25369,7 +26784,7 @@ class PalaceWindow(QMainWindow):
         applied_ap = getattr(result, 'applied_autopatch_files', None) or []
         ap_sum = str(getattr(result, 'autopatch_reboot_summary', '') or '')
         if applied_ap and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
-            self.show_notice(f'⚡ /autopatch Verified & Staged ({", ".join(applied_ap)}): {ap_sum} — Hot-Rebooting in 1.5s…')
+            self.show_notice(f'⚡ Self-Patch Verified & Staged ({", ".join(applied_ap)}): {ap_sum} — Hot-Rebooting in 1.5s…')
             try:
                 from palace_ouroboros import write_post_reboot_task
                 last_q = ctx.question or ''
@@ -25381,7 +26796,7 @@ class PalaceWindow(QMainWindow):
                         instructions = [
                             'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
                             'Verify that the latest patch is working cleanly.',
-                            'If there are remaining planned improvements in your sequence, proceed autonomously to apply the next planned patch via /autopatch.',
+                            'If there are remaining planned improvements in your sequence, proceed autonomously to apply the next planned patch directly using [IDLE_PATCH].',
                             'If all planned improvements are complete, or if you hit any blocker/ambiguity, confirm to the user and report completion.',
                         ]
                     else:
@@ -25499,7 +26914,6 @@ class PalaceWindow(QMainWindow):
         for setup_w in (
             self.ai_pill_button,
             self.tangent_btn,
-            self.mic_button,
         ):
             setup_w.setVisible(True)
         any_busy = bool(busy) or self._has_running_parallel_jobs()
@@ -25583,6 +26997,26 @@ class PalaceWindow(QMainWindow):
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setText(text)
 
+    def _retain_running_worker(self, w) -> None:
+        if w is None:
+            return
+        try:
+            if not (hasattr(w, 'isRunning') and w.isRunning()):
+                return
+        except Exception:
+            return
+        pool = getattr(self, '_orphaned_workers', None)
+        if pool is None:
+            pool = set()
+            self._orphaned_workers = pool
+        pool.add(w)
+        fin = getattr(w, 'finished', None)
+        if fin is not None and hasattr(fin, 'connect'):
+            try:
+                fin.connect(lambda _w=w: pool.discard(_w))
+            except Exception:
+                pass
+
     def closeEvent(self, event: QCloseEvent):
         force_quit = bool(getattr(self, '_force_quit', False))
         if (
@@ -25661,8 +27095,9 @@ class PalaceWindow(QMainWindow):
                                 pass
                     if force_quit and hasattr(w, 'terminate'):
                         w.terminate()
-                    if hasattr(w, 'wait'):
-                        w.wait(500)
+                    ok_w = w.wait(500) if hasattr(w, 'wait') else True
+                    if not ok_w and hasattr(w, 'isRunning') and w.isRunning():
+                        self._retain_running_worker(w)
             except Exception:
                 pass
         if isinstance(getattr(self, '_session_turns', None), dict):
@@ -25677,7 +27112,9 @@ class PalaceWindow(QMainWindow):
             try:
                 if hasattr(self.worker, 'terminate'):
                     self.worker.terminate()
-                self.worker.wait(500)
+                ok_mw = self.worker.wait(500) if hasattr(self.worker, 'wait') else True
+                if not ok_mw and hasattr(self.worker, 'isRunning') and self.worker.isRunning():
+                    self._retain_running_worker(self.worker)
             except Exception:
                 pass
             self.worker = None
@@ -25699,7 +27136,12 @@ class PalaceWindow(QMainWindow):
                     vw.wait(1200)
             except Exception:
                 pass
-        for tmr_attr in ('idle_timer', 'idle_auto_timer', 'pulse_timer', 'external_sync_timer', '_automation_timer'):
+        if getattr(self, '_update_dl_cancel_event', None) is not None:
+            try:
+                self._update_dl_cancel_event.set()
+            except Exception:
+                pass
+        for tmr_attr in ('idle_timer', 'idle_auto_timer', 'pulse_timer', 'external_sync_timer', '_automation_timer', '_catalog_periodic_timer'):
             tmr = getattr(self, tmr_attr, None)
             if tmr is not None:
                 try:

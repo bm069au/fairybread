@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+import hashlib
 import inspect
 import json
 from pathlib import Path
@@ -957,7 +958,7 @@ def _classify_turn_visual_intent_ai(
         force_router=force_router,
     )
 _INTERNAL_SERVICE_TAG_RE = re.compile(
-    r"\[(JELLYFIN_STATUS|JELLYFIN_SEARCH|JELLYFIN_REFRESH|SERVICE_API|MCP_CALL|SET_VOICE_SENSITIVITY|ADD_IGNORED_NOISE|ALWAYS_INCLUDE_WORD|ADD_VOICE_SUBMIT_PHRASE)\b([^\]]*)\]",
+    r"\[(JELLYFIN_STATUS|JELLYFIN_SEARCH|JELLYFIN_REFRESH|SERVICE_API|MCP_CALL|SET_VOICE_SENSITIVITY|ADD_IGNORED_NOISE|ALWAYS_INCLUDE_WORD|REMOVE_IGNORED_NOISE|ADD_VOICE_SUBMIT_PHRASE)\b([^\]]*)\]",
     re.IGNORECASE | re.DOTALL,
 )
 _INTERNAL_REPO_TAG_RE = re.compile(
@@ -1054,6 +1055,84 @@ def _parse_tag_attrs(raw_attrs: str) -> dict[str, str]:
     return attrs
 
 
+def _execute_voice_tool_tag(
+    tag_kind: str,
+    attrs: dict[str, str],
+    *,
+    config_path: Path | None = None,
+) -> str | None:
+    """Execute one LLM-emitted voice customization tag (`SET_VOICE_SENSITIVITY`, `ADD_IGNORED_NOISE`,
+    `ALWAYS_INCLUDE_WORD`, `REMOVE_IGNORED_NOISE`, `ADD_VOICE_SUBMIT_PHRASE`) cleanly.
+    """
+    from voice_service import (
+        CONFIG_PATH as _V_DEFAULT_CFG,
+        add_always_included_word,
+        add_custom_ignored_noise,
+        add_voice_submit_phrase,
+        save_voice_settings,
+    )
+
+    cfg_p = config_path if config_path is not None else _V_DEFAULT_CFG
+    kind_u = str(tag_kind or "").upper()
+    if kind_u == "SET_VOICE_SENSITIVITY":
+        v_upd: dict[str, Any] = {}
+        raw_lvl = attrs.get("level") or attrs.get("sensitivity") or attrs.get("value") or ""
+        if raw_lvl:
+            try:
+                v_upd["interruption_sensitivity"] = max(0, min(100, int(float(raw_lvl.rstrip("%")))))
+            except (TypeError, ValueError):
+                pass
+        raw_bi = (attrs.get("barge_in") or "").lower()
+        if raw_bi in {"true", "false", "1", "0", "on", "off", "yes", "no"}:
+            v_upd["barge_in_enabled"] = raw_bi in {"true", "1", "on", "yes"}
+        raw_ign = (attrs.get("ignore_fillers") or attrs.get("ignore_noises") or "").lower()
+        if raw_ign in {"true", "false", "1", "0", "on", "off", "yes", "no"}:
+            v_upd["ignore_vocal_noises"] = raw_ign in {"true", "1", "on", "yes"}
+        raw_sil = attrs.get("silence_ms") or ""
+        if raw_sil:
+            try:
+                v_upd["silence_timeout_ms"] = max(800, min(3000, int(float(raw_sil))))
+            except (TypeError, ValueError):
+                pass
+        raw_hl = (
+            attrs.get("highlight_fillers")
+            or attrs.get("highlight_spoken_fillers")
+            or attrs.get("show_skipped_fillers")
+            or attrs.get("show_fillers")
+            or ""
+        ).lower()
+        if raw_hl in {"true", "false", "1", "0", "on", "off", "yes", "no"}:
+            v_upd["highlight_spoken_fillers"] = raw_hl in {"true", "1", "on", "yes"}
+        if v_upd:
+            save_voice_settings(v_upd, config_path=cfg_p)
+            return f"[INTERNAL VOICE SENSITIVITY UPDATED]: {v_upd}"
+        return None
+    if kind_u == "ADD_IGNORED_NOISE":
+        ph = attrs.get("phrase") or attrs.get("noise") or attrs.get("sound") or attrs.get("word") or attrs.get("query") or ""
+        if ph:
+            updated_list = add_custom_ignored_noise(ph, config_path=cfg_p)
+            return f"[INTERNAL IGNORED NOISE ADDED]: '{ph}' (custom list: {', '.join(updated_list)})"
+        return None
+    if kind_u in {"ALWAYS_INCLUDE_WORD", "REMOVE_IGNORED_NOISE"}:
+        ph = attrs.get("phrase") or attrs.get("word") or attrs.get("noise") or attrs.get("query") or ""
+        if ph:
+            updated_list = add_always_included_word(ph, config_path=cfg_p)
+            try:
+                from voice_service import get_recent_skipped_voice_words
+                get_recent_skipped_voice_words(clear=True)
+            except Exception:
+                pass
+            return f"[INTERNAL ALWAYS INCLUDED WORD ADDED]: '{ph}' (always include list: {', '.join(updated_list)})"
+        return None
+    if kind_u == "ADD_VOICE_SUBMIT_PHRASE":
+        ph = attrs.get("phrase") or attrs.get("command") or attrs.get("query") or ""
+        if ph:
+            updated_list = add_voice_submit_phrase(ph, config_path=cfg_p)
+            return f"[INTERNAL VOICE SUBMIT COMMAND ADDED]: '{ph}' (submit commands: {', '.join(updated_list)})"
+        return None
+    return None
+
+
 def _execute_internal_agent_tools(
     text: str,
     *,
@@ -1061,6 +1140,7 @@ def _execute_internal_agent_tools(
     session_context: str = "",
     project_folder: str = "",
     allow_code_tools: bool = True,
+    config_path: Path | None = None,
 ) -> tuple[str, bool]:
     """Execute internal email / read-only tools emitted by an agent and return `(tool_outputs, did_run)`."""
     raw = text or ""
@@ -1223,42 +1303,16 @@ def _execute_internal_agent_tools(
                         f"ok={mcp_res.get('ok')} error={mcp_res.get('error')} "
                         f"output={str(mcp_res.get('text') or '')[:6000]}"
                     )
-            elif tag_kind == "SET_VOICE_SENSITIVITY":
-                from voice_service import save_voice_settings
-                v_upd: dict[str, Any] = {}
-                raw_lvl = attrs.get("level") or attrs.get("sensitivity") or attrs.get("value") or ""
-                if raw_lvl:
-                    try:
-                        v_upd["interruption_sensitivity"] = max(0, min(100, int(float(raw_lvl.rstrip("%")))))
-                    except (TypeError, ValueError):
-                        pass
-                raw_bi = (attrs.get("barge_in") or "").lower()
-                if raw_bi in {"true", "false", "1", "0", "on", "off", "yes", "no"}:
-                    v_upd["barge_in_enabled"] = raw_bi in {"true", "1", "on", "yes"}
-                raw_ign = (attrs.get("ignore_fillers") or attrs.get("ignore_noises") or "").lower()
-                if raw_ign in {"true", "false", "1", "0", "on", "off", "yes", "no"}:
-                    v_upd["ignore_vocal_noises"] = raw_ign in {"true", "1", "on", "yes"}
-                if v_upd:
-                    save_voice_settings(v_upd)
-                    outputs.append(f"[INTERNAL VOICE SENSITIVITY UPDATED]: {v_upd}")
-            elif tag_kind == "ADD_IGNORED_NOISE":
-                from voice_service import add_custom_ignored_noise
-                ph = attrs.get("phrase") or attrs.get("noise") or attrs.get("sound") or attrs.get("query") or ""
-                if ph:
-                    updated_list = add_custom_ignored_noise(ph)
-                    outputs.append(f"[INTERNAL IGNORED NOISE ADDED]: '{ph}' (custom list: {', '.join(updated_list)})")
-            elif tag_kind == "ALWAYS_INCLUDE_WORD":
-                from voice_service import add_always_included_word
-                ph = attrs.get("phrase") or attrs.get("word") or attrs.get("query") or ""
-                if ph:
-                    updated_list = add_always_included_word(ph)
-                    outputs.append(f"[INTERNAL ALWAYS INCLUDED WORD ADDED]: '{ph}' (always include list: {', '.join(updated_list)})")
-            elif tag_kind == "ADD_VOICE_SUBMIT_PHRASE":
-                from voice_service import add_voice_submit_phrase
-                ph = attrs.get("phrase") or attrs.get("command") or attrs.get("query") or ""
-                if ph:
-                    updated_list = add_voice_submit_phrase(ph)
-                    outputs.append(f"[INTERNAL VOICE SUBMIT COMMAND ADDED]: '{ph}' (submit commands: {', '.join(updated_list)})")
+            elif tag_kind in {
+                "SET_VOICE_SENSITIVITY",
+                "ADD_IGNORED_NOISE",
+                "ALWAYS_INCLUDE_WORD",
+                "REMOVE_IGNORED_NOISE",
+                "ADD_VOICE_SUBMIT_PHRASE",
+            }:
+                v_out = _execute_voice_tool_tag(tag_kind, attrs, config_path=config_path)
+                if v_out:
+                    outputs.append(v_out)
         except Exception as exc:
             outputs.append(f"[INTERNAL SERVICE CONNECTOR ERROR]: {exc}")
 
@@ -1347,6 +1401,448 @@ class PalaceRunResult:
                 return result.response.text
 
         return None
+
+
+_IDLE_PATCH_HEADER_RE = re.compile(
+    r'\[IDLE_PATCH\s+file="(?P<file>[^"]+)"(?:\s+(?:summary|title)="(?P<summary>[^"]*)")?[^\]]*\]',
+    re.IGNORECASE,
+)
+_IDLE_PATCH_HUNK_RE = re.compile(
+    r'<<<TARGET[ \t]*\r?\n(?P<target>.*?)\r?\n?===REPLACE[ \t]*\r?\n(?P<replacement>.*?)\r?\n>>>',
+    re.IGNORECASE | re.DOTALL,
+)
+_IDLE_PATCH_CLOSE_RE = re.compile(r'\[/IDLE_PATCH\]', re.IGNORECASE)
+_PATCH_REVIEW_TAG_RE = re.compile(r'\[PATCH_REVIEW(?P<attrs>[^\]]*)\]', re.IGNORECASE)
+
+
+def _extract_structured_patch_blocks(text: str) -> list[dict[str, Any]]:
+    """Extract only real executable `[IDLE_PATCH]` blocks containing valid diff hunks.
+
+    Inline prose mentions such as `` `[IDLE_PATCH]` `` or unclosed header text without
+    `<<<TARGET ... ===REPLACE ... >>>` hunks are ignored so prose is never truncated.
+    """
+    src = text or ""
+    if "[IDLE_PATCH" not in src.upper():
+        return []
+    matches = list(_IDLE_PATCH_HEADER_RE.finditer(src))
+    if not matches:
+        return []
+    blocks: list[dict[str, Any]] = []
+    for idx, m in enumerate(matches):
+        # Ignore inline single-backticked mentions like `[IDLE_PATCH file="..."]`
+        if m.start() > 0 and src[m.start() - 1] == "`" and m.end() < len(src) and src[m.end()] == "`":
+            continue
+        next_start = matches[idx + 1].start() if idx + 1 < len(matches) else len(src)
+        slice_text = src[m.end() : next_start]
+        close_m = _IDLE_PATCH_CLOSE_RE.search(slice_text)
+        if close_m is not None:
+            body = slice_text[: close_m.start()]
+            block_end = m.end() + close_m.end()
+        else:
+            hunk_matches = list(_IDLE_PATCH_HUNK_RE.finditer(slice_text))
+            if not hunk_matches:
+                continue
+            last_hunk = hunk_matches[-1]
+            body = slice_text[: last_hunk.end()]
+            block_end = m.end() + last_hunk.end()
+        hunks = [
+            (hm.group("target"), hm.group("replacement"))
+            for hm in _IDLE_PATCH_HUNK_RE.finditer(body)
+        ]
+        if not hunks:
+            continue
+        raw_file = (m.group("file") or "").strip()
+        if not raw_file:
+            continue
+        file_key = Path(raw_file).name.lower()
+        summary = (m.group("summary") or "").strip()
+        fp_payload = "\n---\n".join(f"{t.strip()}\n===\n{r.strip()}" for t, r in hunks)
+        fingerprint = hashlib.sha256(fp_payload.encode("utf-8")).hexdigest()[:12]
+        sem_payload = "\n---\n".join(
+            f"{chr(10).join(ln.strip() for ln in (t or '').splitlines() if ln.strip())}\n===\n"
+            f"{chr(10).join(ln.strip() for ln in (r or '').splitlines() if ln.strip())}"
+            for t, r in hunks
+        )
+        semantic_fp = hashlib.sha256(sem_payload.encode("utf-8")).hexdigest()[:12]
+        blocks.append(
+            {
+                "file": raw_file,
+                "file_key": file_key,
+                "summary": summary,
+                "hunks": hunks,
+                "fingerprint": fingerprint,
+                "semantic_fingerprint": semantic_fp,
+                "start": m.start(),
+                "end": block_end,
+                "raw_block": src[m.start() : block_end],
+            }
+        )
+    return blocks
+
+
+def _compute_file_patch_fingerprint(blocks: list[dict[str, Any]]) -> str:
+    if not blocks:
+        return ""
+    if len(blocks) == 1:
+        return str(blocks[0].get("fingerprint") or "")
+    joined = "|".join(str(b.get("fingerprint") or "") for b in blocks)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:12]
+
+
+def _compute_file_semantic_fingerprint(blocks: list[dict[str, Any]]) -> str:
+    if not blocks:
+        return ""
+    if len(blocks) == 1:
+        return str(blocks[0].get("semantic_fingerprint") or "")
+    joined = "|".join(str(b.get("semantic_fingerprint") or "") for b in blocks)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:12]
+
+
+def _remove_empty_markdown_fences(text: str) -> str:
+    lines = (text or "").splitlines(keepends=True)
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        ln = lines[i]
+        if re.match(r"^[ \t]*```[a-zA-Z0-9_-]*[ \t]*\r?\n?$", ln):
+            j = i + 1
+            while j < n and not re.match(r"^[ \t]*```[ \t]*\r?\n?$", lines[j]):
+                j += 1
+            if j < n:
+                inner = "".join(lines[i + 1 : j])
+                if not inner.strip():
+                    i = j + 1
+                    continue
+                out.extend(lines[i : j + 1])
+                i = j + 1
+                continue
+        out.append(ln)
+        i += 1
+    return "".join(out)
+
+
+def _strip_patch_blocks_safely(text: str, *, only_files: set[str] | None = None) -> str:
+    """Remove structural `[IDLE_PATCH]` blocks (all or scoped to `only_files`) without truncating prose."""
+    src = text or ""
+    blocks = _extract_structured_patch_blocks(src)
+    if not blocks:
+        return src.strip()
+    target_keys: set[str] | None = None
+    if only_files is not None:
+        target_keys = {Path(str(f)).name.lower() for f in only_files if str(f).strip()}
+        blocks = [b for b in blocks if b["file_key"] in target_keys]
+    if not blocks:
+        return src.strip()
+    out = src
+    for b in sorted(blocks, key=lambda item: item["start"], reverse=True):
+        out = out[: b["start"]] + out[b["end"] :]
+    out = _remove_empty_markdown_fences(out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()
+
+
+def _sanitize_false_patch_narration(text: str) -> str:
+    """Strip unbacked staging/hot-reboot claims when 0 files were actually applied."""
+    out = text or ""
+    if not out:
+        return ""
+    out = re.sub(
+        r"(?im)[ \t]*`?⚡?\s*\[AUTOPATCH STAGED:[^\]]*\]`?[ \t]*\r?\n?",
+        "",
+        out,
+    )
+    out = re.sub(
+        r"(?i)(^|[.!?\n][ \t]*)[^.!?\n]*\b(?:"
+        r"I(?:'m| am)\s+staging\s+(?:them|these|the\s+patches?|it)\s+now|"
+        r"staging\s+(?:them|these|the\s+patches?|it)\s+now(?:\s+and\s+(?:then\s+)?hot[- ]?rebooting)?|"
+        r"hot[- ]?rebooting\s+now|"
+        r"I(?:'ve| have)\s+staged\s+(?:these|the\s+patches?|them)"
+        r")\b[^.!?\n]*[.!?]?[ \t]*",
+        r"\1",
+        out,
+    )
+    out = re.sub(
+        r"(?im)^[ \t]*(?:The\s+patches?\s+are\s+below\.?[ \t]*|Here(?:'s|\s+is)\s+the\s+structural\s+fix\s+I(?:'ve|\s+have)\s+staged\.?[ \t]*)\r?\n?",
+        "",
+        out,
+    )
+    out = re.sub(
+        r"(?i)(^|[.!?\n][ \t]*)[^.!?\n]*\b(?:"
+        r"patch(?:\s+set)?,?\s+build[- ]?ready|"
+        r"build[- ]?ready\s+patch(?:es)?|"
+        r"ready\s+to\s+(?:stage|apply|deploy)\s+now"
+        r")\b[^.!?\n]*[.!?]?[ \t]*",
+        r"\1",
+        out,
+    )
+    out = _remove_empty_markdown_fences(out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()
+
+
+def _parse_patch_review_tags(text: str) -> list[dict[str, str]]:
+    """Parse `[PATCH_REVIEW file="..." target="..." fingerprint="..." verdict="..." reason="..."]` tags."""
+    tags: list[dict[str, str]] = []
+    for m in _PATCH_REVIEW_TAG_RE.finditer(text or ""):
+        raw_attrs = m.group("attrs") or ""
+        attrs: dict[str, str] = {}
+        for am in re.finditer(
+            r'([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s\]]+))',
+            raw_attrs,
+        ):
+            k = am.group(1).strip().lower()
+            v = am.group(2) if am.group(2) is not None else (am.group(3) if am.group(3) is not None else (am.group(4) or ""))
+            attrs[k] = v.strip()
+        raw_f = attrs.get("file", "")
+        norm_f = Path(raw_f).name.lower() if raw_f else ""
+        tags.append(
+            {
+                "file": norm_f,
+                "target": (attrs.get("target") or attrs.get("proposer") or "").lower(),
+                "verdict": attrs.get("verdict", "").lower(),
+                "fingerprint": attrs.get("fingerprint", "").lower(),
+                "reason": attrs.get("reason", ""),
+            }
+        )
+    return tags
+
+
+_CODE_AUDIT_INTENT_RE = re.compile(
+    r"\b(?:bug\s*hunt|bug\s*search|find\s+(?:more\s+)?bugs|audit\s+(?:the\s+)?code|code\s+audit|code\s+review|review\s+(?:the\s+)?code|scan\s+(?:the\s+)?(?:code|files)|hardening|security\s+audit)\b",
+    re.IGNORECASE,
+)
+
+_BUG_FINDING_TAG_RE = re.compile(
+    r"\[BUG_FINDING\b([^\]]*)\](?:\s*<<<SNIPPET\s*\r?\n(.*?)\r?\n>>>\s*\[/BUG_FINDING\])?",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def is_code_audit_turn(question: str, *, include_palace_code: bool = False) -> bool:
+    """Return True when the user is asking for a source-code bug hunt, audit, or review."""
+    q = str(question or "").strip()
+    if not q:
+        return False
+    if _CODE_AUDIT_INTENT_RE.search(q):
+        return True
+    if include_palace_code and re.search(r"\b(?:bugs?|flaws?|vulnerabilit(?:y|ies)|audit|inspect)\b", q, re.IGNORECASE):
+        return True
+    return False
+
+
+def _extract_attr(attrs: str, key: str) -> str:
+    m = re.search(rf'\b{re.escape(key)}\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s\]]+))', attrs or "", re.IGNORECASE)
+    if not m:
+        return ""
+    return str(m.group(1) if m.group(1) is not None else (m.group(2) if m.group(2) is not None else m.group(3)) or "").strip()
+
+
+def _ast_symbol_names(source_text: str) -> set[str]:
+    import ast
+    names: set[str] = set()
+    try:
+        tree = ast.parse(source_text)
+    except SyntaxError:
+        return names
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name):
+                    names.add(tgt.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+    return names
+
+
+def verify_bug_findings_against_disk(
+    text: str,
+    live_dir: Path,
+    invariants: list[dict[str, Any]] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Deterministic Claim-to-Code Evidence Gate for [BUG_FINDING ...] tags.
+
+    Verifies every finding against actual disk truth:
+      1. Target file exists inside `live_dir` (blocks path traversal).
+      2. Optional `snippet` (whitespace-normalized) actually exists inside the target line window.
+      3. Optional `symbol` actually exists in `ast.parse(source)` for `.py` files.
+      4. Finding does not violate any declared project invariant (`FAIRYBREAD_INVARIANTS.json`).
+    """
+    verified: list[dict[str, Any]] = []
+    rejected: list[dict[str, Any]] = []
+    invariant_blocked: list[dict[str, Any]] = []
+    inv_list = invariants if invariants is not None else []
+    base_resolved = Path(live_dir).resolve()
+
+    def _norm_ws(s: str) -> str:
+        return re.sub(r"\s+", " ", str(s or "")).strip()
+
+    for m in _BUG_FINDING_TAG_RE.finditer(text or ""):
+        attrs = m.group(1) or ""
+        block_snippet = (m.group(2) or "").strip()
+        fname = _extract_attr(attrs, "file")
+        line_start_s = _extract_attr(attrs, "line_start") or _extract_attr(attrs, "line")
+        line_end_s = _extract_attr(attrs, "line_end") or line_start_s
+        symbol = _extract_attr(attrs, "symbol")
+        snippet = block_snippet or _extract_attr(attrs, "snippet")
+        summary = _extract_attr(attrs, "summary") or _extract_attr(attrs, "reason")
+        rec: dict[str, Any] = {
+            "file": fname,
+            "line_start": int(line_start_s) if line_start_s.isdigit() else 0,
+            "line_end": int(line_end_s) if line_end_s.isdigit() else 0,
+            "symbol": symbol,
+            "snippet": snippet,
+            "summary": summary,
+        }
+        # Check invariants first
+        combined_claim = f"{fname} {symbol} {summary} {snippet}"
+        violated_inv = None
+        for inv in inv_list:
+            inv_file = str(inv.get("file") or "").strip().lower()
+            if inv_file and fname and Path(fname).name.lower() != inv_file:
+                continue
+            for pat in (inv.get("forbidden_claim_patterns") or []):
+                try:
+                    if re.search(str(pat), combined_claim, re.IGNORECASE):
+                        violated_inv = inv
+                        break
+                except re.error:
+                    continue
+            if violated_inv is not None:
+                break
+        if violated_inv is not None:
+            rec["reason"] = f"Violates declared invariant `{violated_inv.get('id')}`: {violated_inv.get('rule')}"
+            invariant_blocked.append(rec)
+            continue
+
+        if not fname:
+            rec["reason"] = "Missing file attribute"
+            rejected.append(rec)
+            continue
+        target = (base_resolved / Path(fname).name).resolve()
+        if not target.is_relative_to(base_resolved) or not target.is_file():
+            rec["reason"] = f"File `{fname}` does not exist on disk"
+            rejected.append(rec)
+            continue
+
+        try:
+            src_text = target.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            rec["reason"] = f"Could not read `{fname}`: {exc}"
+            rejected.append(rec)
+            continue
+
+        src_lines = src_text.splitlines()
+        if rec["line_start"] > 0:
+            lo = max(1, rec["line_start"] - 15)
+            hi = min(len(src_lines), max(rec["line_start"], rec["line_end"]) + 15)
+            window_text = "\n".join(src_lines[lo - 1 : hi])
+        else:
+            window_text = src_text
+
+        if snippet:
+            if _norm_ws(snippet) not in _norm_ws(window_text):
+                rec["reason"] = f"Snippet not found in `{fname}` around lines {rec['line_start']}-{rec['line_end']}"
+                rejected.append(rec)
+                continue
+        else:
+            rec["reason"] = "Missing exact code snippet — uncited prose claim rejected"
+            rejected.append(rec)
+            continue
+
+        if symbol and target.suffix.lower() == ".py":
+            ast_syms = _ast_symbol_names(src_text)
+            if symbol not in ast_syms:
+                rec["reason"] = f"Symbol `{symbol}` not found in AST of `{fname}`"
+                rejected.append(rec)
+                continue
+
+        verified.append(rec)
+
+    # Also catch raw prose claims contradicting declared invariants even without [BUG_FINDING] tags
+    for inv in inv_list:
+        for pat in (inv.get("forbidden_claim_patterns") or []):
+            try:
+                if re.search(str(pat), text or "", re.IGNORECASE):
+                    inv_id = str(inv.get("id") or "")
+                    if not any(inv_id in str(x.get("reason") or "") for x in invariant_blocked):
+                        invariant_blocked.append({
+                            "file": str(inv.get("file") or ""),
+                            "summary": f"Prose matched forbidden pattern for `{inv_id}`",
+                            "reason": f"Violates declared invariant `{inv_id}`: {inv.get('rule')}",
+                        })
+                    break
+            except re.error:
+                continue
+
+    return {
+        "verified": verified,
+        "rejected": rejected,
+        "invariant_blocked": invariant_blocked,
+    }
+
+
+def filter_ungrounded_audit_contributors(
+    results: dict[str, ProviderResult],
+    *,
+    live_dir: Path,
+    invariants: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, ProviderResult], list[str], str]:
+    """Filter zero-tool-call generic filler providers on code-audit turns and build a deterministic verification ledger."""
+    grounded: dict[str, ProviderResult] = {}
+    ungrounded_names: list[str] = []
+    ledger_lines: list[str] = ["[DETERMINISTIC CLAIM-TO-CODE EVIDENCE VERIFICATION LEDGER]:"]
+    any_verified = 0
+    any_rejected = 0
+    any_inv_blocked = 0
+
+    for pname, pres in results.items():
+        if not pres.succeeded or pres.response is None:
+            continue
+        txt = pres.response.text or ""
+        check = verify_bug_findings_against_disk(txt, live_dir, invariants=invariants)
+        has_tool_evidence = bool(
+            re.search(r"\[(?:🛠\s*Tool|TOOL:)\s*(?:read_source_file|read_symbol|search_source_code|list_symbols)", txt, re.IGNORECASE)
+            or re.search(r"\b[a-zA-Z0-9_]+\.py(?::\d+|\s*\(line|\s+line\s+\d+)", txt)
+            or check["verified"]
+        )
+        if has_tool_evidence:
+            grounded[pname] = pres
+        else:
+            ungrounded_names.append(pname)
+
+        for v in check["verified"]:
+            any_verified += 1
+            ledger_lines.append(
+                f"  ✓ VERIFIED [{pname}] {v['file']}:{v['line_start']}-{v['line_end']} ({v['symbol'] or 'code'}): {v['summary']}"
+            )
+        for r in check["rejected"]:
+            any_rejected += 1
+            ledger_lines.append(
+                f"  ✕ REJECTED [{pname}] {r['file']}: {r['reason']} — DO NOT report as confirmed."
+            )
+        for ib in check["invariant_blocked"]:
+            any_inv_blocked += 1
+            ledger_lines.append(
+                f"  ⛔ INVARIANT-BLOCKED [{pname}] {ib['file']}: {ib['reason']} — DO NOT report as a bug."
+            )
+
+    if grounded and ungrounded_names:
+        ledger_lines.append(
+            f"  ℹ Excluded ungrounded provider(s) with zero source-code citations/tool calls: {', '.join(ungrounded_names)}"
+        )
+        filtered = grounded
+    else:
+        filtered = results
+
+    if any_verified == 0 and any_rejected == 0 and any_inv_blocked == 0 and not (grounded and ungrounded_names):
+        return filtered, (ungrounded_names if grounded else []), ""
+
+    return filtered, (ungrounded_names if grounded else []), "\n".join(ledger_lines)
+
+
 
 
 class PalaceOrchestrator:
@@ -1487,12 +1983,23 @@ class PalaceOrchestrator:
                 if _w_map_on
                 else "  * Live Weather Text Forecast: Fairybread injects free Open-Meteo/BOM weather data automatically (Weather Radar Map image is currently set to Basic Text-Only mode in Settings -> General; present clean text & tables without emitting image tags).\n"
             )
+            try:
+                from voice_service import get_recent_skipped_voice_words as _get_rec_skip
+                _rec_skip = _get_rec_skip()
+            except Exception:
+                _rec_skip = []
+            _skip_note = (
+                f" (Recently skipped/struck-out voice words that the user may refer to: {', '.join(_rec_skip[-8:])}.)"
+                if _rec_skip
+                else ""
+            )
             visual_tools_block = (
                 "- Active Fairybread Native Tool & Location Manifest (No Keyword Restrictions — Decide by User Intent):\n"
                 f"  * User Home Location: {_home_loc_desc}\n"
                 f"{_weather_tool_note}"
                 "  * Save User Location (`[SET_LOCATION location=\"<City, Region or Postcode>\"]`): Whenever the user tells you where they live or asks to set their location, emit this tag to save it into Settings.\n"
                 "  * Set AI Custom Name (`[SET_AGENT_NAME provider=\"<provider_id>\" name=\"<CustomName>\"]`): Whenever the user assigns or edits an AI agent's given name (e.g., naming `gemini` \"Max\" or `openai` \"Ash\"), emit this tag to save it permanently into Settings.\n"
+                f"  * Natural-Language Voice & Dictation Customization (understand intent freely — NEVER require exact keywords): When the user asks to stop crossing out/skipping a word or phrase that was marked in red strikethrough (`~~word~~`), emit `[ALWAYS_INCLUDE_WORD phrase=\"<word or phrase>\"]`; to ignore/cross out a new filler or noise, emit `[ADD_IGNORED_NOISE phrase=\"<word or sound>\"]`; to turn red-strikethrough display of skipped words ON/OFF or adjust mic sensitivity/pause length, emit `[SET_VOICE_SENSITIVITY highlight_fillers=\"true|false\" level=\"...\" silence_ms=\"...\"]`; to add a 2+ word vocal submit command, emit `[ADD_VOICE_SUBMIT_PHRASE phrase=\"<two words>\"]`. Confirm plainly in English without exposing raw tags.{_skip_note}\n"
                 "  * Visual & Diagram Tools: Only emit `[GENERATE_IMAGE prompt=\"...\" title=\"...\" size=\"1024x1024\" quality=\"high\"]` when the user asks to create or show an image/graphic; for technical flowcharts use ` ```svg ... ``` `; for app UI inspection emit `[PALACE_UI_SNAPSHOT title=\"Live UI Inspection\"]`.\n"
                 "  * Local ComfyUI Video & Animation: When the user asks to generate or animate a video clip, emit `[GENERATE_VIDEO prompt=\"...\" title=\"...\" size=\"832x480\" frames=\"49\"]`."
             )
@@ -1610,7 +2117,7 @@ Rules:
         roster = format_democratic_roster(list(peer_outputs.keys()))
         is_technical_q = _is_technical_or_code_request(question)
         plain_peer_rule = (
-            "- Multi-Agent Redundancy & Structured Code Verification: When a peer identifies a bug or proposes a code fix / `[IDLE_PATCH]`, cross-check their exact target lines and logic against the Shared Verified Source Code Evidence Locker. Emit an explicit verification tag `[PATCH_REVIEW file=\"<filename.py>\" verdict=\"CONFIRMED\" reason=\"Verified lines X-Y and edge cases\"]` (or `verdict=\"HOLD\"` / `verdict=\"REJECTED\"` with the specific flaw). Never give a bare binary \"yes\" without citing the exact file, lines, and logic you verified.\n"
+            "- Multi-Agent Redundancy & Structured Code Verification: When a peer identifies a bug or proposes a code fix / `[IDLE_PATCH]`, cross-check their exact target lines and logic against the Shared Verified Source Code Evidence Locker. Emit an explicit verification tag `[PATCH_REVIEW file=\"<filename.py>\" target=\"<peer_name>\" verdict=\"CONFIRMED\" reason=\"Verified lines X-Y and edge cases\"]` (or `verdict=\"HOLD\"` / `verdict=\"REJECTED\"` with the specific flaw). Always name the peer draft in `target=\"...\"` so critiques do not cross-block competing revisions, and never give a bare binary \"yes\" without citing the exact file, lines, and logic you verified.\n"
             if is_technical_q
             else "- Plain Non-Technical Language by Default: Keep explanations in clear, everyday, non-technical language (no source code blocks, raw regexes, internal filenames, or config keys) unless the user explicitly asked for technical/code detail.\n"
         )
@@ -1931,7 +2438,7 @@ Instructions:
             except Exception:
                 allowlist_str = "palace_gui.py, palace_theme.py, palace_config.py, orchestrator.py, synthesizer.py, idle_service.py, search_service.py, attachment_service.py, memory_service.py, context_service.py, session_store.py, dispatcher.py"
             effective_question += (
-                "\n\n[OPERATOR /AUTOPATCH DIRECTIVE ACTIVE]:\n"
+                "\n\n[OPERATOR SELF-PATCH DIRECTIVE ACTIVE]:\n"
                 f"1. ALLOWLISTED EDITABLE FILES ONLY: `{allowlist_str}`. "
                 "DO NOT invent new subdirectories or unallowlisted filenames (e.g. `services/image_pipeline.py` will be rejected). Put fixes inside the real allowlisted files above.\n"
                 "2. In Round 1, use `[TOOL: read_symbol file=\"palace_gui.py\" query=\"_on_job_done\"]`, `[TOOL: list_symbols file=\"palace_gui.py\" query=\"parallel\"]`, `[TOOL: search_source_code query=\"...\"]`, or `[TOOL: read_source_file file=\"...\" start=1 end=300]` (up to 450 lines per call) to inspect exact lines. NEVER fabricate `[TOOL_OUTPUT]` text inline.\n"
@@ -2085,7 +2592,7 @@ Instructions:
                 pass
 
         # If organic auto-deploy promoted this turn after initial directive block was skipped, attach it now
-        if is_autopatch and "[OPERATOR /AUTOPATCH DIRECTIVE ACTIVE]" not in effective_question:
+        if is_autopatch and "[OPERATOR SELF-PATCH DIRECTIVE ACTIVE]" not in effective_question:
             max_rounds = max(2, max_rounds)
             try:
                 from palace_ouroboros import EDITABLE_PALACE_FILES
@@ -2093,7 +2600,7 @@ Instructions:
             except Exception:
                 allowlist_str = "palace_gui.py, palace_theme.py, palace_config.py, orchestrator.py, synthesizer.py, idle_service.py, search_service.py, attachment_service.py, memory_service.py, context_service.py, session_store.py, dispatcher.py"
             effective_question += (
-                "\n\n[OPERATOR /AUTOPATCH DIRECTIVE ACTIVE]:\n"
+                "\n\n[OPERATOR SELF-PATCH DIRECTIVE ACTIVE]:\n"
                 f"1. ALLOWLISTED EDITABLE FILES ONLY: `{allowlist_str}`. "
                 "DO NOT invent new subdirectories or unallowlisted filenames. Put fixes inside the real allowlisted files above.\n"
                 "2. In Round 1, use `[TOOL: read_symbol file=\"palace_gui.py\" query=\"_on_job_done\"]`, `[TOOL: list_symbols file=\"palace_gui.py\" query=\"parallel\"]`, `[TOOL: search_source_code query=\"...\"]`, or `[TOOL: read_source_file file=\"...\" start=1 end=300]` (up to 450 lines per call) to inspect exact lines. NEVER fabricate `[TOOL_OUTPUT]` text inline.\n"
@@ -2112,6 +2619,25 @@ Instructions:
             )
 
         extra_blocks: list[str] = []
+        is_audit_turn = is_code_audit_turn(cleaned_q, include_palace_code=include_palace_code)
+        if is_audit_turn:
+            from palace_config import format_invariants_prompt_block
+            inv_block = format_invariants_prompt_block()
+            if inv_block:
+                extra_blocks.append(inv_block)
+            extra_blocks.append(
+                "[CODE AUDIT GROUNDING CONTRACT & STALE-HISTORY QUARANTINE]:\n"
+                "1. Prior chat history and Memory Palace excerpts are [HISTORICAL CONTEXT ONLY — NOT CURRENT CODE TRUTH]. "
+                "NEVER report an old bug from chat history or memory unless you verify the exact current lines on disk in THIS turn using `[TOOL: read_source_file ...]` or `[TOOL: read_symbol ...]`.\n"
+                "2. For every confirmed bug you report, include a machine-verifiable evidence block:\n"
+                "   [BUG_FINDING file=\"<filename.py>\" line_start=<N> line_end=<M> symbol=\"<func_or_class>\" summary=\"<one-line bug>\"]\n"
+                "   <<<SNIPPET\n"
+                "   <exact verbatim lines copied from read_source_file/read_symbol>\n"
+                "   >>>\n"
+                "   [/BUG_FINDING]\n"
+                "3. Any claim whose snippet does not exist on disk or contradicts a declared Fairybread design invariant will be automatically rejected."
+            )
+
         palace_src = build_palace_source_context(effective_question, force_include=include_palace_code)
         if palace_src:
             extra_blocks.append(palace_src)
@@ -3643,6 +4169,44 @@ Instructions:
             return "I checked internally, though I couldn't complete a full summary on that step. Please try rephrasing what you'd like me to do."
 
         shared_evidence_locker: list[str] = []
+        _initial_live_file_hashes: dict[str, str] = {}
+
+        def _record_evidence_file_hashes(entry: str) -> None:
+            if not entry:
+                return
+            try:
+                import palace_ouroboros as _po_hash
+                live_root = getattr(_po_hash, "LIVE_DIR", None)
+                if not live_root:
+                    return
+                live_root = Path(live_root)
+                if not live_root.is_dir():
+                    return
+                for _fn in set(re.findall(r"\b([A-Za-z0-9_]+\.py)\b", entry)):
+                    _fk = _fn.lower()
+                    if _fk in _initial_live_file_hashes:
+                        continue
+                    _cand = live_root / _fn
+                    if _cand.is_file():
+                        _initial_live_file_hashes[_fk] = hashlib.sha256(_cand.read_bytes()).hexdigest()
+            except Exception:
+                pass
+
+        if is_autopatch:
+            try:
+                import palace_ouroboros as _po_init
+                _init_live_root = getattr(_po_init, "LIVE_DIR", None)
+                if _init_live_root:
+                    _init_live_path = Path(_init_live_root)
+                    if _init_live_path.is_dir():
+                        for _py_f in _init_live_path.glob("*.py"):
+                            if _py_f.is_file():
+                                _initial_live_file_hashes.setdefault(
+                                    _py_f.name.lower(),
+                                    hashlib.sha256(_py_f.read_bytes()).hexdigest(),
+                                )
+            except Exception:
+                pass
 
         def _format_shared_evidence_locker(items: list[str], max_chars: int = 56000) -> str:
             seen_headers: set[str] = set()
@@ -3836,6 +4400,7 @@ Instructions:
                     for _la in _l_adds:
                         if _la and _la not in shared_evidence_locker:
                             shared_evidence_locker.append(_la)
+                            _record_evidence_file_hashes(_la)
                     if _new_res is not None:
                         active_results[_p_name] = _new_res
                         provider_results[_p_name] = _new_res
@@ -3941,6 +4506,7 @@ Instructions:
                     for _la in _l_adds:
                         if _la and _la not in shared_evidence_locker:
                             shared_evidence_locker.append(_la)
+                            _record_evidence_file_hashes(_la)
                     if _clean_txt:
                         _new_resp = _copy_obj(_p_res.response)
                         _new_resp.text = _clean_txt
@@ -4112,6 +4678,15 @@ Instructions:
                         if on_speaker_message is not None:
                             on_speaker_message(msg)
 
+                if is_audit_turn:
+                    peer_prompt += (
+                        "\n\n[ADVERSARIAL FALSIFIER DIRECTIVE — ROUND 2]:\n"
+                        "Your primary duty in Round 2 is to FALSIFY Round 1 bug claims before trusting them. "
+                        "For each claimed bug, read the exact current lines on disk to check whether: "
+                        "(a) the fix ALREADY exists in live code (e.g. cache invalidation or atomic os.replace already present), "
+                        "(b) the claimed behavior is an intentional Fairybread design invariant, or "
+                        "(c) the cited snippet/symbol does not match disk truth. Explicitly call out and reject false positives."
+                    )
                 try:
                     _r2_timeout = (
                         max(float(r2_phase_ceiling), 60.0)
@@ -4522,10 +5097,32 @@ Instructions:
         ):
             synth_question += f"\n\n{_build_council_verdict_and_evidence_ledger(active_results, shared_evidence_locker)}"
         if is_autopatch:
+            _r2_file_authors: dict[str, set[str]] = {}
+            _r2_file_vetoed: set[str] = set()
+            for _an, _ar in active_results.items():
+                if not _ar.succeeded or _ar.response is None:
+                    continue
+                _atxt = _ar.response.text or ""
+                for _ab in _extract_structured_patch_blocks(_atxt):
+                    _r2_file_authors.setdefault(_ab["file_key"], set()).add(_an.lower())
+                for _tg in _parse_patch_review_tags(_atxt):
+                    if _tg["verdict"].startswith(("hold", "reject")) and _tg["file"]:
+                        _r2_file_vetoed.add(_tg["file"])
+            _r2_preconfirmed = sorted(
+                fk for fk, auths in _r2_file_authors.items() if len(auths) >= 2 and fk not in _r2_file_vetoed
+            )
+            _preconf_hint = (
+                f" Files ALREADY holding 2-AI peer confirmation in Round 2: {', '.join(_r2_preconfirmed)}. "
+                "Preserve their confirmed `[IDLE_PATCH]` blocks verbatim and do NOT claim in prose that you are holding them back."
+                if _r2_preconfirmed
+                else ""
+            )
             synth_question += (
-                "\n\n[CRITICAL /AUTOPATCH SYNTHESIS REQUIREMENT]: "
-                "Preserve or emit the executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]\n<<<TARGET\n...\n===REPLACE\n...\n>>>\n[/IDLE_PATCH]` block(s) "
-                "using the exact lines from the source file so the Autopatch engine can verify and apply the fix now."
+                "\n\n[CRITICAL SELF-PATCH SYNTHESIS REQUIREMENT]: "
+                "Preserve already-verified executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]\n<<<TARGET\n...\n===REPLACE\n...\n>>>\n[/IDLE_PATCH]` block(s) "
+                "verbatim rather than paraphrasing them, or emit exact blocks using lines from the source file so the Self-Patch engine can verify and apply the fix. "
+                "NEVER claim in prose that patches are already staged, applied, or hot-rebooting — the Self-Patch engine appends authoritative execution status after verification."
+                + _preconf_hint
             )
 
         non_pass_results = {
@@ -4537,6 +5134,21 @@ Instructions:
             and not _is_silent_pass_or_defer(v.response.text or "")
         }
         synth_inputs = non_pass_results if non_pass_results else active_results
+
+        if is_audit_turn and synth_inputs:
+            try:
+                from palace_config import load_project_invariants
+                from palace_ouroboros import LIVE_DIR as _AUDIT_LIVE_DIR
+                _inv_items = load_project_invariants()
+                synth_inputs, _excl_audit, _audit_ledger = filter_ungrounded_audit_contributors(
+                    synth_inputs,
+                    live_dir=_AUDIT_LIVE_DIR,
+                    invariants=_inv_items,
+                )
+                if _audit_ledger:
+                    synth_question += f"\n\n{_audit_ledger}"
+            except Exception:
+                pass
 
         if self.synthesizer:
             if on_phase_status is not None:
@@ -4745,6 +5357,21 @@ Instructions:
                     pass
                 out_t = set_name_re.sub("", out_t).strip()
 
+            # Execute any trailing voice customization tags emitted directly by synthesis or solo reply
+            for _vm in _INTERNAL_SERVICE_TAG_RE.finditer(out_t):
+                _vkind = _vm.group(1).upper()
+                if _vkind in {
+                    "SET_VOICE_SENSITIVITY",
+                    "ADD_IGNORED_NOISE",
+                    "ALWAYS_INCLUDE_WORD",
+                    "REMOVE_IGNORED_NOISE",
+                    "ADD_VOICE_SUBMIT_PHRASE",
+                }:
+                    try:
+                        _execute_voice_tool_tag(_vkind, _parse_tag_attrs(_vm.group(2) or ""))
+                    except Exception:
+                        pass
+
             # Handle [WEATHER_MAP location="..."] emitted via LLM intent when pre-fetch didn't already run
             wloc_re = re.compile(r'\[WEATHER_MAP\s+(?=[^\]]*location="([^"]+)")(?![^\]]*path=)[^\]]*\]', re.IGNORECASE)
             wloc_match = wloc_re.search(out_t)
@@ -4832,79 +5459,459 @@ Instructions:
                             if clean_ln not in rejection_notes:
                                 rejection_notes.append(clean_ln)
 
-                def _has_multi_agent_patch_confirmation(patch_text: str, proposer_name: str) -> tuple[bool, str]:
-                    if len(succeeded_initial) < 2:
-                        return True, "single_provider_only"
-                    target_files = [
-                        Path(m.strip()).name.lower()
-                        for m in re.findall(r'\[IDLE_PATCH\s+file="([^"]+)"', patch_text or "", flags=re.IGNORECASE)
-                        if m.strip()
-                    ]
-                    if not target_files:
-                        return True, "no_target_files"
+                _hold_nl_re = re.compile(
+                    r'(?:verdict\s*=\s*["\']?(?:hold|reject\w*)|do\s+not\s+apply|hold\s+(?:application|patch|off)|wait\s+for\s+(?:a\s+second|confirmation)|\bnot\s+verified\b|\bunverified\b|\bcannot\s+confirm\b|leads,\s+not\s+findings)'
+                )
+
+                def _evaluate_patch_consensus_by_file(
+                    patch_text: str,
+                    proposer_name: str,
+                    *,
+                    extra_reviews: dict[str, list[dict[str, str]]] | None = None,
+                    is_revised_synthesis: bool = False,
+                ) -> dict[str, dict[str, Any]]:
+                    blocks = _extract_structured_patch_blocks(patch_text or "")
+                    if not blocks:
+                        return {}
+                    grouped: dict[str, list[dict[str, Any]]] = {}
+                    for b in blocks:
+                        grouped.setdefault(b["file_key"], []).append(b)
                     prop_low = (proposer_name or "").strip().lower()
-                    for t_file in dict.fromkeys(target_files):
-                        confirming_providers: set[str] = ({prop_low} if prop_low and prop_low != "synthesizer" else set())
+                    synth_prov_low = (
+                        (synthesis.provider_name or "").strip().lower()
+                        if synthesis and getattr(synthesis, "provider_name", None)
+                        else ""
+                    )
+                    succeeded_low = {s.lower() for s in succeeded_initial}
+                    verdicts: dict[str, dict[str, Any]] = {}
+
+                    for t_file, f_blocks in grouped.items():
+                        file_fp = _compute_file_patch_fingerprint(f_blocks)
+                        file_sem_fp = _compute_file_semantic_fingerprint(f_blocks)
+                        if len(succeeded_initial) < 2:
+                            verdicts[t_file] = {
+                                "status": "confirmed",
+                                "confirming": set(succeeded_low),
+                                "holding": set(),
+                                "fingerprint": file_fp,
+                                "semantic_fingerprint": file_sem_fp,
+                                "hold_note": "",
+                                "checklist_notes": [],
+                                "objecting_providers": [],
+                                "blocks": f_blocks,
+                            }
+                            continue
+
+                        peer_sem_fps: dict[str, str] = {}
+                        for _pn_k, _pr_k in active_results.items():
+                            if not _pr_k.succeeded or _pr_k.response is None:
+                                continue
+                            _pbl = [
+                                pb
+                                for pb in _extract_structured_patch_blocks(_pr_k.response.text or "")
+                                if pb["file_key"] == t_file
+                            ]
+                            if _pbl:
+                                peer_sem_fps[_pn_k.lower()] = _compute_file_semantic_fingerprint(_pbl)
+                        all_peer_sems_differ = bool(file_sem_fp) and all(
+                            psf != file_sem_fp for psf in peer_sem_fps.values()
+                        )
+
+                        confirming_providers: set[str] = set()
+                        if prop_low and prop_low != "synthesizer":
+                            confirming_providers.add(prop_low)
+                        elif synth_prov_low and synth_prov_low in succeeded_low:
+                            confirming_providers.add(synth_prov_low)
                         hold_providers: set[str] = set()
+                        hold_reasons: list[str] = []
+                        checklist_notes: list[str] = []
+                        objecting_providers: list[str] = []
+
                         for _peer_n, _peer_r in active_results.items():
                             if not _peer_r.succeeded or _peer_r.response is None:
                                 continue
                             _pn_low = _peer_n.lower()
                             _ptxt = _peer_r.response.text or ""
-                            _p_low = _ptxt.lower()
                             _r2_part = (
                                 _ptxt.split("[Round 2 Peer Deliberation / Refinement]:", 1)[1]
                                 if "[Round 2 Peer Deliberation / Refinement]:" in _ptxt
                                 else _ptxt
                             )
                             _r2_low = _r2_part.lower()
-                            if re.search(
-                                r'(?:verdict\s*=\s*["\']?(?:hold|reject\w*)|do\s+not\s+apply|hold\s+(?:application|patch|off)|wait\s+for\s+(?:a\s+second|confirmation)|\bnot\s+verified\b|\bunverified\b|\bcannot\s+confirm\b|leads,\s+not\s+findings)',
-                                _r2_low,
-                            ):
-                                hold_providers.add(_pn_low)
+
+                            # 1. Structured [PATCH_REVIEW] tags in peer response (never allow self-hold!)
+                            _peer_tags = [
+                                tg
+                                for tg in _parse_patch_review_tags(_ptxt)
+                                if (not tg["file"] or tg["file"] == t_file)
+                            ]
+                            _explicit_hold = (
+                                next(
+                                    (tg for tg in _peer_tags if tg["verdict"].startswith(("hold", "reject"))),
+                                    None,
+                                )
+                                if _pn_low != prop_low
+                                else None
+                            )
+                            if _explicit_hold is not None:
+                                _tgt = _explicit_hold.get("target", "")
+                                _tag_fp = _explicit_hold.get("fingerprint", "")
+                                if _tgt and prop_low and prop_low != "synthesizer" and _tgt != prop_low:
+                                    if _explicit_hold["reason"]:
+                                        checklist_notes.append(f"{_pn_low} (on {_tgt}): {_explicit_hold['reason']}")
+                                elif is_revised_synthesis and _tag_fp != file_fp and all_peer_sems_differ:
+                                    checklist_notes.append(
+                                        f"{_pn_low}: {_explicit_hold['reason'] or 'flagged flaw in earlier draft'}"
+                                    )
+                                    if _pn_low not in objecting_providers:
+                                        objecting_providers.append(_pn_low)
+                                else:
+                                    hold_providers.add(_pn_low)
+                                    if _explicit_hold["reason"]:
+                                        hold_reasons.append(f"{_pn_low}: {_explicit_hold['reason']}")
+                                    continue
+
+                            _r2_tags = [
+                                tg
+                                for tg in _parse_patch_review_tags(_r2_part)
+                                if (not tg["file"] or tg["file"] == t_file)
+                            ]
+                            _explicit_conf = next(
+                                (tg for tg in _r2_tags if tg["verdict"] in ("confirmed", "approved")),
+                                None,
+                            )
+                            if _pn_low != prop_low and _explicit_conf is not None:
+                                _tgt_c = _explicit_conf.get("target", "")
+                                _tag_fp = _explicit_conf.get("fingerprint", "")
+                                if _tgt_c and prop_low and prop_low != "synthesizer" and _tgt_c != prop_low:
+                                    pass
+                                elif _tag_fp and file_fp and _tag_fp != file_fp:
+                                    hold_providers.add(_pn_low)
+                                    hold_reasons.append(
+                                        f"{_pn_low}: fingerprint mismatch (expected {file_fp}, got {_tag_fp})"
+                                    )
+                                else:
+                                    confirming_providers.add(_pn_low)
+                                continue
+
+                            # 2. Peer proposing/co-authoring a real [IDLE_PATCH] for the same file confirms t_file
+                            if any(pb["file_key"] == t_file for pb in _extract_structured_patch_blocks(_ptxt)):
+                                if not is_revised_synthesis or peer_sem_fps.get(_pn_low) == file_sem_fp:
+                                    confirming_providers.add(_pn_low)
                                 continue
                             if _pn_low == prop_low:
                                 continue
-                            if re.search(rf'\[idle_patch\s+file="[^"]*{re.escape(t_file)}"', _p_low):
-                                confirming_providers.add(_pn_low)
-                            elif re.search(
-                                rf'\[patch_review\b[^\]]*file\s*=\s*["\'][^"\']*{re.escape(t_file)}["\'][^\]]*verdict\s*=\s*["\']?confirmed',
-                                _r2_low,
-                            ):
-                                confirming_providers.add(_pn_low)
-                            elif prop_low and prop_low != "synthesizer" and f"[vote: {prop_low}]" in _r2_low:
+
+                            # 3. File-scoped natural-language hold check for non-author peers
+                            if _hold_nl_re.search(_r2_low):
+                                mentioned_py = set(re.findall(r'\b([a-z0-9_]+\.py)\b', _r2_low))
+                                scoped_hold = (not mentioned_py) or (mentioned_py <= {t_file})
+                                if not scoped_hold:
+                                    for _para in re.split(r'\n\s*\n+', _r2_low):
+                                        if _hold_nl_re.search(_para) and t_file in _para:
+                                            scoped_hold = True
+                                            break
+                                if scoped_hold:
+                                    if is_revised_synthesis and all_peer_sems_differ:
+                                        checklist_notes.append(f"{_pn_low}: raised concerns on earlier draft")
+                                        if _pn_low not in objecting_providers:
+                                            objecting_providers.append(_pn_low)
+                                    else:
+                                        hold_providers.add(_pn_low)
+                                    continue
+
+                            # 4. Natural-language / [vote:] confirmation for t_file
+                            if prop_low and prop_low != "synthesizer" and f"[vote: {prop_low}]" in _r2_low:
                                 confirming_providers.add(_pn_low)
                             elif t_file in _r2_low and re.search(
                                 rf'(?<!not\s)(?<!un)\b(?:confirmed|approved|verified\s+exact|looks\s+good\s+to\s+apply|agree\s+with\s+{re.escape(prop_low or "patch")})\b',
                                 _r2_low,
                             ):
                                 confirming_providers.add(_pn_low)
-                        if (hold_providers and len(confirming_providers) <= len(hold_providers)) or len(confirming_providers) < 2:
-                            hold_list = f" (Held/rejected by: {', '.join(sorted(hold_providers))})" if hold_providers else ""
-                            return (
-                                False,
-                                f"⏸ **2-AI Patch Consensus Gate**: Patch for `{t_file}` proposed by `{proposer_name}` is held pending agreement from at least 2 distinct AI providers{hold_list}.",
+
+                        for _rev in (extra_reviews or {}).get(t_file, []):
+                            _rp = (_rev.get("provider") or "").strip().lower()
+                            _rv = (_rev.get("verdict") or "").strip().lower()
+                            _rfp = (_rev.get("fingerprint") or "").strip().lower()
+                            _rr = (_rev.get("reason") or "").strip()
+                            if not _rp:
+                                continue
+                            if _rv in ("confirmed", "approved"):
+                                if _rfp and file_fp and _rfp != file_fp:
+                                    hold_providers.add(_rp)
+                                    hold_reasons.append(
+                                        f"{_rp}: fingerprint mismatch (expected {file_fp}, got {_rfp})"
+                                    )
+                                else:
+                                    confirming_providers.add(_rp)
+                            else:
+                                hold_providers.add(_rp)
+                                if _rr:
+                                    hold_reasons.append(f"{_rp}: {_rr}")
+
+                        if hold_providers and len(confirming_providers) <= len(hold_providers):
+                            status = "rejected"
+                        elif len(confirming_providers) < 2:
+                            status = "needs_review"
+                        else:
+                            status = "confirmed"
+
+                        hold_note = ""
+                        if status != "confirmed":
+                            display_prop = (
+                                proposer_name
+                                if (proposer_name and proposer_name != "synthesizer")
+                                else (synth_prov_low or "synthesizer")
                             )
+                            hold_list = (
+                                f" (Held/rejected by: {', '.join(sorted(hold_providers))})"
+                                if hold_providers
+                                else ""
+                            )
+                            reason_tail = f" [{'; '.join(hold_reasons)}]" if hold_reasons else ""
+                            hold_note = (
+                                f"⏸ **2-AI Patch Consensus Gate**: Patch for `{t_file}` proposed by `{display_prop}` "
+                                f"is held pending agreement from at least 2 distinct AI providers{hold_list}.{reason_tail}"
+                            )
+
+                        verdicts[t_file] = {
+                            "status": status,
+                            "confirming": confirming_providers,
+                            "holding": hold_providers,
+                            "fingerprint": file_fp,
+                            "semantic_fingerprint": file_sem_fp,
+                            "hold_note": hold_note,
+                            "checklist_notes": checklist_notes,
+                            "objecting_providers": objecting_providers,
+                            "blocks": f_blocks,
+                        }
+                    return verdicts
+
+                def _has_multi_agent_patch_confirmation(patch_text: str, proposer_name: str) -> tuple[bool, str]:
+                    if len(succeeded_initial) < 2:
+                        return True, "single_provider_only"
+                    verdicts = _evaluate_patch_consensus_by_file(patch_text, proposer_name)
+                    if not verdicts:
+                        return True, "no_target_files"
+                    for _v in verdicts.values():
+                        if _v["status"] != "confirmed":
+                            return False, _v["hold_note"]
                     return True, "confirmed"
 
+                _pref_reviewer_order = ["deepseek", "gemini", "openai", "mistral", "qwen", "groq", "cerebras", "cohere"]
+
+                def _pick_distinct_reviewer(excluded_low: set[str]) -> str | None:
+                    if _health_reg is not None and hasattr(_health_reg, "is_tightly_limited"):
+                        non_lim = [c for c in succeeded_initial if not _health_reg.is_tightly_limited(c)]
+                        pool = non_lim or list(succeeded_initial)
+                    else:
+                        pool = list(succeeded_initial)
+                    avail = [c for c in pool if c.lower() not in excluded_low]
+                    if not avail:
+                        avail = [c for c in succeeded_initial if c.lower() not in excluded_low]
+                    if not avail:
+                        return None
+                    return next((c for c in _pref_reviewer_order if c in avail), avail[0])
+
+                def _build_evidence_ctx_for_review() -> str:
+                    if not shared_evidence_locker:
+                        return "(No external source excerpts cached; verify against the diff carefully.)"
+                    return _format_shared_evidence_locker(shared_evidence_locker, max_chars=24000)
+
+                def _append_unique_hold_note(note: str) -> None:
+                    if note and note not in _held_by_consensus_notes:
+                        _held_by_consensus_notes.append(note)
+
+                def _filter_stale_base_files(candidate_files: set[str]) -> set[str]:
+                    if not candidate_files or not _initial_live_file_hashes:
+                        return candidate_files
+                    stale: set[str] = set()
+                    try:
+                        import palace_ouroboros as _po_chk
+                        live_root = Path(getattr(_po_chk, "LIVE_DIR", ""))
+                    except Exception:
+                        return candidate_files
+                    if not live_root.is_dir():
+                        return candidate_files
+                    for _cf in sorted(candidate_files):
+                        _init_h = _initial_live_file_hashes.get(_cf)
+                        if not _init_h:
+                            continue
+                        _disk_p = live_root / _cf
+                        if _disk_p.is_file():
+                            _cur_h = hashlib.sha256(_disk_p.read_bytes()).hexdigest()
+                            if _cur_h != _init_h:
+                                stale.add(_cf)
+                                _stale_note = (
+                                    f"⏸ **2-AI Patch Consensus Gate**: Base file `{_cf}` changed on disk between review "
+                                    f"and apply — re-review required before patching."
+                                )
+                                _append_unique_hold_note(_stale_note)
+                                if _cf not in _final_held_files:
+                                    _final_held_files.append(_cf)
+                    return candidate_files - stale
+
                 _held_by_consensus_notes: list[str] = []
-                if synthesis and synthesis.text and "[IDLE_PATCH" in synthesis.text.upper():
-                    _syn_files = [
-                        Path(m.strip()).name.lower()
-                        for m in re.findall(r'\[IDLE_PATCH\s+file="([^"]+)"', synthesis.text, flags=re.IGNORECASE)
-                        if m.strip()
-                    ]
-                    _syn_proposer = "synthesizer"
-                    for _pn, _pr in active_results.items():
-                        if _pr.succeeded and _pr.response and any(
-                            re.search(rf'\[idle_patch\s+file="[^"]*{re.escape(sf)}"', (_pr.response.text or "").lower())
-                            for sf in _syn_files
-                        ):
-                            _syn_proposer = _pn
+                _saw_structured_patch_blocks = False
+                _final_rejected_files: list[str] = []
+                _final_held_files: list[str] = []
+                _syn_evaluated_files: set[str] = set()
+                _syn_confirmed_files: set[str] = set()
+
+                _syn_blocks = _extract_structured_patch_blocks(synthesis.text) if (synthesis and synthesis.text) else []
+                if synthesis and synthesis.text and _syn_blocks:
+                    _saw_structured_patch_blocks = True
+                    _syn_grouped: dict[str, list[dict[str, Any]]] = {}
+                    for _sb in _syn_blocks:
+                        _syn_grouped.setdefault(_sb["file_key"], []).append(_sb)
+                    _matched_proposers: set[str] = set()
+                    _all_files_matched_exact_peer = True
+                    for _sf, _sf_blocks in _syn_grouped.items():
+                        _sf_sem = _compute_file_semantic_fingerprint(_sf_blocks)
+                        _sf_match = None
+                        for _pn, _pr in active_results.items():
+                            if _pr.succeeded and _pr.response:
+                                _p_sf_blocks = [
+                                    pb
+                                    for pb in _extract_structured_patch_blocks(_pr.response.text or "")
+                                    if pb["file_key"] == _sf
+                                ]
+                                if _p_sf_blocks and _compute_file_semantic_fingerprint(_p_sf_blocks) == _sf_sem:
+                                    _sf_match = _pn
+                                    break
+                        if _sf_match is not None:
+                            _matched_proposers.add(_sf_match)
+                        else:
+                            _all_files_matched_exact_peer = False
+
+                    _sp_name = (getattr(synthesis, "provider_name", "") or "").strip()
+                    if _all_files_matched_exact_peer and _matched_proposers:
+                        _syn_proposer = next(iter(_matched_proposers))
+                        _syn_is_revised = False
+                    elif _sp_name and _sp_name.lower() in {s.lower() for s in succeeded_initial}:
+                        _syn_proposer = _sp_name
+                        _syn_is_revised = not _all_files_matched_exact_peer
+                    elif _matched_proposers:
+                        _syn_proposer = next(iter(_matched_proposers))
+                        _syn_is_revised = False
+                    else:
+                        _syn_proposer = "synthesizer"
+                        _syn_is_revised = not _all_files_matched_exact_peer
+
+                    _syn_extra_reviews: dict[str, list[dict[str, str]]] = {}
+                    syn_verdicts = _evaluate_patch_consensus_by_file(
+                        synthesis.text,
+                        _syn_proposer,
+                        extra_reviews=_syn_extra_reviews,
+                        is_revised_synthesis=_syn_is_revised,
+                    )
+                    _syn_evaluated_files.update(syn_verdicts.keys())
+
+                    # Post-synthesis exact-diff 2nd-AI review pass for files with `needs_review`.
+                    # Explicit `HOLD`/`REJECTED` vetoes on an unchanged diff (`status == "rejected"`) are NEVER overridden here.
+                    _asked_reviewers: set[str] = set()
+                    for _rev_pass in range(2):
+                        _needs_rev_files = [f for f, v in syn_verdicts.items() if v["status"] == "needs_review"]
+                        if not _needs_rev_files or len(succeeded_initial) < 2:
                             break
-                    _syn_ok, _syn_hold_note = _has_multi_agent_patch_confirmation(synthesis.text, _syn_proposer)
-                    if _syn_ok:
+                        _excl = set(_asked_reviewers)
+                        _pref_objectors: list[str] = []
+                        for _nf in _needs_rev_files:
+                            _excl.update(syn_verdicts[_nf]["confirming"])
+                            _excl.update(syn_verdicts[_nf]["holding"])
+                            for _op in syn_verdicts[_nf].get("objecting_providers", []):
+                                if _op not in _pref_objectors:
+                                    _pref_objectors.append(_op)
+                        _reviewer = next(
+                            (
+                                c
+                                for c in succeeded_initial
+                                if c.lower() in _pref_objectors and c.lower() not in _excl
+                            ),
+                            None,
+                        )
+                        if not _reviewer:
+                            _reviewer = _pick_distinct_reviewer(_excl)
+                        if not _reviewer:
+                            break
+                        _asked_reviewers.add(_reviewer.lower())
+                        _rev_payload_parts: list[str] = []
+                        _rev_checklist_lines: list[str] = []
+                        for _nf in _needs_rev_files:
+                            _vinfo = syn_verdicts[_nf]
+                            _rev_payload_parts.append(
+                                f"File: {_nf} | SHA256-Fingerprint: {_vinfo['fingerprint']}\n"
+                                + "\n\n".join(b["raw_block"] for b in _vinfo["blocks"])
+                            )
+                            for _cn in _vinfo.get("checklist_notes", []):
+                                _rev_checklist_lines.append(f"- {_nf}: {_cn}")
+                        _checklist_sec = (
+                            "\n\nPRIOR ROUND 2 OBJECTIONS TO VERIFY FIXED IN THIS REVISED DIFF:\n"
+                            + "\n".join(_rev_checklist_lines)
+                            if _rev_checklist_lines
+                            else ""
+                        )
+                        _rev_prompt = (
+                            f"You are the independent 2nd-AI Code Reviewer ({_reviewer.upper()}).\n"
+                            f"Inspect the EXACT diff block(s) synthesized by `{_syn_proposer}` against the user request and verified source excerpts.\n\n"
+                            f"USER REQUEST:\n{effective_question}\n\n"
+                            f"VERIFIED SOURCE EXCERPTS:\n{_build_evidence_ctx_for_review()}{_checklist_sec}\n\n"
+                            f"EXACT PROPOSED DIFF(S) & SHA256 FINGERPRINTS:\n"
+                            + "\n\n---\n\n".join(_rev_payload_parts)
+                            + "\n\nFor EACH file above, reply with ONLY one tag per line:\n"
+                            '`[PATCH_REVIEW file="<filename>" fingerprint="<exact_12_hex_fingerprint>" verdict="CONFIRMED" reason="..."]`\n'
+                            'if exact and bug-free (including prior Round 2 objections resolved), OR `verdict="HOLD"` / `verdict="REJECTED"` with reason if anything is still wrong or unverified.'
+                        )
+                        _rev_res = _dispatch_internal_followup(_reviewer, _rev_prompt)
+                        _rev_txt = (_rev_res.response.text or "") if (_rev_res and _rev_res.succeeded and _rev_res.response) else ""
+                        _parsed_tags = _parse_patch_review_tags(_rev_txt)
+                        for _nf in _needs_rev_files:
+                            _matched = [tg for tg in _parsed_tags if tg["file"] == _nf]
+                            if not _matched and len(_needs_rev_files) == 1:
+                                _matched = [tg for tg in _parsed_tags if not tg["file"]]
+                            if _matched:
+                                for _tg in _matched:
+                                    _syn_extra_reviews.setdefault(_nf, []).append(
+                                        {
+                                            "provider": _reviewer,
+                                            "verdict": _tg["verdict"],
+                                            "fingerprint": _tg["fingerprint"],
+                                            "reason": _tg["reason"],
+                                        }
+                                    )
+                            else:
+                                _syn_extra_reviews.setdefault(_nf, []).append(
+                                    {
+                                        "provider": _reviewer,
+                                        "verdict": "hold",
+                                        "fingerprint": "",
+                                        "reason": _rev_txt.strip()[:220] or "no confirmation returned",
+                                    }
+                                )
+                        syn_verdicts = _evaluate_patch_consensus_by_file(
+                            synthesis.text,
+                            _syn_proposer,
+                            extra_reviews=_syn_extra_reviews,
+                            is_revised_synthesis=_syn_is_revised,
+                        )
+
+                    _syn_confirmed_files = {f for f, v in syn_verdicts.items() if v["status"] == "confirmed"}
+                    _syn_held_files = {f for f, v in syn_verdicts.items() if v["status"] != "confirmed"}
+                    _syn_fresh_conf = _filter_stale_base_files(_syn_confirmed_files)
+                    _syn_held_files |= (_syn_confirmed_files - _syn_fresh_conf)
+                    _syn_confirmed_files = _syn_fresh_conf
+
+                    if _syn_held_files:
+                        synthesis.text = _strip_patch_blocks_safely(synthesis.text, only_files=_syn_held_files)
+                        for _hf in _syn_held_files:
+                            _v_hf = syn_verdicts.get(_hf) or {}
+                            _hnote = _v_hf.get("hold_note", "")
+                            if _hnote:
+                                _append_unique_hold_note(_hnote)
+                            if _hf not in _final_held_files:
+                                _final_held_files.append(_hf)
+
+                    if _syn_confirmed_files:
                         cleaned_syn, applied_files, autopatch_summary = execute_live_autopatches_in_text(
                             synthesis.text,
                             author="council_autopatch",
@@ -4912,15 +5919,14 @@ Instructions:
                         )
                         synthesis.text = cleaned_syn
                         _collect_rejections(cleaned_syn)
-                    else:
-                        _held_by_consensus_notes.append(_syn_hold_note)
-                        synthesis.text = re.sub(
-                            r"(?is)\[IDLE_PATCH\b.*?((?:\[/IDLE_PATCH\])|(?=⚡?\s*\[AUTOPATCH|\Z))",
-                            "",
-                            synthesis.text,
-                        ).strip()
-                        if _syn_hold_note not in synthesis.text:
-                            synthesis.text = f"{synthesis.text}\n\n---\n{_syn_hold_note}".strip()
+                        if synthesis.text and _extract_structured_patch_blocks(synthesis.text):
+                            synthesis.text = _strip_patch_blocks_safely(synthesis.text)
+                    for _hn in _held_by_consensus_notes:
+                        if synthesis.text:
+                            if _hn not in synthesis.text:
+                                synthesis.text = f"{synthesis.text}\n\n---\n{_hn}".strip()
+                        else:
+                            synthesis.text = _hn
 
                 # Also apply any peer-confirmed Round 2 [IDLE_PATCH] blocks targeting files/hunks omitted by synthesis.text
                 peer_patch_candidates: list[tuple[int, str, str]] = []
@@ -4929,55 +5935,80 @@ Instructions:
                         _p_txt = _p_res.response.text or ""
                         if "[Round 2 Peer Deliberation / Refinement]:" in _p_txt:
                             _p_txt = _p_txt.split("[Round 2 Peer Deliberation / Refinement]:", 1)[1]
-                        _h_cnt = _p_txt.count("<<<TARGET")
+                        _p_blocks = _extract_structured_patch_blocks(_p_txt)
+                        _h_cnt = sum(len(b["hunks"]) for b in _p_blocks)
                         if _h_cnt > 0:
                             peer_patch_candidates.append((_h_cnt, _p_name, _p_txt))
                 peer_patch_candidates.sort(key=lambda x: x[0], reverse=True)
                 for _, _bp_name, _bp_txt in peer_patch_candidates:
+                    _saw_structured_patch_blocks = True
                     try:
                         from palace_ouroboros import normalize_editable_relpath as _norm_rel
                     except Exception:
                         _norm_rel = lambda raw: Path(raw).name
-                    _bp_files = [
-                        _norm_rel(m.strip())
-                        for m in re.findall(r'\[IDLE_PATCH\s+file="([^"]+)"', _bp_txt, flags=re.IGNORECASE)
-                        if m.strip()
-                    ]
-                    if applied_files and not rejection_notes and all(f in applied_files for f in _bp_files):
+                    _bp_blocks = _extract_structured_patch_blocks(_bp_txt)
+                    _bp_files = [_norm_rel(b["file"]) for b in _bp_blocks]
+                    _applied_keys = {Path(af).name.lower() for af in applied_files}
+                    if all(
+                        (Path(f).name.lower() in _applied_keys and not rejection_notes)
+                        or (Path(f).name.lower() in _syn_evaluated_files and Path(f).name.lower() in _final_held_files)
+                        for f in _bp_files
+                    ):
                         continue
-                    _peer_ok, _hold_note = _has_multi_agent_patch_confirmation(_bp_txt, _bp_name)
-                    if not _peer_ok:
-                        _held_by_consensus_notes.append(_hold_note)
-                        if synthesis and synthesis.text and _hold_note not in synthesis.text:
-                            synthesis.text += f"\n\n---\n{_hold_note}"
-                    else:
-                        _c_txt, _af, _asum = execute_live_autopatches_in_text(
-                            _bp_txt,
-                            author=f"{_bp_name}_autopatch",
-                            sync_before_apply=(not applied_files),
-                            notify_mailbox=False,
-                        )
-                        _collect_rejections(_c_txt)
-                        if _af:
-                            new_rejs = [
-                                ln.strip()
-                                for ln in (_c_txt or "").splitlines()
-                                if "⚠" in ln and ("Autopatch Rejected" in ln or "Autopatch Error" in ln)
-                            ]
-                            if not new_rejs:
-                                rejection_notes.clear()
-                            else:
-                                _collect_rejections(_c_txt)
-                            for _f_i in _af:
-                                if _f_i not in applied_files:
-                                    applied_files.append(_f_i)
-                            autopatch_summary = f"{autopatch_summary}; {_asum}".strip("; ") if autopatch_summary else _asum
-                            if synthesis and synthesis.text:
-                                synthesis.text += f"\n\n---\n✓ **Verified & Staged Patch ({_bp_name} → {', '.join(_af)})**: {_asum}"
+                    _peer_verdicts = _evaluate_patch_consensus_by_file(_bp_txt, _bp_name)
+                    _peer_held_files = {f for f, v in _peer_verdicts.items() if v["status"] != "confirmed"}
+                    _peer_conf_files = {
+                        f
+                        for f, v in _peer_verdicts.items()
+                        if v["status"] == "confirmed" and (not applied_files or bool(rejection_notes) or f not in _applied_keys)
+                    }
+                    _peer_fresh_conf = _filter_stale_base_files(_peer_conf_files)
+                    _peer_held_files |= (_peer_conf_files - _peer_fresh_conf)
+                    _peer_conf_files = _peer_fresh_conf
+                    for _phf in _peer_held_files:
+                        if _phf in _syn_evaluated_files:
+                            continue
+                        _ph_note = (_peer_verdicts.get(_phf) or {}).get("hold_note", "")
+                        if _phf not in _final_held_files:
+                            _final_held_files.append(_phf)
+                        if _ph_note:
+                            _append_unique_hold_note(_ph_note)
+                        if synthesis and synthesis.text and _ph_note and _ph_note not in synthesis.text:
+                            synthesis.text = f"{synthesis.text}\n\n---\n{_ph_note}".strip()
+                    if _peer_conf_files:
+                        _bp_exec_txt = _bp_txt
+                        _strip_peer_keys = _peer_held_files | (_applied_keys if (applied_files and not rejection_notes) else set())
+                        if _strip_peer_keys:
+                            _bp_exec_txt = _strip_patch_blocks_safely(_bp_txt, only_files=_strip_peer_keys)
+                        if _extract_structured_patch_blocks(_bp_exec_txt):
+                            _c_txt, _af, _asum = execute_live_autopatches_in_text(
+                                _bp_exec_txt,
+                                author=f"{_bp_name}_autopatch",
+                                sync_before_apply=(not applied_files),
+                                notify_mailbox=False,
+                            )
+                            _collect_rejections(_c_txt)
+                            if _af:
+                                new_rejs = [
+                                    ln.strip()
+                                    for ln in (_c_txt or "").splitlines()
+                                    if "⚠" in ln and ("Autopatch Rejected" in ln or "Autopatch Error" in ln)
+                                ]
+                                if not new_rejs:
+                                    rejection_notes.clear()
+                                else:
+                                    _collect_rejections(_c_txt)
+                                for _f_i in _af:
+                                    if _f_i not in applied_files:
+                                        applied_files.append(_f_i)
+                                autopatch_summary = f"{autopatch_summary}; {_asum}".strip("; ") if autopatch_summary else _asum
+                                if synthesis and synthesis.text:
+                                    synthesis.text += f"\n\n---\n✓ **Verified & Staged Patch ({_bp_name} → {', '.join(_af)})**: {_asum}"
 
-                if not applied_files and session_context and is_terse_patch_confirmation(cleaned_q):
+                if not applied_files and not _held_by_consensus_notes and not approval_gated_request and session_context and is_terse_patch_confirmation(cleaned_q):
                     last_assistant_block = session_context.rsplit("\n\nASSISTANT", 1)[-1]
-                    if "[IDLE_PATCH" in last_assistant_block.upper():
+                    if _extract_structured_patch_blocks(last_assistant_block):
+                        _saw_structured_patch_blocks = True
                         _c_sc, _af_sc, _asum_sc = execute_live_autopatches_in_text(
                             last_assistant_block,
                             author="council_confirmed_autopatch",
@@ -4993,7 +6024,7 @@ Instructions:
                 # If no patch was applied yet, OR if any peer had a rejected patch / unapplied Round 2 tool read,
                 # run the In-Turn Lead Coding Architect Self-Heal / Patch Generation pass!
                 has_unapplied_r2_tools = any(
-                    "[ON-DEMAND SOURCE CODE TOOL RESULT]" in (v.response.text or "") and "[IDLE_PATCH" not in (v.response.text or "").upper()
+                    "[ON-DEMAND SOURCE CODE TOOL RESULT]" in (v.response.text or "") and not _extract_structured_patch_blocks(v.response.text or "")
                     for v in active_results.values()
                     if v.succeeded and v.response is not None
                 )
@@ -5073,7 +6104,7 @@ Instructions:
                     _emit_provider_cost(heal_res, heal_prompt, source="autopatch")
                     if heal_res and heal_res.succeeded and heal_res.response and heal_res.response.text:
                         heal_txt = heal_res.response.text
-                        if "[TOOL:" in heal_txt and "[IDLE_PATCH" not in heal_txt.upper():
+                        if "[TOOL:" in heal_txt and not _extract_structured_patch_blocks(heal_txt):
                             from idle_service import execute_all_code_tools_in_text
                             hop2_out = execute_all_code_tools_in_text(heal_txt)
                             if hop2_out:
@@ -5086,45 +6117,94 @@ Instructions:
                                 _emit_provider_cost(hop2_res, hop2_prompt, source="autopatch")
                                 if hop2_res and hop2_res.succeeded and hop2_res.response and hop2_res.response.text:
                                     heal_txt = hop2_res.response.text
-                        if "[IDLE_PATCH" in heal_txt.upper():
-                            _heal_confirmed = True
+                        _heal_blocks = _extract_structured_patch_blocks(heal_txt)
+                        if _heal_blocks:
+                            _saw_structured_patch_blocks = True
+                            _heal_grouped: dict[str, list[dict[str, Any]]] = {}
+                            for _hb in _heal_blocks:
+                                _heal_grouped.setdefault(_hb["file_key"], []).append(_hb)
+                            _heal_fps = {fk: _compute_file_patch_fingerprint(bs) for fk, bs in _heal_grouped.items()}
+                            _heal_conf_files = set(_heal_grouped.keys())
+                            _heal_held_files: set[str] = set()
                             if len(succeeded_initial) >= 2:
                                 _reviewer = next((c for c in lead_pool if c != lead_coder), next((c for c in succeeded_initial if c != lead_coder), None))
                                 if _reviewer:
+                                    _fp_lines = "\n".join(
+                                        f"File: {fk} | SHA256-Fingerprint: {fp}" for fk, fp in _heal_fps.items()
+                                    )
                                     _rev_prompt = (
                                         f"You are the independent 2nd-AI Code Reviewer ({_reviewer.upper()}).\n"
                                         f"Verify the proposed patch from {lead_coder.upper()} against the retrieved source code and user goal.\n\n"
                                         f"USER REQUEST:\n{effective_question}\n\n"
                                         f"RETRIEVED SOURCE CONTEXT:\n{gathered_ctx[-24000:]}\n\n"
+                                        f"FILES & SHA256 FINGERPRINTS:\n{_fp_lines}\n\n"
                                         f"PROPOSED PATCH:\n{heal_txt}\n\n"
-                                        f"Reply ONLY with `[PATCH_REVIEW file=\"<filename>\" verdict=\"CONFIRMED\" reason=\"...\"]` if exact and bug-free, "
+                                        f"Reply ONLY with `[PATCH_REVIEW file=\"<filename>\" fingerprint=\"<12_hex_fingerprint>\" verdict=\"CONFIRMED\" reason=\"...\"]` for each file if exact and bug-free, "
                                         f"or `[PATCH_REVIEW file=\"<filename>\" verdict=\"REJECTED\" reason=\"...\"]` / `HOLD` if anything is wrong or unverified."
                                     )
                                     _rev_res = _dispatch_internal_followup(_reviewer, _rev_prompt)
                                     _rev_txt = (_rev_res.response.text or "") if (_rev_res and _rev_res.succeeded and _rev_res.response) else ""
-                                    _rev_low = _rev_txt.lower()
-                                    _has_conf = bool(re.search(r'verdict\s*=\s*["\']?confirmed\b', _rev_low))
-                                    _has_block = bool(re.search(r'verdict\s*=\s*["\']?(?:hold|reject\w*)|\bnot\s+verified\b|\bunverified\b', _rev_low))
-                                    if not (_has_conf and not _has_block):
-                                        _heal_confirmed = False
-                                        _rm_m = re.search(r'reason\s*=\s*["\']([^"\']*)["\']', _rev_txt, re.IGNORECASE)
-                                        _rev_reason = _rm_m.group(1).strip() if _rm_m else (_rev_txt.strip()[:220] or "no confirmation returned")
-                                        _lead_hold = f"⏸ **2-AI Patch Consensus Gate**: Lead coder (`{lead_coder}`) patch held — reviewer (`{_reviewer}`) did not confirm ({_rev_reason})."
-                                        _held_by_consensus_notes.append(_lead_hold)
-                                        if synthesis and synthesis.text:
-                                            synthesis.text = f"{synthesis.text}\n\n---\n{_lead_hold}"
+                                    _rev_tags = _parse_patch_review_tags(_rev_txt)
+                                    _heal_conf_files = set()
+                                    for _hfk, _hfp in _heal_fps.items():
+                                        _ftags = [tg for tg in _rev_tags if tg["file"] == _hfk]
+                                        if not _ftags and len(_heal_fps) == 1:
+                                            _ftags = [tg for tg in _rev_tags if not tg["file"]]
+                                        _has_block_tg = next((tg for tg in _ftags if tg["verdict"].startswith(("hold", "reject"))), None)
+                                        _has_conf_tg = next((tg for tg in _ftags if tg["verdict"] in ("confirmed", "approved")), None)
+                                        _tag_fp = _has_conf_tg.get("fingerprint", "") if _has_conf_tg else ""
+                                        if _has_block_tg is not None:
+                                            _rev_reason = _has_block_tg["reason"] or _rev_txt.strip()[:220] or "rejected by reviewer"
+                                            _heal_held_files.add(_hfk)
+                                        elif _has_conf_tg is not None and _tag_fp and _hfp and _tag_fp != _hfp:
+                                            _rev_reason = f"fingerprint mismatch (expected {_hfp}, got {_tag_fp})"
+                                            _heal_held_files.add(_hfk)
+                                        elif _has_conf_tg is not None and "not verified" not in _rev_txt.lower() and "unverified" not in _rev_txt.lower():
+                                            _heal_conf_files.add(_hfk)
+                                        elif not _rev_tags and re.search(r'verdict\s*=\s*["\']?confirmed\b', _rev_txt.lower()) and not re.search(r'verdict\s*=\s*["\']?(?:hold|reject\w*)|\bnot\s+verified\b|\bunverified\b', _rev_txt.lower()):
+                                            _heal_conf_files.add(_hfk)
                                         else:
-                                            synthesis = SynthesisResult(text=_lead_hold, provider_name="palace", contributors=tuple(succeeded_initial))
-                            if _heal_confirmed:
+                                            _rm_m = re.search(r'reason\s*=\s*["\']([^"\']*)["\']', _rev_txt, re.IGNORECASE)
+                                            _rev_reason = _rm_m.group(1).strip() if _rm_m else (_rev_txt.strip()[:220] or "no confirmation returned")
+                                            _heal_held_files.add(_hfk)
+
+                                        if _hfk in _heal_held_files:
+                                            _lead_hold = f"⏸ **2-AI Patch Consensus Gate**: Lead coder (`{lead_coder}`) patch for `{_hfk}` held — reviewer (`{_reviewer}`) did not confirm ({_rev_reason})."
+                                            _append_unique_hold_note(_lead_hold)
+                                            if _hfk not in _final_held_files:
+                                                _final_held_files.append(_hfk)
+                                            if synthesis and synthesis.text:
+                                                if _lead_hold not in synthesis.text:
+                                                    synthesis.text = f"{synthesis.text}\n\n---\n{_lead_hold}"
+                                            else:
+                                                synthesis = SynthesisResult(text=_lead_hold, provider_name="palace", contributors=tuple(succeeded_initial))
+
+                            _heal_fresh_conf = _filter_stale_base_files(_heal_conf_files)
+                            _heal_held_files |= (_heal_conf_files - _heal_fresh_conf)
+                            _heal_conf_files = _heal_fresh_conf
+                            if _heal_held_files:
+                                for _hhn in list(_held_by_consensus_notes):
+                                    if synthesis and synthesis.text and _hhn not in synthesis.text:
+                                        synthesis.text = f"{synthesis.text}\n\n---\n{_hhn}"
+                                    elif synthesis is None:
+                                        synthesis = SynthesisResult(text=_hhn, provider_name="palace", contributors=tuple(succeeded_initial))
+                            if _heal_conf_files:
+                                _heal_exec_txt = (
+                                    _strip_patch_blocks_safely(heal_txt, only_files=_heal_held_files)
+                                    if _heal_held_files
+                                    else heal_txt
+                                )
                                 cleaned_h, _af2, _asum2 = execute_live_autopatches_in_text(
-                                    heal_txt,
+                                    _heal_exec_txt,
                                     author=f"{lead_coder}_autopatch",
                                     sync_before_apply=(not applied_files),
                                     notify_mailbox=False,
                                 )
                                 _collect_rejections(cleaned_h)
                                 if _af2:
-                                    applied_files.extend(_af2)
+                                    for _af_item in _af2:
+                                        if _af_item not in applied_files:
+                                            applied_files.append(_af_item)
                                     autopatch_summary = _asum2
                                     if synthesis and synthesis.text:
                                         synthesis.text = f"{synthesis.text}\n\n{cleaned_h}"
@@ -5137,12 +6217,8 @@ Instructions:
                                         synthesis = SynthesisResult(text=cleaned_h, provider_name="palace", contributors=tuple(succeeded_initial))
 
                 if rejection_notes:
-                    if synthesis and synthesis.text and "AUTOPATCH STAGED" in synthesis.text.upper():
-                        synthesis.text = re.sub(
-                            r"(?im)^[ \t]*⚡?\s*\[AUTOPATCH STAGED:[^\]]*\][ \t]*\r?\n?",
-                            "",
-                            synthesis.text,
-                        ).strip()
+                    if synthesis and synthesis.text:
+                        synthesis.text = _sanitize_false_patch_narration(synthesis.text)
                     diag_tail = "\n".join(rejection_notes)
                     if synthesis and synthesis.text:
                         if rejection_notes[0] not in synthesis.text:
@@ -5150,14 +6226,13 @@ Instructions:
                     else:
                         synthesis = SynthesisResult(text=diag_tail, provider_name="palace", contributors=tuple(succeeded_initial))
 
+                if synthesis and synthesis.text and _extract_structured_patch_blocks(synthesis.text):
+                    synthesis.text = _strip_patch_blocks_safely(synthesis.text)
+
                 if not applied_files:
-                    # Never leave a false-positive ⚡ [AUTOPATCH STAGED] banner when 0 files were patched
+                    # Never leave a false-positive ⚡ [AUTOPATCH STAGED] banner or optimistic staging prose when 0 files were patched
                     if synthesis and synthesis.text:
-                        synthesis.text = re.sub(
-                            r"(?im)^[ \t]*⚡\s*\[AUTOPATCH STAGED:[^\]]*\][ \t]*\r?\n?",
-                            "",
-                            synthesis.text,
-                        ).strip()
+                        synthesis.text = _sanitize_false_patch_narration(synthesis.text)
                     if not approval_gated_request and not _synthesis_paused_for_user and not _held_by_consensus_notes and ((is_autopatch and explicit_autopatch_requested) or (is_autopatch and rejection_notes)):
                         diag_block = (
                             "\n".join(rejection_notes)
@@ -5168,24 +6243,38 @@ Instructions:
                             synthesis.text = f"{synthesis.text}\n\n---\n{diag_block}"
                         elif synthesis is None:
                             synthesis = SynthesisResult(text=diag_block, provider_name="palace", contributors=tuple(succeeded_initial))
+                elif synthesis and synthesis.text and "[AUTOPATCH STAGED" in synthesis.text.upper() and _saw_structured_patch_blocks:
+                    # Clean unexecuted placeholder banners when peer fallback applied a different file
+                    if not _syn_confirmed_files:
+                        synthesis.text = _sanitize_false_patch_narration(synthesis.text)
+
+                if _saw_structured_patch_blocks and synthesis and synthesis.text and (applied_files or _final_held_files or rejection_notes):
+                    _ledger_parts: list[str] = []
+                    _ledger_parts.append(f"Applied: {', '.join(applied_files) if applied_files else 'none'}")
+                    if _final_held_files:
+                        _ledger_parts.append(f"Held: {', '.join(_final_held_files)}")
+                    if rejection_notes:
+                        _ledger_parts.append(f"Rejections: {len(rejection_notes)}")
+                    _ledger_line = "**Patch Execution Status**: " + " | ".join(_ledger_parts)
+                    if "**Patch Execution Status**:" not in synthesis.text:
+                        synthesis.text = f"{synthesis.text}\n\n{_ledger_line}".strip()
             except Exception as exc:
                 if synthesis and synthesis.text:
                     synthesis.text += f"\n\n---\n⚠ **Autopatch Error**: {exc}"
 
-        if not applied_files and synthesis and synthesis.text and "AUTOPATCH STAGED" in synthesis.text.upper():
-            synthesis.text = re.sub(
-                r"(?im)^[ \t]*⚡?\s*\[AUTOPATCH STAGED:[^\]]*\][ \t]*\r?\n?",
-                "",
-                synthesis.text,
-            ).strip()
-
-        if not is_autopatch and synthesis and synthesis.text:
-            if "[IDLE_PATCH" in synthesis.text.upper():
+        if not applied_files and synthesis and synthesis.text:
+            if is_autopatch:
+                synthesis.text = _sanitize_false_patch_narration(synthesis.text)
+            elif "AUTOPATCH STAGED" in synthesis.text.upper():
                 synthesis.text = re.sub(
-                    r"(?is)\[IDLE_PATCH\b.*?((?:\[/IDLE_PATCH\])|(?=⚡?\s*\[AUTOPATCH|\Z))",
+                    r"(?im)[ \t]*`?⚡?\s*\[AUTOPATCH STAGED:[^\]]*\]`?[ \t]*\r?\n?",
                     "",
                     synthesis.text,
                 ).strip()
+
+        if not is_autopatch and synthesis and synthesis.text:
+            if "[IDLE_PATCH" in synthesis.text.upper():
+                synthesis.text = _strip_patch_blocks_safely(synthesis.text)
             if "AUTOPATCH NOTICE" in synthesis.text.upper():
                 synthesis.text = re.sub(
                     r"(?im)(?:^|\n)(?:---\s*\n)?\s*⚠\s*\*\*Autopatch Notice\*\*:[^\n]*\r?\n?",

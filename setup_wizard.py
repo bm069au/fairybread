@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QRadioButton,
     QScrollArea,
@@ -301,9 +302,11 @@ class GuidedSetupWizardDialog(QDialog):
         config_path: Path = CONFIG_PATH,
         credential_store: CredentialStore | None = None,
         initial_page: int = 0,
+        appdata_root: Path | None = None,
     ):
         super().__init__(parent)
         self.config_path = Path(config_path)
+        self.appdata_root = Path(appdata_root) if appdata_root is not None else None
         self.credential_store = credential_store or CredentialStore()
         self.open_manual_requested = False
         self.restored_anything = False
@@ -967,6 +970,14 @@ class GuidedSetupWizardDialog(QDialog):
         self.restore_info_label.setStyleSheet("color:#8b949e; font-size:12px;")
         p_lay.addWidget(self.restore_info_label)
 
+        self.restore_version_banner = QLabel("")
+        self.restore_version_banner.setWordWrap(True)
+        self.restore_version_banner.setStyleSheet(
+            "background:#2b1f0e; color:#fbbf24; border:1px solid #92400e; border-radius:6px; padding:8px 10px; font-size:12px;"
+        )
+        self.restore_version_banner.hide()
+        p_lay.addWidget(self.restore_version_banner)
+
         self.restore_mem_check = QCheckBox("🧠 Restore Memory Palace, Conversations & Projects")
         self.restore_mem_check.setToolTip("Restore SQLite Memory Palace (memory.db), sessions, and uploaded/generated files")
         self.restore_settings_check = QCheckBox("⚙ Restore Settings, Profiles & Themes")
@@ -1008,6 +1019,14 @@ class GuidedSetupWizardDialog(QDialog):
         act_row.addWidget(self.restore_another_btn)
         act_row.addStretch(1)
         p_lay.addLayout(act_row)
+
+        self.restore_progress_bar = QProgressBar()
+        self.restore_progress_bar.setRange(0, 100)
+        self.restore_progress_bar.setValue(0)
+        self.restore_progress_bar.setTextVisible(True)
+        self.restore_progress_bar.setFixedHeight(18)
+        self.restore_progress_bar.hide()
+        p_lay.addWidget(self.restore_progress_bar)
 
         self.restore_status_label = QLabel("")
         self.restore_status_label.setWordWrap(True)
@@ -1056,7 +1075,14 @@ class GuidedSetupWizardDialog(QDialog):
         info = inspect_backup_zip(Path(zip_path))
         self._selected_zip_path = Path(zip_path)
         self._zip_info = info
-        self.restore_path_label.setText(f"Archive: {self._selected_zip_path.name} ({info.get('file_count', 0)} files)")
+        created_txt = str(info.get("created_at") or "")[:19].replace("T", " ")
+        bak_ver = str(info.get("backup_version") or "unknown")
+        self.restore_path_label.setStyleSheet("color:#86efac; font-weight:600; font-size:12.5px;")
+        self.restore_path_label.setText(
+            f"✓ Backup archive accepted: {self._selected_zip_path.name} ({info.get('file_count', 0)} files · v{bak_ver}"
+            + (f" · {created_txt}" if created_txt else "")
+            + ")"
+        )
         parts = []
         if info.get("has_memory"):
             parts.append("Memory & Chats")
@@ -1066,15 +1092,38 @@ class GuidedSetupWizardDialog(QDialog):
             parts.append("Encrypted API Keys" + (" [Password-Locked]" if info.get("password_protected") else " [Same-PC DPAPI]"))
         self.restore_info_label.setText("Contains: " + (", ".join(parts) if parts else "No recognized sections"))
 
+        ver_status = str(info.get("version_status") or "match")
+        ver_note = str(info.get("version_note") or "")
+        if ver_status == "incompatible_format":
+            self.restore_version_banner.setStyleSheet(
+                "background:#3b1219; color:#fca5a5; border:1px solid #991b1b; border-radius:6px; padding:8px 10px; font-size:12px;"
+            )
+            self.restore_version_banner.setText(f"⛔ {ver_note}")
+            self.restore_version_banner.show()
+        elif ver_status in {"older_backup", "newer_backup"}:
+            self.restore_version_banner.setStyleSheet(
+                "background:#2b1f0e; color:#fbbf24; border:1px solid #92400e; border-radius:6px; padding:8px 10px; font-size:12px;"
+            )
+            self.restore_version_banner.setText(f"⚠ {ver_note}")
+            self.restore_version_banner.show()
+        else:
+            self.restore_version_banner.hide()
+
         for chk, flag in (
             (self.restore_mem_check, bool(info.get("has_memory"))),
             (self.restore_settings_check, bool(info.get("has_settings"))),
             (self.restore_keys_check, bool(info.get("has_credentials"))),
         ):
-            chk.setEnabled(flag)
-            chk.setChecked(flag)
-        self.restore_exec_btn.setEnabled(any(bool(info.get(k)) for k in ("has_memory", "has_settings", "has_credentials")))
+            chk.setEnabled(flag and ver_status != "incompatible_format")
+            chk.setChecked(flag and ver_status != "incompatible_format")
+        self.restore_exec_btn.setEnabled(
+            ver_status != "incompatible_format"
+            and any(bool(info.get(k)) for k in ("has_memory", "has_settings", "has_credentials"))
+        )
         self.restore_pw_edit.clear()
+        self.restore_progress_bar.hide()
+        self.restore_status_label.setStyleSheet("color:#93c5fd; font-size:12px;")
+        self.restore_status_label.setText("Archive verified & ready. Review checkboxes above and click 'Restore Selected'.")
         self._sync_restore_pw_visibility()
 
     def _browse_backup_zip(self):
@@ -1089,38 +1138,23 @@ class GuidedSetupWizardDialog(QDialog):
         try:
             self.load_backup_zip_for_restore(Path(fp))
         except Exception as exc:
+            self.restore_status_label.setStyleSheet("color:#f87171; font-size:12px;")
+            self.restore_status_label.setText(f"⚠ Archive rejected: {exc}")
             QMessageBox.warning(self, "Invalid Backup Archive", str(exc))
 
-    def _execute_selective_restore(self):
-        if not self._selected_zip_path:
-            return
-        from backup_service import restore_full_backup_zip
-        try:
-            summary = restore_full_backup_zip(
-                self._selected_zip_path,
-                config_path=self.config_path,
-                backup_password=self.restore_pw_edit.text(),
-                restore_memory=self.restore_mem_check.isChecked(),
-                restore_settings=self.restore_settings_check.isChecked(),
-                restore_credentials=self.restore_keys_check.isChecked(),
-            )
-        except Exception as exc:
-            self.restore_status_label.setStyleSheet("color:#f87171; font-size:12px;")
-            self.restore_status_label.setText(f"⚠ Restore error: {exc}")
-            return
+    def _on_restore_complete(self, summary: dict[str, Any]):
+        from backup_service import format_restore_report_text
 
+        self.restore_exec_btn.setEnabled(True)
+        self.restore_progress_bar.setValue(100)
         self.restored_anything = True
         keys_n = int(summary.get("restored_keys_count") or 0)
         if self.restore_keys_check.isChecked() and not summary.get("skipped_credentials"):
             self._restored_keys_any = True
 
-        msg = f"✓ Restored {summary.get('restored_files', 0)} item(s) cleanly"
-        if keys_n > 0:
-            msg += f" (unlocked & re-sealed {keys_n} API key(s) into Windows DPAPI)"
-        elif summary.get("skipped_credentials"):
-            msg += " — Note: Unencrypted DPAPI keys from another PC were skipped; configure keys in Guided Setup or restore your password-locked Keys backup."
+        report_txt = format_restore_report_text(summary)
         self.restore_status_label.setStyleSheet("color:#86efac; font-size:12px;")
-        self.restore_status_label.setText(msg)
+        self.restore_status_label.setText(f"✓ Restore Complete\n{report_txt}")
         self.restore_another_btn.show()
 
         has_any_keys = False
@@ -1143,6 +1177,88 @@ class GuidedSetupWizardDialog(QDialog):
                         fn()
                     except Exception:
                         pass
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            QMessageBox.information(self, "Fairybread Restore Report", report_txt)
+
+    def _on_restore_failed(self, err_msg: str):
+        self.restore_exec_btn.setEnabled(True)
+        self.restore_progress_bar.hide()
+        self.restore_status_label.setStyleSheet("color:#f87171; font-size:12px;")
+        self.restore_status_label.setText(f"⚠ Restore error: {err_msg}")
+        if os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+            QMessageBox.warning(self, "Restore Failed", f"Could not restore backup:\n\n{err_msg}")
+
+    def _execute_selective_restore(self):
+        if not self._selected_zip_path:
+            return
+        from backup_service import restore_full_backup_zip
+
+        zip_p = self._selected_zip_path
+        pw = self.restore_pw_edit.text()
+        do_mem = self.restore_mem_check.isChecked()
+        do_set = self.restore_settings_check.isChecked()
+        do_keys = self.restore_keys_check.isChecked()
+
+        self.restore_exec_btn.setEnabled(False)
+        self.restore_progress_bar.setValue(0)
+        self.restore_progress_bar.show()
+        self.restore_status_label.setStyleSheet("color:#93c5fd; font-size:12px;")
+        self.restore_status_label.setText(f"Starting restore from {zip_p.name}…")
+
+        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+            try:
+                summary = restore_full_backup_zip(
+                    zip_p,
+                    config_path=self.config_path,
+                    appdata_root=self.appdata_root,
+                    backup_password=pw,
+                    restore_memory=do_mem,
+                    restore_settings=do_set,
+                    restore_credentials=do_keys,
+                    progress_cb=lambda cur, tot, msg: (
+                        self.restore_progress_bar.setValue(int(cur * 100 / max(1, tot))),
+                        self.restore_status_label.setText(msg),
+                    ),
+                )
+            except Exception as exc:
+                self._on_restore_failed(str(exc))
+                return
+            self._on_restore_complete(summary)
+            return
+
+        class _WizardRestoreWorker(QThread):
+            progress = Signal(int, str)
+            finished_ok = Signal(dict)
+            failed = Signal(str)
+
+            def run(self_w):
+                try:
+                    res = restore_full_backup_zip(
+                        zip_p,
+                        config_path=self.config_path,
+                        appdata_root=self.appdata_root,
+                        backup_password=pw,
+                        restore_memory=do_mem,
+                        restore_settings=do_set,
+                        restore_credentials=do_keys,
+                        progress_cb=lambda cur, tot, msg: self_w.progress.emit(int(cur * 100 / max(1, tot)), msg),
+                    )
+                    self_w.finished_ok.emit(res)
+                except Exception as exc:
+                    self_w.failed.emit(str(exc))
+
+        worker = _WizardRestoreWorker(self)
+        self._restore_worker = worker
+        worker.progress.connect(
+            lambda pct, msg: (
+                self.restore_progress_bar.setValue(pct),
+                self.restore_status_label.setText(msg),
+            )
+        )
+        worker.finished_ok.connect(self._on_restore_complete)
+        worker.failed.connect(self._on_restore_failed)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
 
     # ------------------------------------------------------------------ Page 4: Free Local AI (Ollama)
     def _build_page4_local_ai(self):

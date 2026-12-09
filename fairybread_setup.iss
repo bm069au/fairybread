@@ -14,10 +14,10 @@
   #define AppIdGuid "{B7F4E2A1-6C3D-4B89-9E51-FA18B4EAD001}"
 #endif
 #ifndef AppDispVer
-  #define AppDispVer "0.96f"
+  #define AppDispVer "0.96g"
 #endif
 #ifndef AppWinVer
-  #define AppWinVer "0.96.6.0"
+  #define AppWinVer "0.96.7.0"
 #endif
 #ifndef DefaultIncludeSource
   #define DefaultIncludeSource "0"
@@ -32,7 +32,7 @@
   #define OutputDirPath "dist"
 #endif
 #ifndef OutputExeBase
-  #define OutputExeBase "Fairybread_v0.96f_Win_x64_Setup"
+  #define OutputExeBase "Fairybread_v0.96g_Win_x64_Setup"
 #endif
 
 [Setup]
@@ -287,6 +287,21 @@ begin
   end;
 end;
 
+function IsReinstallParam(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    if CompareText(ParamStr(I), '/REINSTALL') = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
 function SelectedMaintMode(): Integer;
 begin
   // -1 = fresh install or standard silent
@@ -361,7 +376,10 @@ begin
     MaintPage.Add('4. Reinstall clean copy (stop running app, clean program folder, and install fresh v{#AppDispVer})');
     MaintPage.Add('5. Install source code only (keep installed app intact and add/update packaged \source\)');
     MaintPage.Add('6. Uninstall existing copy (remove installed binaries, shortcuts, and registry entries)');
-    MaintPage.SelectedValueIndex := 0;
+    if IsReinstallParam() then
+      MaintPage.SelectedValueIndex := 3
+    else
+      MaintPage.SelectedValueIndex := 0;
   end;
 end;
 

@@ -14,6 +14,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
+import threading
 import time
 from typing import Any, Callable
 from urllib import error as urllib_error
@@ -38,6 +40,7 @@ CACHE_TTL_SECONDS = 6 * 3600
 
 _VERSION_RE = re.compile(r"^\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?([a-z]*)\s*$", re.IGNORECASE)
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_CATALOG_LOCK = threading.Lock()
 
 
 def parse_version_tuple(version_str: str) -> tuple[int, int, int, str]:
@@ -76,34 +79,62 @@ def _valid_float(val: Any, *, max_val: float) -> float | None:
     return f
 
 
+_ALLOWED_RELEASE_HOSTS = frozenset({
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "fairybread.me",
+    "www.fairybread.me",
+})
+
+
+def _safe_https_url(raw: Any, *, allowed_hosts: frozenset[str] | None = None, max_len: int = 512) -> str:
+    if not isinstance(raw, str):
+        return ""
+    s = raw.strip()
+    if not s or len(s) > max_len or not s.startswith("https://"):
+        return ""
+    import urllib.parse
+    try:
+        parsed = urllib.parse.urlparse(s)
+    except ValueError:
+        return ""
+    host = (parsed.hostname or "").strip().lower()
+    if not host or parsed.scheme != "https":
+        return ""
+    if allowed_hosts is not None and host not in allowed_hosts:
+        return ""
+    return s
+
+
 def validate_catalog_payload(payload: Any) -> dict[str, Any]:
     """Strictly sanitize an untrusted remote catalog dict into whitelisted data fields only."""
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or not payload:
         return {}
 
-    try:
-        schema_ver = int(payload.get("schema_version", CATALOG_SCHEMA_VERSION))
-    except (TypeError, ValueError):
-        schema_ver = CATALOG_SCHEMA_VERSION
+    raw_schema = payload.get("schema_version", CATALOG_SCHEMA_VERSION)
+    if isinstance(raw_schema, bool) or not isinstance(raw_schema, int) or raw_schema < 1 or raw_schema > CATALOG_SCHEMA_VERSION:
+        return {}
+    schema_ver = raw_schema
 
-    updated_at = str(payload.get("updated_at") or "").strip()[:64]
-    latest_ver = str(payload.get("latest_app_version") or "").strip()[:32]
-    summary = str(payload.get("release_summary") or "").strip()[:600]
+    updated_at = str(payload.get("updated_at") or "").strip()[:64] if isinstance(payload.get("updated_at"), str) else ""
+    raw_latest = payload.get("latest_app_version")
+    latest_ver = raw_latest.strip()[:32] if isinstance(raw_latest, str) and _VERSION_RE.match(raw_latest.strip()) else ""
+    summary = payload.get("release_summary").strip()[:600] if isinstance(payload.get("release_summary"), str) else ""
 
-    dl_raw = str(payload.get("download_url") or "").strip()
-    download_url = dl_raw if dl_raw.startswith("https://") else ""
+    download_url = _safe_https_url(payload.get("download_url"), allowed_hosts=_ALLOWED_RELEASE_HOSTS)
+    release_page_url = _safe_https_url(payload.get("release_page_url"), allowed_hosts=_ALLOWED_RELEASE_HOSTS) or DEFAULT_RELEASES_URL
 
-    rel_raw = str(payload.get("release_page_url") or "").strip()
-    release_page_url = rel_raw if rel_raw.startswith("https://") else DEFAULT_RELEASES_URL
-
-    sha_raw = str(payload.get("installer_sha256") or "").strip().lower()
+    sha_raw = payload.get("installer_sha256").strip().lower() if isinstance(payload.get("installer_sha256"), str) else ""
     installer_sha256 = sha_raw if _SHA256_RE.match(sha_raw) else ""
 
     token_rates: dict[str, tuple[float, float]] = {}
     raw_token_rates = payload.get("model_token_rates_per_1m")
     if isinstance(raw_token_rates, dict):
-        for k, pair in raw_token_rates.items():
-            key = str(k or "").strip().lower()
+        for k, pair in list(raw_token_rates.items())[:500]:
+            if not isinstance(k, str):
+                continue
+            key = k.strip().lower()[:120]
             if not key or not isinstance(pair, (list, tuple)) or len(pair) != 2:
                 continue
             r_in = _valid_float(pair[0], max_val=10_000.0)
@@ -115,8 +146,10 @@ def validate_catalog_payload(payload: Any) -> dict[str, Any]:
         out: dict[str, float] = {}
         raw_sec = payload.get(section_key)
         if isinstance(raw_sec, dict):
-            for k, val in raw_sec.items():
-                key = str(k or "").strip().lower()
+            for k, val in list(raw_sec.items())[:250]:
+                if not isinstance(k, str):
+                    continue
+                key = k.strip().lower()[:120]
                 fval = _valid_float(val, max_val=1_000.0)
                 if key and fval is not None:
                     out[key] = fval
@@ -125,9 +158,11 @@ def validate_catalog_payload(payload: Any) -> dict[str, Any]:
     prov_updates: dict[str, dict[str, Any]] = {}
     raw_provs = payload.get("provider_catalog_updates")
     if isinstance(raw_provs, dict):
-        for p_key, p_val in raw_provs.items():
-            pk = str(p_key or "").strip().lower()
-            if not pk or not isinstance(p_val, dict):
+        for p_key, p_val in list(raw_provs.items())[:64]:
+            if not isinstance(p_key, str) or not isinstance(p_val, dict):
+                continue
+            pk = p_key.strip().lower()[:64]
+            if not pk:
                 continue
             cleaned_p: dict[str, Any] = {}
             if isinstance(p_val.get("default_model"), str) and p_val["default_model"].strip():
@@ -135,20 +170,28 @@ def validate_catalog_payload(payload: Any) -> dict[str, Any]:
             if isinstance(p_val.get("suggested_models"), list):
                 models: list[str] = []
                 seen: set[str] = set()
-                for item in p_val["suggested_models"]:
-                    m = str(item or "").strip()[:120]
+                for item in p_val["suggested_models"][:80]:
+                    if not isinstance(item, str):
+                        continue
+                    m = item.strip()[:120]
                     if m and m not in seen:
                         seen.add(m)
                         models.append(m)
                 if models:
                     cleaned_p["suggested_models"] = models
-            kurl = str(p_val.get("key_url") or "").strip()
-            if kurl.startswith("https://"):
+            kurl = _safe_https_url(p_val.get("key_url"))
+            if kurl:
                 cleaned_p["key_url"] = kurl
             if isinstance(p_val.get("billing_note"), str) and p_val["billing_note"].strip():
                 cleaned_p["billing_note"] = p_val["billing_note"].strip()[:240]
             if cleaned_p:
                 prov_updates[pk] = cleaned_p
+
+    tts_rates = _sanitize_scalar_rates("tts_cost_per_minute_usd")
+    stt_rates = _sanitize_scalar_rates("stt_cost_per_minute_usd")
+    img_rates = _sanitize_scalar_rates("image_cost_per_render_usd")
+    if not any((latest_ver, download_url, summary, token_rates, tts_rates, stt_rates, img_rates, prov_updates)):
+        return {}
 
     return {
         "schema_version": schema_ver,
@@ -159,9 +202,9 @@ def validate_catalog_payload(payload: Any) -> dict[str, Any]:
         "release_page_url": release_page_url,
         "installer_sha256": installer_sha256,
         "model_token_rates_per_1m": token_rates,
-        "tts_cost_per_minute_usd": _sanitize_scalar_rates("tts_cost_per_minute_usd"),
-        "stt_cost_per_minute_usd": _sanitize_scalar_rates("stt_cost_per_minute_usd"),
-        "image_cost_per_render_usd": _sanitize_scalar_rates("image_cost_per_render_usd"),
+        "tts_cost_per_minute_usd": tts_rates,
+        "stt_cost_per_minute_usd": stt_rates,
+        "image_cost_per_render_usd": img_rates,
         "provider_catalog_updates": prov_updates,
     }
 
@@ -175,31 +218,32 @@ def apply_catalog_overrides(catalog: dict[str, Any]) -> dict[str, int]:
     import cost_service
 
     rates_updated = 0
-    for k, pair in (clean.get("model_token_rates_per_1m") or {}).items():
-        cost_service.MODEL_TOKEN_RATES_PER_1M[k] = pair
-        rates_updated += 1
-    for k, val in (clean.get("tts_cost_per_minute_usd") or {}).items():
-        cost_service.TTS_COST_PER_MINUTE_USD[k] = val
-        rates_updated += 1
-    for k, val in (clean.get("stt_cost_per_minute_usd") or {}).items():
-        cost_service.STT_COST_PER_MINUTE_USD[k] = val
-        rates_updated += 1
-    for k, val in (clean.get("image_cost_per_render_usd") or {}).items():
-        cost_service.IMAGE_COST_PER_RENDER_USD[k] = val
-        rates_updated += 1
-
     providers_updated = 0
-    for pk, upd in (clean.get("provider_catalog_updates") or {}).items():
-        if pk not in PROVIDER_CATALOG or not isinstance(upd, dict):
-            continue
-        target = PROVIDER_CATALOG[pk]
-        changed = False
-        for field in ("default_model", "suggested_models", "key_url", "billing_note"):
-            if field in upd:
-                target[field] = list(upd[field]) if isinstance(upd[field], list) else upd[field]
-                changed = True
-        if changed:
-            providers_updated += 1
+    with _CATALOG_LOCK:
+        for k, pair in (clean.get("model_token_rates_per_1m") or {}).items():
+            cost_service.MODEL_TOKEN_RATES_PER_1M[k] = pair
+            rates_updated += 1
+        for k, val in (clean.get("tts_cost_per_minute_usd") or {}).items():
+            cost_service.TTS_COST_PER_MINUTE_USD[k] = val
+            rates_updated += 1
+        for k, val in (clean.get("stt_cost_per_minute_usd") or {}).items():
+            cost_service.STT_COST_PER_MINUTE_USD[k] = val
+            rates_updated += 1
+        for k, val in (clean.get("image_cost_per_render_usd") or {}).items():
+            cost_service.IMAGE_COST_PER_RENDER_USD[k] = val
+            rates_updated += 1
+
+        for pk, upd in (clean.get("provider_catalog_updates") or {}).items():
+            if pk not in PROVIDER_CATALOG or not isinstance(upd, dict):
+                continue
+            target = PROVIDER_CATALOG[pk]
+            changed = False
+            for field in ("default_model", "suggested_models", "key_url", "billing_note"):
+                if field in upd:
+                    target[field] = list(upd[field]) if isinstance(upd[field], list) else upd[field]
+                    changed = True
+            if changed:
+                providers_updated += 1
 
     return {"rates_updated": rates_updated, "providers_updated": providers_updated}
 
@@ -253,7 +297,7 @@ def _default_fetcher(url: str, etag: str, timeout_sec: float) -> tuple[int, dict
             status = int(getattr(resp, "status", 200) or 200)
             new_etag = str(resp.headers.get("ETag") or etag or "").strip()
             raw_bytes = resp.read(2 * 1024 * 1024)
-            data = json.loads(raw_bytes.decode("utf-8"))
+            data = json.loads(raw_bytes.decode("utf-8-sig"))
             if not isinstance(data, dict):
                 raise ValueError("Catalog root must be a JSON object")
             return status, data, new_etag
@@ -273,11 +317,34 @@ def _read_cache(cache_file: Path) -> dict[str, Any]:
         return {}
 
 
+def _atomic_write_json_text(target_path: Path, text: str) -> None:
+    """Write text atomically to target_path using a unique temp file in the same directory."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target_path.name}.",
+        suffix=".tmp",
+        dir=str(target_path.parent),
+    )
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        with tmp.open("wb") as fh:
+            fh.write(text.encode("utf-8"))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target_path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
 def _write_cache(cache_file: Path, *, fetched_at: float, etag: str, payload: dict[str, Any]) -> None:
     try:
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cache_file.with_suffix(".tmp")
-        tmp.write_text(
+        _atomic_write_json_text(
+            cache_file,
             json.dumps(
                 {
                     "fetched_at": float(fetched_at),
@@ -287,9 +354,7 @@ def _write_cache(cache_file: Path, *, fetched_at: float, etag: str, payload: dic
                 indent=2,
             )
             + "\n",
-            encoding="utf-8",
         )
-        os.replace(tmp, cache_file)
     except OSError:
         pass
 
@@ -390,10 +455,39 @@ def sync_remote_catalog(
     }
 
 
-def _default_downloader(url: str, dest_part: Path, timeout_sec: float) -> None:
+def _default_downloader(
+    url: str,
+    dest_part: Path,
+    timeout_sec: float,
+    *,
+    on_progress: Callable[[int, int], None] | None = None,
+    cancel_event: Any = None,
+) -> None:
     req = urllib_request.Request(url, headers={"User-Agent": "Fairybread"}, method="GET")
     with urllib_request.urlopen(req, timeout=timeout_sec) as resp, dest_part.open("wb") as out_f:
-        shutil.copyfileobj(resp, out_f, length=65536)
+        try:
+            total_bytes = max(0, int(resp.headers.get("Content-Length") or 0))
+        except (TypeError, ValueError):
+            total_bytes = 0
+        downloaded = 0
+        if on_progress is not None:
+            try:
+                on_progress(0, total_bytes)
+            except Exception:
+                pass
+        while True:
+            if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
+                raise RuntimeError("Download cancelled.")
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            out_f.write(chunk)
+            downloaded += len(chunk)
+            if on_progress is not None:
+                try:
+                    on_progress(downloaded, total_bytes)
+                except Exception:
+                    pass
 
 
 def _safe_filename_from_url(url: str) -> str:
@@ -403,6 +497,17 @@ def _safe_filename_from_url(url: str) -> str:
     return cleaned or "Fairybread_Installer_Setup.exe"
 
 
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
 def download_and_verify_installer(
     download_url: str,
     dest_dir: Path,
@@ -410,8 +515,10 @@ def download_and_verify_installer(
     *,
     timeout_sec: float = 45.0,
     downloader: Callable[[str, Path, float], None] | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
+    cancel_event: Any = None,
 ) -> tuple[bool, str, Path | None]:
-    """Download an https:// release archive to dest_dir, verify SHA-256, and remove unverified files."""
+    """Download an https:// release archive to dest_dir, verify SHA-256, and reuse an already-verified copy."""
     clean_url = str(download_url or "").strip()
     if not clean_url.startswith("https://"):
         return False, "Download URL must start with https://", None
@@ -421,30 +528,45 @@ def download_and_verify_installer(
         return False, "Expected SHA-256 checksum in manifest is invalid.", None
 
     dest_root = Path(dest_dir)
-    dest_root.mkdir(parents=True, exist_ok=True)
-    final_name = _safe_filename_from_url(clean_url)
-    final_path = dest_root / final_name
     part_path: Path | None = None
 
     try:
-        import tempfile
+        dest_root.mkdir(parents=True, exist_ok=True)
+        final_name = _safe_filename_from_url(clean_url)
+        final_path = dest_root / final_name
+
+        if final_path.is_file() and final_path.stat().st_size > 0 and exp_sha:
+            try:
+                existing_sha = _file_sha256(final_path)
+                if existing_sha == exp_sha:
+                    if on_progress is not None:
+                        try:
+                            sz = final_path.stat().st_size
+                            on_progress(sz, sz)
+                        except Exception:
+                            pass
+                    return True, f"Verified installer ready at {final_path} (SHA-256 verified: {exp_sha[:12]}…)", final_path
+            except OSError:
+                pass
+
         fd, tmp_name = tempfile.mkstemp(prefix=f".{final_name}.", suffix=".part", dir=str(dest_root))
         os.close(fd)
         part_path = Path(tmp_name)
-        dl_fn = downloader or _default_downloader
-        dl_fn(clean_url, part_path, float(timeout_sec))
+        if downloader is None:
+            _default_downloader(
+                clean_url,
+                part_path,
+                float(timeout_sec),
+                on_progress=on_progress,
+                cancel_event=cancel_event,
+            )
+        else:
+            downloader(clean_url, part_path, float(timeout_sec))
         if not part_path.is_file() or part_path.stat().st_size == 0:
             part_path.unlink(missing_ok=True)
             return False, "Downloaded installer file was empty.", None
 
-        h = hashlib.sha256()
-        with part_path.open("rb") as f:
-            while True:
-                chunk = f.read(65536)
-                if not chunk:
-                    break
-                h.update(chunk)
-        actual_sha = h.hexdigest().lower()
+        actual_sha = _file_sha256(part_path)
 
         if exp_sha and actual_sha != exp_sha:
             part_path.unlink(missing_ok=True)
@@ -482,7 +604,7 @@ def fetch_openrouter_credits(api_key: str, *, timeout: float = 6.0) -> dict[str,
     )
     try:
         with urllib_request.urlopen(req, timeout=float(timeout)) as resp:
-            raw = json.loads(resp.read(262144).decode("utf-8", errors="replace"))
+            raw = json.loads(resp.read(262144).decode("utf-8-sig", errors="replace"))
         data = raw.get("data") if isinstance(raw, dict) and isinstance(raw.get("data"), dict) else (raw if isinstance(raw, dict) else {})
         total_credits = float(data.get("total_credits", 0.0) or 0.0)
         total_usage = float(data.get("total_usage", 0.0) or 0.0)
@@ -511,14 +633,17 @@ def fetch_openrouter_live_catalog(
             method="GET",
         )
         with urllib_request.urlopen(req, timeout=float(timeout)) as resp:
-            payload = json.loads(resp.read(8 * 1024 * 1024).decode("utf-8", errors="replace"))
+            payload = json.loads(resp.read(8 * 1024 * 1024).decode("utf-8-sig", errors="replace"))
         items = payload.get("data") if isinstance(payload, dict) else []
-        if isinstance(items, list) and items:
-            eff_cache.parent.mkdir(parents=True, exist_ok=True)
-            eff_cache.write_text(json.dumps({"data": items}, ensure_ascii=False), encoding="utf-8")
-            return [m for m in items if isinstance(m, dict)]
+        live_models = [m for m in items if isinstance(m, dict)] if isinstance(items, list) and items else []
     except Exception:
-        pass
+        live_models = []
+    if live_models:
+        try:
+            _atomic_write_json_text(eff_cache, json.dumps({"data": live_models}, ensure_ascii=False))
+        except OSError:
+            pass
+        return live_models
     if eff_cache.is_file():
         try:
             cached = json.loads(eff_cache.read_text(encoding="utf-8", errors="replace"))

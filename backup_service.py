@@ -245,8 +245,10 @@ def create_full_backup_zip(
                                 rel = fp.relative_to(sandbox_root).as_posix()
                                 _stage_file(fp, f"sandbox/{rel}")
 
+        from palace_config import FAIRYBREAD_VERSION as _FB_VER
         manifest = {
             "format_version": BACKUP_FORMAT_VERSION,
+            "fairybread_version": str(_FB_VER),
             "created_at": datetime.now().astimezone().isoformat(),
             "machine_fingerprint": _get_machine_fingerprint(),
             "password_protected": is_password_locked,
@@ -279,6 +281,73 @@ def _safe_resolve_under(base_dir: Path, rel_path: str, *, label: str) -> Path:
     return candidate
 
 
+def _assess_backup_version_compatibility(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Compare backup app/format versions against this Fairybread build and explain how Fairybread handles mismatches."""
+    from palace_config import FAIRYBREAD_VERSION, version_to_windows_4part
+
+    cur_ver = str(FAIRYBREAD_VERSION or "").strip()
+    bak_ver = str(manifest.get("fairybread_version") or "").strip()
+    bak_fmt = int(manifest.get("format_version", BACKUP_FORMAT_VERSION) or BACKUP_FORMAT_VERSION)
+
+    def _ver_tuple(v: str) -> tuple[int, ...]:
+        try:
+            return tuple(int(x) for x in version_to_windows_4part(v).split("."))
+        except Exception:
+            return (0, 0, 0, 0)
+
+    if bak_fmt > BACKUP_FORMAT_VERSION:
+        return {
+            "backup_version": bak_ver or f"format v{bak_fmt}",
+            "current_version": cur_ver,
+            "version_status": "incompatible_format",
+            "version_note": (
+                f"Backup uses newer archive format v{bak_fmt} (this Fairybread supports up to v{BACKUP_FORMAT_VERSION}). "
+                "Update Fairybread to the latest version before restoring this archive."
+            ),
+        }
+
+    if not bak_ver:
+        return {
+            "backup_version": "older (pre-versioned)",
+            "current_version": cur_ver,
+            "version_status": "older_backup",
+            "version_note": (
+                f"Version mismatch: backup was created by an older Fairybread build (this PC is running v{cur_ver}). "
+                "Fairybread handles this safely: your memory, chats, keys, and settings are restored, and any new settings use safe defaults."
+            ),
+        }
+
+    if bak_ver == cur_ver:
+        return {
+            "backup_version": bak_ver,
+            "current_version": cur_ver,
+            "version_status": "match",
+            "version_note": f"Version match (v{cur_ver}).",
+        }
+
+    if _ver_tuple(bak_ver) > _ver_tuple(cur_ver):
+        return {
+            "backup_version": bak_ver,
+            "current_version": cur_ver,
+            "version_status": "newer_backup",
+            "version_note": (
+                f"Version mismatch: backup is from a NEWER Fairybread (v{bak_ver}) than this PC (v{cur_ver}). "
+                "Fairybread will restore compatible data and preserve unknown settings fields without crashing, "
+                "but updating Fairybread on this PC first is recommended for full feature parity."
+            ),
+        }
+
+    return {
+        "backup_version": bak_ver,
+        "current_version": cur_ver,
+        "version_status": "older_backup",
+        "version_note": (
+            f"Version mismatch: backup is from an older Fairybread (v{bak_ver}; this PC is running v{cur_ver}). "
+            "Fairybread automatically migrates older settings forward — missing new options fill in with current defaults."
+        ),
+    }
+
+
 def inspect_backup_zip(src_zip_path: Path) -> dict[str, Any]:
     """Read backup manifest.json cleanly without extracting files, reporting contents and password status."""
     src_zip = Path(src_zip_path)
@@ -300,6 +369,7 @@ def inspect_backup_zip(src_zip_path: Path) -> dict[str, Any]:
         or name.startswith("sandbox/")
         for name in arc_names
     )
+    ver_info = _assess_backup_version_compatibility(manifest)
     return {
         "path": str(src_zip),
         "created_at": str(manifest.get("created_at") or ""),
@@ -313,6 +383,7 @@ def inspect_backup_zip(src_zip_path: Path) -> dict[str, Any]:
         "has_credentials": has_creds,
         "password_protected": bool(manifest.get("password_protected") or ("vault/credentials.vault.enc" in arc_names)),
         "same_machine": manifest.get("machine_fingerprint") == _get_machine_fingerprint(),
+        **ver_info,
     }
 
 
@@ -325,10 +396,18 @@ def restore_full_backup_zip(
     restore_memory: bool = True,
     restore_settings: bool = True,
     restore_credentials: bool | None = None,
+    progress_cb: Any = None,
 ) -> dict[str, Any]:
     """Verify SHA-256 manifest checksums, unlock AES-256-GCM password-protected API keys (if present)
     and re-seal them into local Windows DPAPI, and atomically restore selected components.
     """
+    def _emit_progress(done: int, total: int, stage: str) -> None:
+        if callable(progress_cb):
+            try:
+                progress_cb(int(done), max(1, int(total)), str(stage))
+            except Exception:
+                pass
+
     eff_restore_creds = bool(restore_settings) if restore_credentials is None else bool(restore_credentials)
     src_zip = Path(src_zip_path)
     if not src_zip.exists():
@@ -336,16 +415,19 @@ def restore_full_backup_zip(
 
     root = get_palace_appdata_root(appdata_root)
     root.mkdir(parents=True, exist_ok=True)
+    _emit_progress(0, 100, f"Opening backup archive {src_zip.name}…")
 
     with tempfile.TemporaryDirectory() as tmp_dir_str:
         extract_dir = Path(tmp_dir_str)
         with zipfile.ZipFile(src_zip, "r") as zf:
-            for member in zf.infolist():
+            members = zf.infolist()
+            for member in members:
                 if ((member.external_attr >> 16) & 0o170000) == 0o120000:
                     raise ValueError(f"Unsafe symlink in backup archive: {member.filename}")
                 if not member.filename:
                     continue
                 _safe_resolve_under(extract_dir, member.filename, label="backup archive")
+            _emit_progress(5, 100, f"Extracting {len(members)} archive item(s)…")
             zf.extractall(extract_dir)
 
         manifest_path = extract_dir / "manifest.json"
@@ -353,31 +435,41 @@ def restore_full_backup_zip(
             raise ValueError("Invalid backup archive: missing manifest.json.")
 
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        ver_info = _assess_backup_version_compatibility(manifest)
+        if ver_info.get("version_status") == "incompatible_format":
+            raise ValueError(str(ver_info.get("version_note") or "Incompatible backup archive format version."))
         files_meta: dict[str, dict[str, Any]] = manifest.get("files", {})
+        total_files = max(1, len(files_meta))
 
         # 1. Verify SHA-256 integrity of every file BEFORE modifying live disk state
-        for arc_rel, meta in files_meta.items():
+        for idx, (arc_rel, meta) in enumerate(files_meta.items(), start=1):
             fp = _safe_resolve_under(extract_dir, str(arc_rel), label="backup manifest")
             if not fp.exists():
                 raise ValueError(f"Corrupt backup archive: missing file {arc_rel}")
             actual_sha = hashlib.sha256(fp.read_bytes()).hexdigest()
             if actual_sha != meta.get("sha256"):
                 raise ValueError(f"Checksum mismatch in backup archive for {arc_rel}")
+            pct = 10 + int((idx / total_files) * 35)
+            _emit_progress(pct, 100, f"Verifying SHA-256 checksums ({idx}/{total_files})…")
 
         # 2. If restoring credentials and a password-locked vault is present, verify password FIRST
         vault_rel = "vault/credentials.vault.enc"
         unlocked_vault: dict[str, Any] | None = None
         if eff_restore_creds and vault_rel in files_meta:
+            _emit_progress(48, 100, "Unlocking encrypted API key vault…")
             vault_fp = _safe_resolve_under(extract_dir, vault_rel, label="backup vault")
             unlocked_vault = decrypt_vault_payload(vault_fp.read_bytes(), backup_password)
 
         same_machine = manifest.get("machine_fingerprint") == _get_machine_fingerprint()
         restored_count = 0
+        restored_memory_files = 0
+        restored_settings_files = 0
         restored_keys_count = 0
+        restored_key_providers: list[str] = []
         skipped_credentials = False
 
         # 3. Restore files atomically
-        for arc_rel in files_meta:
+        for idx, arc_rel in enumerate(files_meta, start=1):
             if arc_rel == vault_rel:
                 continue
             src_fp = _safe_resolve_under(extract_dir, str(arc_rel), label="backup manifest")
@@ -419,6 +511,12 @@ def restore_full_backup_zip(
             shutil.copy2(src_fp, tmp_target)
             os.replace(tmp_target, target)
             restored_count += 1
+            if is_setting_item:
+                restored_settings_files += 1
+            elif not is_cred_item:
+                restored_memory_files += 1
+            pct = 50 + int((idx / total_files) * 40)
+            _emit_progress(pct, 100, f"Restoring files ({restored_count}/{total_files})…")
 
         # 4. Re-encrypt unlocked API keys into local machine's Windows DPAPI
         email_password_restored = False
@@ -481,6 +579,7 @@ def restore_full_backup_zip(
                         pass
                     partial_warnings.append(f"Could not sanitize restored settings paths: {exc}")
         if unlocked_vault is not None:
+            _emit_progress(92, 100, "Re-sealing API keys into local Windows DPAPI…")
             api_keys = unlocked_vault.get("api_keys", {})
             if isinstance(api_keys, dict) and api_keys:
                 cred_dst = (root / "credentials.json") if appdata_root is not None else (get_appdata_root() / "credentials.json")
@@ -489,6 +588,7 @@ def restore_full_backup_zip(
                     if plain_key:
                         cred_store.set_api_key(str(pname), str(plain_key))
                         restored_keys_count += 1
+                        restored_key_providers.append(str(pname))
                 restored_count += 1
             email_pw = str(unlocked_vault.get("email_password") or "").strip()
             if email_pw:
@@ -525,9 +625,17 @@ def restore_full_backup_zip(
                             f"but failed to restore email password to {cfg_path}: {exc}"
                         ) from exc
 
+        if ver_info.get("version_status") in {"older_backup", "newer_backup"}:
+            partial_warnings.insert(0, str(ver_info.get("version_note") or ""))
+
+        _emit_progress(100, 100, f"Restore complete — {restored_count} item(s) restored.")
         return {
+            "archive_name": src_zip.name,
             "restored_files": restored_count,
+            "restored_memory_files": restored_memory_files,
+            "restored_settings_files": restored_settings_files,
             "restored_keys_count": restored_keys_count,
+            "restored_key_providers": restored_key_providers,
             "password_unlocked": unlocked_vault is not None,
             "same_machine": same_machine,
             "skipped_credentials": skipped_credentials,
@@ -536,4 +644,38 @@ def restore_full_backup_zip(
             "warnings": partial_warnings,
             "sanitized_paths": sanitized_paths,
             "created_at": manifest.get("created_at", ""),
+            **ver_info,
         }
+
+
+def format_restore_report_text(summary: dict[str, Any]) -> str:
+    """Build a clear, human-readable post-restore report for dialogs and status banners."""
+    archive = str(summary.get("archive_name") or "Backup archive")
+    created = str(summary.get("created_at") or "unknown date")
+    bak_ver = str(summary.get("backup_version") or "unknown")
+    cur_ver = str(summary.get("current_version") or "")
+    ver_line = f"Version: Backup {bak_ver} → This PC v{cur_ver}" if cur_ver else f"Backup Version: {bak_ver}"
+    lines = [
+        f"Archive: {archive}",
+        f"Backup Created: {created}",
+        ver_line,
+        f"Total Items Restored: {int(summary.get('restored_files') or 0)}",
+        f"  • Memory, Chats & Files: {int(summary.get('restored_memory_files') or 0)}",
+        f"  • Settings & Themes: {int(summary.get('restored_settings_files') or 0)}",
+    ]
+    keys_n = int(summary.get("restored_keys_count") or 0)
+    provs = list(summary.get("restored_key_providers") or [])
+    if keys_n > 0:
+        prov_txt = f" ({', '.join(provs)})" if provs else ""
+        lines.append(f"  • API Keys Unlocked & Re-Sealed (DPAPI): {keys_n}{prov_txt}")
+    elif summary.get("skipped_credentials"):
+        lines.append("  • API Keys: Skipped (same-PC DPAPI keys from another machine — re-enter keys or restore a password-locked Keys backup)")
+    if summary.get("email_password_restored"):
+        lines.append("  • Email Password: Restored & re-sealed (DPAPI)")
+    warnings = list(summary.get("warnings") or [])
+    if warnings:
+        lines.append("")
+        lines.append("Notes / Adjustments:")
+        for w in warnings:
+            lines.append(f"  • {w}")
+    return "\n".join(lines)

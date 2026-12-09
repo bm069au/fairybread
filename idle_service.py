@@ -100,16 +100,38 @@ _IDLE_MAIL_PATTERN = re.compile(
 )
 
 _IDLE_TOOL_PATTERN = re.compile(
-    r'\[TOOL:\s*(?P<name>[a-z_]+)(?:\s+file="(?P<file>[^"]*)")?(?:\s+(?:query|symbol|version|notes)="(?P<query>[^"]*)")?(?:\s+start=(?P<start>\d+))?(?:\s+end=(?P<end>\d+))?\s*\]',
+    r'\[TOOL:\s*(?P<name>[a-z_]+)(?P<attrs>[^\]]*)\]',
     re.IGNORECASE,
 )
+
+def _extract_tool_call_fields(match: re.Match, *, default_span: int = 220) -> tuple[str, str, str, int, int]:
+    """Parse `[TOOL: name ...]` attributes cleanly regardless of attribute ordering."""
+    t_name = (match.group("name") or "").strip().lower()
+    attrs = _parse_idle_tag_attrs(match.group("attrs") or "")
+    t_file = (attrs.get("file") or attrs.get("path") or "").strip()
+    t_query = (attrs.get("query") or attrs.get("symbol") or attrs.get("version") or attrs.get("notes") or "").strip()
+    try:
+        t_start = max(1, int(attrs.get("start") or 1))
+    except (TypeError, ValueError):
+        t_start = 1
+    try:
+        t_end = max(t_start, int(attrs.get("end") or (t_start + default_span)))
+    except (TypeError, ValueError):
+        t_end = t_start + default_span
+    return t_name, t_file, t_query, t_start, t_end
 
 _IDLE_PATCH_PATTERN = re.compile(
     r'\[IDLE_PATCH\s+file="(?P<file>[^"]+)"(?:\s+(?:summary|title)="(?P<summary>[^"]*)")?[^\]]*\]'
     r'(?P<body>(?:(?!(?:^|\r?\n)[ \t]*\[IDLE_PATCH\s+file=).)*?)'
-    r'(?:\[/IDLE_PATCH\]|(?<=\n>>>)[ \t]*(?=(?:\r?\n[ \t]*)*\[IDLE_PATCH\b|(?:\r?\n[ \t]*)*$))',
+    r'(?:\[/IDLE_PATCH\]|(?<=\n>>>)[ \t]*(?=(?:\r?\n[ \t]*)*\[IDLE_PATCH\b|(?:\r?\n[ \t]*)*```|(?:\r?\n[ \t]*)*⚡?\s*\[AUTOPATCH|(?:\r?\n[ \t]*)*$))',
     re.IGNORECASE | re.DOTALL,
 )
+
+_IDLE_PATCH_HEADER_ONLY_RE = re.compile(
+    r'\[IDLE_PATCH\s+file="(?P<file>[^"]+)"(?:\s+(?:summary|title)="(?P<summary>[^"]*)")?[^\]]*\]',
+    re.IGNORECASE,
+)
+_IDLE_PATCH_CLOSE_ONLY_RE = re.compile(r'\[/IDLE_PATCH\]', re.IGNORECASE)
 
 _IDLE_HUNK_PATTERN = re.compile(
     r'<<<TARGET[ \t]*\r?\n(?P<target>.*?)\r?\n?===REPLACE[ \t]*\r?\n(?P<replacement>.*?)\r?\n>>>',
@@ -548,11 +570,7 @@ def execute_all_code_tools_in_text(
     unique_calls: list[tuple[str, str, str, int, int]] = []
     seen_keys: set[tuple[str, str, str, int, int]] = set()
     for match in raw_matches:
-        t_name = (match.group("name") or "").strip().lower()
-        t_file = (match.group("file") or "").strip()
-        t_query = (match.group("query") or "").strip()
-        t_start = int(match.group("start") or 1)
-        t_end = int(match.group("end") or (t_start + 220))
+        t_name, t_file, t_query, t_start, t_end = _extract_tool_call_fields(match, default_span=220)
         key = (t_name, t_file.lower(), t_query, t_start, t_end)
         if key not in seen_keys:
             seen_keys.add(key)
@@ -587,6 +605,44 @@ def execute_all_code_tools_in_text(
     return "\n\n".join(outputs)
 
 
+def _iter_idle_patch_blocks(text: str) -> list[dict[str, Any]]:
+    """Structurally find real `[IDLE_PATCH]` spans, matching closed or unclosed hunk blocks."""
+    src = text or ""
+    if "[IDLE_PATCH" not in src.upper():
+        return []
+    headers = list(_IDLE_PATCH_HEADER_ONLY_RE.finditer(src))
+    if not headers:
+        return []
+    blocks: list[dict[str, Any]] = []
+    for idx, hm in enumerate(headers):
+        # Ignore inline single-backticked prose mentions like `[IDLE_PATCH file="x.py"]`
+        if hm.start() > 0 and src[hm.start() - 1] == "`" and hm.end() < len(src) and src[hm.end()] == "`":
+            continue
+        next_start = headers[idx + 1].start() if idx + 1 < len(headers) else len(src)
+        slice_txt = src[hm.end() : next_start]
+        close_m = _IDLE_PATCH_CLOSE_ONLY_RE.search(slice_txt)
+        if close_m is not None:
+            body = slice_txt[: close_m.start()]
+            block_end = hm.end() + close_m.end()
+        else:
+            hunk_ms = list(_IDLE_HUNK_PATTERN.finditer(slice_txt))
+            if not hunk_ms:
+                continue
+            last_h = hunk_ms[-1]
+            body = slice_txt[: last_h.end()]
+            block_end = hm.end() + last_h.end()
+        blocks.append(
+            {
+                "file": (hm.group("file") or "").strip(),
+                "summary": (hm.group("summary") or "").strip(),
+                "body": body,
+                "start": hm.start(),
+                "end": block_end,
+            }
+        )
+    return blocks
+
+
 def execute_live_autopatches_in_text(
     response_text: str,
     *,
@@ -619,11 +675,11 @@ def execute_live_autopatches_in_text(
     pending_sync: dict[str, dict[str, Any]] = {}
     marker_counter = 0
 
-    def _run_patch(match: re.Match) -> str:
+    def _run_patch_block(p_file_raw: str, p_sum_raw: str, body: str) -> str:
         nonlocal staging_synced, marker_counter
-        p_file = (match.group("file") or "").strip()
-        p_sum = (match.group("summary") or f"Autopatch to {p_file} by {author}").strip()
-        body = match.group("body") or ""
+        p_file = (p_file_raw or "").strip()
+        p_sum = (p_sum_raw or f"Autopatch to {p_file} by {author}").strip()
+        body = body or ""
         hunks = list(_IDLE_HUNK_PATTERN.finditer(body))
         if not hunks:
             no_hunk_msg = "Patch block contained no valid <<<TARGET / ===REPLACE / >>> hunks."
@@ -830,7 +886,21 @@ def execute_live_autopatches_in_text(
             status_notes.append(f"⚠ **Autopatch Error (`{p_file}`)**: {exc}")
             return f"[⚠ Autopatch Error: `{p_file}` — {exc}]"
 
-    cleaned = _IDLE_PATCH_PATTERN.sub(_run_patch, response_text).strip()
+    _patch_blocks = _iter_idle_patch_blocks(response_text)
+    if _patch_blocks:
+        _repls: list[tuple[int, int, str]] = []
+        for _blk in _patch_blocks:
+            _rep_txt = _run_patch_block(_blk["file"], _blk["summary"], _blk["body"])
+            _repls.append((_blk["start"], _blk["end"], _rep_txt))
+        _buf = response_text
+        for _st, _en, _rt in reversed(_repls):
+            _buf = _buf[:_st] + _rt + _buf[_en:]
+        cleaned = _buf.strip()
+    else:
+        cleaned = _IDLE_PATCH_PATTERN.sub(
+            lambda m: _run_patch_block(m.group("file") or "", m.group("summary") or "", m.group("body") or ""),
+            response_text,
+        ).strip()
 
     # Whole-file atomic gate across all [IDLE_PATCH] blocks in this call:
     # if ANY block on `rel_file` failed, roll back `staged_fp` to `pre_call_snapshots[rel_file]`
@@ -984,7 +1054,31 @@ def execute_live_autopatches_in_text(
             except Exception:
                 pass
 
-    cleaned = cleaned.strip()
+    _fence_lines = cleaned.splitlines(keepends=True)
+    _unwrapped_lines: list[str] = []
+    _fi = 0
+    _fn = len(_fence_lines)
+    while _fi < _fn:
+        _fln = _fence_lines[_fi]
+        if re.match(r"^[ \t]*```[a-zA-Z0-9_-]*[ \t]*\r?\n?$", _fln):
+            _fj = _fi + 1
+            while _fj < _fn and not re.match(r"^[ \t]*```[ \t]*\r?\n?$", _fence_lines[_fj]):
+                _fj += 1
+            if _fj < _fn:
+                _inner_lines = [ln for ln in _fence_lines[_fi + 1 : _fj] if ln.strip()]
+                if not _inner_lines:
+                    _fi = _fj + 1
+                    continue
+                if all(re.match(r"^[ \t]*\[(?:⚡|⚠|ℹ)\s+Autopatch\b[^\n]*\][ \t]*$", ln.strip()) for ln in _inner_lines):
+                    _unwrapped_lines.extend(_fence_lines[_fi + 1 : _fj])
+                    _fi = _fj + 1
+                    continue
+                _unwrapped_lines.extend(_fence_lines[_fi : _fj + 1])
+                _fi = _fj + 1
+                continue
+        _unwrapped_lines.append(_fln)
+        _fi += 1
+    cleaned = re.sub(r"\n{3,}", "\n\n", "".join(_unwrapped_lines)).strip()
     if status_notes:
         cleaned = f"{cleaned}\n\n---\n" + "\n".join(status_notes)
     summary_str = "; ".join(summaries)
@@ -1850,11 +1944,7 @@ class IdleSessionManager:
             tool_outputs: list[str] = []
 
             def _run_tool(match: re.Match) -> str:
-                t_name = (match.group("name") or "").strip()
-                t_file = (match.group("file") or "").strip()
-                t_query = (match.group("query") or "").strip()
-                t_start = int(match.group("start") or 1)
-                t_end = int(match.group("end") or 60)
+                t_name, t_file, t_query, t_start, t_end = _extract_tool_call_fields(match, default_span=60)
                 out = execute_sandbox_tool(
                     t_name,
                     file_arg=t_file,

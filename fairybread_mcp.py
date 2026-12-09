@@ -742,15 +742,15 @@ MCP_TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
     {
         "name": "fairybread_submit_job",
-        "description": "Start a long-running Fairybread council or /autopatch job asynchronously and return a job_id immediately.",
+        "description": "Start a long-running Fairybread council or natural-language self-patch job asynchronously and return a job_id immediately.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "question": {"type": "string", "description": "Question or /autopatch instruction for Fairybread."},
+                "question": {"type": "string", "description": "Natural-language question or self-patch instruction for Fairybread."},
                 "rounds": {"type": "integer", "description": "Number of deliberation rounds (1 or 2).", "default": 2},
                 "auto_reboot": {
                     "type": "boolean",
-                    "description": "If True and an /autopatch succeeds, trigger palace_watchdog hot-reboot automatically.",
+                    "description": "If True and a verified self-patch succeeds, trigger palace_watchdog hot-reboot automatically.",
                     "default": False,
                 },
             },
@@ -838,7 +838,7 @@ def _launch_council_job(
                     if wd_script.exists():
                         try:
                             subprocess.Popen(
-                                [sys.executable, str(wd_script), "--skip-tests", "--summary", ap_sum or "MCP /autopatch"],
+                                [sys.executable, str(wd_script), "--skip-tests", "--summary", ap_sum or "MCP Self-Patch"],
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                             )
                             rebooted = True

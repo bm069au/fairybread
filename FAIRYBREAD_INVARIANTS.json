@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "description": "Authoritative Fairybread design invariants. Code-audit agents MUST NOT report these intentional behaviors as bugs or propose patches that violate them.",
+  "invariants": [
+    {
+      "id": "post_release_letter_versioning",
+      "file": "catalog_sync.py",
+      "rule": "Fairybread intentionally uses post-release letter increments (e.g., 0.96 < 0.96a < 0.96b < 0.96f < 0.96g). Letters are NOT alpha/prerelease markers; 0.96f MUST sort strictly newer than 0.96.",
+      "forbidden_claim_patterns": [
+        "prerelease.*inverted",
+        "0\\.9\\.1a.*older",
+        "letter.*prerelease",
+        "stable.*above.*prerelease"
+      ]
+    },
+    {
+      "id": "grey_reserved_for_disabled",
+      "file": "palace_theme.py",
+      "rule": "Neutral grey (#6e7681 / NEUTRAL_GREY) is strictly reserved for disabled or inactive AI providers. Active custom or built-in providers must never fall back to grey or a plain dot icon.",
+      "forbidden_claim_patterns": []
+    },
+    {
+      "id": "keyless_local_lan_ollama",
+      "file": "provider_loader.py",
+      "rule": "Localhost and RFC-1918 private LAN Ollama / LM Studio endpoints (localhost, 127.0.0.1, 192.168.x.x, 10.x.x.x, 172.16-31.x.x, .local, ports 11434/1234) intentionally operate without an API key.",
+      "forbidden_claim_patterns": [
+        "ollama.*requires.*api\\s*key"
+      ]
+    },
+    {
+      "id": "natural_language_self_patching",
+      "file": "palace_gui.py",
+      "rule": "Self-patching is triggered by natural language intent and explicit confirmation (e.g., Proceed/Apply), not by a user-facing /autopatch slash command.",
+      "forbidden_claim_patterns": []
+    },
+    {
+      "id": "ollama_shared_house_icon",
+      "file": "palace_theme.py",
+      "rule": "All Ollama instances (Local Ollama, Laptop Ollama, custom LAN Ollama) intentionally share the Ollama house icon while distinguishing themselves by given_name.",
+      "forbidden_claim_patterns": []
+    }
+  ]
+}
