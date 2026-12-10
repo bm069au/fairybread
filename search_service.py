@@ -179,6 +179,32 @@ _READ_ONLY_ADVISORY_RE = re.compile(
 )
 
 
+_DYNAMIC_PALACE_PY_FILES_CACHE: tuple[float, frozenset[str]] = (0.0, frozenset())
+
+
+def _get_live_palace_py_filenames() -> frozenset[str]:
+    """Derive known Fairybread .py filenames dynamically from the app directory (cached 15s)."""
+    global _DYNAMIC_PALACE_PY_FILES_CACHE
+    now = time.monotonic()
+    cached_ts, cached_set = _DYNAMIC_PALACE_PY_FILES_CACHE
+    if cached_set and (now - cached_ts) < 15.0:
+        return cached_set
+    try:
+        base_dir = Path(__file__).resolve().parent
+        found = frozenset(p.name.lower() for p in base_dir.glob("*.py") if p.is_file())
+    except OSError:
+        found = frozenset()
+    if found:
+        _DYNAMIC_PALACE_PY_FILES_CACHE = (now, found)
+    return found
+
+
+_SELF_MUTATION_VERB_RE = re.compile(
+    r"\b(?:fix|patch|edit|modify|update|repair|harden|refactor|rewrite|apply|hot[- ]?reboot)\b",
+    re.IGNORECASE,
+)
+
+
 def detect_organic_turn_intents(text: str) -> dict[str, Any]:
     """Infer natural-language authorization, Fairybread self-modification intent, and detail preference."""
     raw = (text or "").strip()
@@ -189,16 +215,29 @@ def detect_organic_turn_intents(text: str) -> dict[str, Any]:
     explicit_slash_autopatch = bool(_START_AUTOPATCH_RE.search(clean))
     is_read_only_request = bool(_READ_ONLY_ADVISORY_RE.search(clean)) and not explicit_slash_autopatch
     auto_approved = False if is_read_only_request else bool(_ORGANIC_AUTO_APPROVE_RE.search(clean))
+
+    # Dynamic verb + real Fairybread .py filename binding (no stale hardcoded module lists)
+    mentioned_py = {m.lower() for m in re.findall(r"\b([a-zA-Z0-9_]+\.py)\b", clean)}
+    live_py = _get_live_palace_py_filenames()
+    matched_palace_files = sorted(mentioned_py & live_py)
+    has_mutation_verb = bool(_SELF_MUTATION_VERB_RE.search(clean))
+    explicit_self_code_phrase = bool(
+        re.search(
+            r"\b(?:patch\s+(?:the\s+|fairybread'?s\s+|your\s+own\s+)?(?:source\s+)?code|"
+            r"edit\s+fairybread'?s\s+(?:source\s+)?code|"
+            r"fix\s+(?:the\s+|these\s+|those\s+)?(?:bugs?|issues?)\s+(?:in\s+)?(?:fairybread|your\s+own\s+code|palace)|"
+            r"(?:find|locate)\s+(?:and\s+)?(?:fix|patch)\s+(?:bugs?|issues?))\b",
+            clean,
+            re.IGNORECASE,
+        )
+    )
     self_code_change_intent = (
         False
         if is_read_only_request
         else bool(
-            re.search(
-                r"\b(?:patch\s+(?:the\s+|fairybread'?s\s+)?(?:source\s+)?code|edit\s+fairybread'?s\s+(?:source\s+)?code)\b",
-                clean,
-                re.IGNORECASE,
-            )
-            or explicit_slash_autopatch
+            explicit_slash_autopatch
+            or explicit_self_code_phrase
+            or (has_mutation_verb and bool(matched_palace_files))
         )
     )
     if _ORGANIC_DETAIL_CONCISE_RE.search(clean):
@@ -210,6 +249,7 @@ def detect_organic_turn_intents(text: str) -> dict[str, Any]:
     return {
         "auto_approved": auto_approved,
         "self_code_change_intent": self_code_change_intent,
+        "matched_palace_files": matched_palace_files,
         "output_detail_override": detail_ov,
     }
 

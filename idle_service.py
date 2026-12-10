@@ -134,7 +134,7 @@ _IDLE_PATCH_HEADER_ONLY_RE = re.compile(
 _IDLE_PATCH_CLOSE_ONLY_RE = re.compile(r'\[/IDLE_PATCH\]', re.IGNORECASE)
 
 _IDLE_HUNK_PATTERN = re.compile(
-    r'<<<TARGET[ \t]*\r?\n(?P<target>.*?)\r?\n?===REPLACE[ \t]*\r?\n(?P<replacement>.*?)\r?\n>>>',
+    r'<<<TARGET[ \t]*\r?\n(?P<target>.*?)\r?\n?===(?:REPLACE)?[ \t]*\r?\n(?P<replacement>.*?)\r?\n>>>',
     re.IGNORECASE | re.DOTALL,
 )
 

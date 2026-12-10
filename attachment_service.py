@@ -556,14 +556,17 @@ def extract_attachment(
         num_pages = len(reader.pages)
         pieces = []
         count = 0
+        was_truncated = False
         for page in reader.pages:
             part = page.extract_text() or ''
             room = MAX_TEXT_CHARS - count
             if room <= 0:
+                was_truncated = True
                 break
             if len(part) > room:
                 pieces.append(part[:room])
                 count += room
+                was_truncated = True
                 break
             pieces.append(part)
             count += len(part) + 2
@@ -616,7 +619,7 @@ def extract_attachment(
         return Attachment(
             path,
             text[:MAX_TEXT_CHARS],
-            len(text) > MAX_TEXT_CHARS,
+            was_truncated or (len(text) > MAX_TEXT_CHARS),
             mime_type="application/pdf",
             stored_path=stored_copy,
             sha256=digest,

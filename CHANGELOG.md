@@ -1,3 +1,22 @@
+# Fairybread — v0.96h Unified Release (Win_x64) Changelog
+
+**Version:** `0.96h` (`0.96.8.0`)
+
+## Summary of Changes in `v0.96h`
+- **Linear 10-Section LibreOffice-Style Options Redesign (`palace_gui.py`):**
+  - Reordered Options into a strictly top-to-bottom human workflow (`Setup & Restore` → `AI Providers & API Keys` → `Text Mode` → `Voice Mode` → `Image Engine` → `Memory Palace` → `Appearance & Startup` → `Email & Connected Apps` → `Security & Permissions` → `Storage & Advanced`).
+  - Split `Direct Providers & Ollama`, `OpenRouter Hub`, `Service Connectors`, and `AI Identity & Role` into separate bite-sized views; separated `Backup & Restore` from `Storage & Limits`; folded read-aloud toggles into `Audio & Microphone` and removed redundant `Text Dictation & Read-Aloud` & top profile-switcher dropdown.
+  - Fixed Qt `&` mnemonic labels and unwrapped the `Configured AI Providers` header.
+- **4-Step Resumable Guided Setup Wizard (`setup_wizard.py`):**
+  - Added live non-destructive Setup Progress Card on Page 0 with `Continue Setup` and direct step jumps.
+  - Added Step 3 (Profiles & Multi-AI Squads explained) and Step 4 (Voice, Memory Palace & Safety Permissions).
+- **Built-In Editable Single-AI Text Profiles (`palace_config.py`):**
+  - Seeded 4 built-in editable Single-AI Text Profiles (`Quick`, `Balanced`, `Deep Thinking`, `Solo Coder`), restorable per section via `↺ Reset`.
+- **Autonomous Self-Patch Pipeline Hardening & 6 Verified Fixes (`orchestrator.py`, `search_service.py`, `idle_service.py`, `fairybread_mcp.py`, `catalog_sync.py`, `cost_service.py`, `attachment_service.py`, `backup_service.py`, `session_store.py`, `provider_loader.py`, `email_service.py`):**
+  - Anti-fake-execution narration sanitizer & unconditional `0 Files Modified` reality check; dynamic `.py` filename intent detection; BOM-safe reads; atomic billing ledger saves; SQLite `-wal`/`-shm` cleanup on backup restore; PDF truncation flag; safe custom `max_tokens` and email cache timestamp guards.
+
+---
+
 # Fairybread — v0.96g Unified Release (Win_x64) Changelog
 
 **Version:** `0.96g` (`0.96.7.0`)

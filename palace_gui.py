@@ -2202,6 +2202,7 @@ class ManageAIsDialog(QDialog):
         'Experimental Mode',
         'External Agent Bridge (MCP)',
         'Backup & Restore',
+        'Setup',
     ]
 
     def __init__(
@@ -2293,6 +2294,7 @@ class ManageAIsDialog(QDialog):
         self._build_idle_mode_page()
         self._build_permissions_page()
         self._build_backup_restore_page()
+        self._build_setup_wizard_page()
         self._wrap_pages_in_scroll_areas()
         self._polish_settings_forms_and_combos()
         self._install_page_wheel_guards()
@@ -2395,6 +2397,10 @@ class ManageAIsDialog(QDialog):
             'Memory': 'Memory & Personalization',
             'Storage & Backup': 'Backup & Restore',
             'Storage & Backups': 'Backup & Restore',
+            'Storage & Limits': 'Backup & Restore',
+            'Setup': 'Setup',
+            'Setup & Restore': 'Setup',
+            'Guided Setup Wizard': 'Setup',
             'Startup & Behavior': 'General',
             'Appearance & Layout': 'Appearance',
             'Audio & Microphone': 'Voice & Audio',
@@ -2404,9 +2410,14 @@ class ManageAIsDialog(QDialog):
             'Filters & Commands': 'Voice & Audio',
             'Text Dictation & Read-Aloud': 'Voice & Audio',
             'Personas': 'Voice & Audio',
+            'Roleplay Personas': 'Voice & Audio',
             'AI Providers & Keys': 'AI Providers',
+            'Direct Providers & Ollama': 'AI Providers',
+            'OpenRouter Hub': 'AI Providers',
             'Service Connectors': 'AI Providers',
+            'AI Identity & Role': 'AI Providers',
             'Single AI Profiles': 'Profiles',
+            'Single-AI Profiles': 'Profiles',
             'Multi-AI Squads': 'Profiles',
             'Profiles & Squads': 'Profiles',
             'Routing & Defaults': 'Agent Defaults',
@@ -2414,6 +2425,7 @@ class ManageAIsDialog(QDialog):
             'Renderer & Pipeline': 'Agent Defaults',
             'Memory & Living Profile': 'Memory & Personalization',
             'Experimental Sandbox & Charter': 'Experimental Mode',
+            'Experimental Sandbox': 'Experimental Mode',
         }
         voice_sub_map = {
             'Audio & Microphone': 3,
@@ -2424,7 +2436,7 @@ class ManageAIsDialog(QDialog):
             'Voice Filters & Commands': 4,
             'Advanced Voice Input Filters & Commands': 4,
             'Filters & Commands': 4,
-            'Text Dictation & Read-Aloud': 5,
+            'Text Dictation & Read-Aloud': 3,
             'Voice Cast': 1,
             'Voice Cast & Multi-AI': 1,
             'Roleplay Personas': 2,
@@ -2435,29 +2447,43 @@ class ManageAIsDialog(QDialog):
             'Image Engine': 2,
             'Renderer & Pipeline': 2,
             'Multi-AI Squads': 1,
-            'Service Connectors': 1,
+            'Direct Providers & Ollama': 0,
+            'AI Providers & Keys': 0,
+            'OpenRouter Hub': 1,
+            'Service Connectors': 2,
+            'AI Identity & Role': 3,
+            'Backup & Restore': 0,
+            'Storage & Limits': 1,
+            'Storage & Backups': 1,
+            'Storage & Backup': 1,
         }
         resolved_page = page_aliases.get(initial_page, initial_page)
         target_idx = (
             self.SETTINGS_PAGES.index(resolved_page)
             if resolved_page in self.SETTINGS_PAGES
-            else self.SETTINGS_PAGES.index('AI Providers')
+            else self.SETTINGS_PAGES.index('Setup')
         )
         p_idx = self.SETTINGS_PAGES.index
         voice_page_idx = p_idx('Voice & Audio')
         council_page_idx = p_idx('Agent Defaults')
+        providers_page_idx = p_idx('AI Providers')
+        backup_page_idx = p_idx('Backup & Restore')
         init_sub = voice_sub_map.get(initial_page)
-        self._tree_expanded_groups = dict.fromkeys(('General', 'Text Mode', 'Voice Mode'), True)
+        self._tree_expanded_groups = dict.fromkeys(('Setup & Restore', 'AI Providers & API Keys', 'Text Mode'), True)
         self._rebuild_nav_list(target_page_idx=target_idx, voice_sub_idx=init_sub)
         if target_idx == voice_page_idx and hasattr(self, '_select_voice_subpage'):
             self._select_voice_subpage(0 if init_sub is None else init_sub)
         elif target_idx == council_page_idx and hasattr(self, '_select_council_subpage'):
             self._select_council_subpage(0 if init_sub is None else init_sub)
+        elif target_idx == providers_page_idx and hasattr(self, '_select_providers_subpage'):
+            self._select_providers_subpage(0 if init_sub is None else int(init_sub))
+        elif target_idx == backup_page_idx and hasattr(self, '_select_backup_subpage'):
+            self._select_backup_subpage(0 if init_sub is None else int(init_sub))
         elif target_idx == p_idx('Profiles'):
             select_profiles = getattr(self, '_select_profiles_submode', None)
             if callable(select_profiles):
                 select_profiles(0 if init_sub is None else int(init_sub))
-        if target_idx == self.SETTINGS_PAGES.index('Backup & Restore'):
+        if target_idx == backup_page_idx:
             self._ensure_backup_storage_loaded()
         self._fit_to_available_screen()
         self._wire_autosave_signals()
@@ -2539,51 +2565,41 @@ class ManageAIsDialog(QDialog):
         p_idx = self.SETTINGS_PAGES.index
         return [
             (
-                'General',
-                'Startup, appearance, audio, notifications, permissions, and backups',
+                'Setup & Restore',
+                'Guided first-run setup, resumable readiness check, and encrypted backup/restore',
                 [
-                    (p_idx('General'), None, 'Startup & Behavior', 'Startup behavior, tray, Enter key rule & Home Location', 'general startup tray catalog spellcheck enter weather location radar home'),
-                    (p_idx('Appearance'), None, 'Appearance & Layout', 'Color theme, agent chip style & reply card contributor badges', 'appearance theme dark light cyberpunk chip badge icon'),
-                    (p_idx('Voice & Audio'), 3, 'Audio & Microphone', 'Microphone levels, audio devices & avatar settings', 'audio voice mic microphone input output level avatar'),
-                    (p_idx('Email & Notifications'), None, 'Notifications', 'Gmail/Outlook/IMAP email search connector & completion notifications', 'email notifications gmail outlook imap smtp toast alert'),
-                    (p_idx('AI Access Permissions'), None, 'Access & Permissions', 'Permission mode (Request Review, Default, Auto, Turbo) & Write Exclusions', 'permissions access execution mode turbo auto request review write exclusion folder drive tools shell'),
-                    (p_idx('Backup & Restore'), None, 'Storage & Backups', 'Database locations, storage caps & AES-256 encrypted backups', 'backup restore zip export import password aes storage folder database reset'),
+                    (p_idx('Setup'), None, 'Guided Setup Wizard', 'Step-by-step onboarding, live readiness check & resumable setup', 'setup wizard start welcome onboarding guide first run'),
+                    (p_idx('Backup & Restore'), 0, 'Backup & Restore', 'AES-256 encrypted backups, version-checked restore & factory reset', 'backup restore zip export import password aes reset defaults'),
                 ],
             ),
             (
-                'AI Providers',
-                'API keys and model selection',
+                'AI Providers & API Keys',
+                'Connect Direct API keys, Local/LAN Ollama servers, or OpenRouter Hub',
                 [
-                    (p_idx('AI Providers'), None, 'AI Providers & Keys', 'API keys (Windows DPAPI vault), OpenRouter Hub & model selection', 'providers api key dpapi openrouter gemini openai deepseek groq qwen cohere mistral cerebras model'),
+                    (p_idx('AI Providers'), 0, 'Direct Providers & Ollama', 'Direct API keys (Windows DPAPI vault), Local & LAN Ollama servers', 'providers api key dpapi gemini openai deepseek groq qwen cohere mistral cerebras ollama lan model'),
+                    (p_idx('AI Providers'), 1, 'OpenRouter Hub', 'Optional single-key multi-model hub to fill missing seats automatically', 'openrouter hub single key auto fill models'),
                 ],
             ),
             (
                 'Text Mode',
-                'Text profiles, squads, routing, response timing, and dictation',
+                'Text profiles, multi-AI squads, routing, and response timing',
                 [
-                    (p_idx('Profiles'), 0, 'Single AI Profiles', 'Single-AI profiles and model presets for text mode', 'text single ai profiles model preset'),
-                    (p_idx('Profiles'), 1, 'Multi-AI Squads', 'Custom AI squads, model overrides & deliberation depth presets', 'text profiles squad preset deliberation code'),
+                    (p_idx('Profiles'), 0, 'Single-AI Profiles', 'Custom single-AI profiles, model depth & memory depth for text mode', 'text single ai profiles model depth memory preset'),
+                    (p_idx('Profiles'), 1, 'Multi-AI Squads', 'Custom multi-AI squads, thinking tiers & deliberation rounds', 'text profiles squad preset deliberation code multi ai'),
                     (p_idx('Agent Defaults'), 0, 'Routing & Defaults', 'Web search depth, output detail, reasoning style & Primary Synthesizer', 'council routing agent defaults web search output detail reasoning synthesizer'),
                     (p_idx('Agent Defaults'), 1, 'Response Timing & Heartbeat', 'Round 1, Round 2, Synthesis maximum waits & per-provider ceilings', 'council response timing heartbeat timeout straggler quick standard deep round 1 round 2 synthesis'),
-                    (p_idx('Voice & Audio'), 5, 'Text Dictation & Read-Aloud', 'Speech input and read-aloud for text conversations', 'text dictation read aloud speech stt tts'),
                 ],
             ),
             (
                 'Voice Mode',
-                'Voice profiles, squads, personas, and input filters',
+                'Optional voice profiles, squads, AI identity, personas, audio hardware, and filters',
                 [
-                    (p_idx('Voice & Audio'), 0, 'Single AI Profiles', 'Thinking AI and speaking voice for single-AI conversations', 'voice single ai profiles tts deepgram cartesia elevenlabs'),
-                    (p_idx('Voice & Audio'), 1, 'Multi-AI Squads', '1–4 AI slots, distinct voices, Table Quorum & Mode presets', 'voice cast multi ai table quorum slots preset'),
-                    (p_idx('Voice & Audio'), 2, 'Personas', 'Editable roleplay blueprints & profile learning', 'roleplay persona character blueprint speaker'),
+                    (p_idx('Voice & Audio'), 0, 'Voice — Single-AI Profiles', 'Thinking AI and speaking voice for single-AI voice conversations', 'voice single ai profiles tts deepgram cartesia elevenlabs'),
+                    (p_idx('Voice & Audio'), 1, 'Voice — Multi-AI Squads', '1–4 AI voice slots, distinct voices, Table Quorum & Mode presets', 'voice cast multi ai table quorum slots preset'),
+                    (p_idx('AI Providers'), 3, 'AI Identity & Role', 'Per-AI Display Name, Default Voice, 3D Avatar & Role Attribution', 'identity display name given name avatar 3d hologram voice role style attribution'),
+                    (p_idx('Voice & Audio'), 2, 'Roleplay Personas', 'Editable roleplay blueprints & profile learning', 'roleplay persona character blueprint speaker'),
+                    (p_idx('Voice & Audio'), 3, 'Audio & Microphone', 'Microphone levels, audio devices & optional auto read-aloud toggles', 'audio voice mic microphone input output level read aloud auto speak'),
                     (p_idx('Voice & Audio'), 4, 'Voice Filters & Commands', 'Physical mic noises, spoken filler words, never-filtered words & vocal SUBMIT commands', 'advanced voice input filters commands physical noises cough sniff filler um ahh submit query undo clear newline'),
-                ],
-            ),
-            (
-                'Apps & Connectors',
-                'Service connectors and external MCP apps',
-                [
-                    (p_idx('AI Providers'), 1, 'Service Connectors', 'Manage connections to external services', 'service connectors integrations apps'),
-                    (p_idx('External Agent Bridge (MCP)'), None, 'External Apps (MCP)', 'Let ChatGPT Desktop, Google Antigravity, Grok, or Claude drive Fairybread', 'external agent bridge mcp claude codex antigravity grok foreman'),
                 ],
             ),
             (
@@ -2601,10 +2617,35 @@ class ManageAIsDialog(QDialog):
                 ],
             ),
             (
-                'Experimental Mode',
-                'Isolated Experimental Sandbox, autonomous council workshop, source code mirror & ethics charter',
+                'Appearance & Startup',
+                'Visual theme, layout, startup behavior, Enter key rule, and Home Location',
                 [
-                    (p_idx('Experimental Mode'), None, 'Experimental Sandbox & Charter', 'Isolated Experimental Sandbox & idle autonomous workshop settings', 'experimental idle autonomous council mirror ethics token cap'),
+                    (p_idx('Appearance'), None, 'Appearance & Layout', 'Color theme, agent chip style & reply card contributor badges', 'appearance theme dark light cyberpunk chip badge icon'),
+                    (p_idx('General'), None, 'Startup & Behavior', 'Startup behavior, tray, Enter key rule, spellcheck & Home Location', 'general startup tray catalog spellcheck enter weather location radar home'),
+                ],
+            ),
+            (
+                'Email & Connected Apps',
+                'Email connector, notifications, local service connectors, and external MCP apps',
+                [
+                    (p_idx('Email & Notifications'), None, 'Email & Notifications', 'Gmail/Outlook/IMAP email search connector & completion notifications', 'email notifications gmail outlook imap smtp toast alert'),
+                    (p_idx('AI Providers'), 2, 'Service Connectors', 'Jellyfin, Home Assistant, TMDB & custom local/web service API keys', 'service connectors integrations apps jellyfin home assistant tmdb plex'),
+                    (p_idx('External Agent Bridge (MCP)'), None, 'External Apps (MCP)', 'Let ChatGPT Desktop, Google Antigravity, Grok, or Claude drive Fairybread', 'external agent bridge mcp claude codex antigravity grok foreman'),
+                ],
+            ),
+            (
+                'Security & Permissions',
+                'AI execution permissions and protected Write Exclusions',
+                [
+                    (p_idx('AI Access Permissions'), None, 'AI Access & Permissions', 'Permission mode (Request Review, Default, Auto, Turbo) & Write Exclusions', 'permissions access execution mode turbo auto request review write exclusion folder drive tools shell'),
+                ],
+            ),
+            (
+                'Storage & Advanced',
+                'Database locations, storage caps, stored files, and Experimental Sandbox',
+                [
+                    (p_idx('Backup & Restore'), 1, 'Storage & Limits', 'Database folders, storage caps & stored files browser', 'storage folder database limits caps files pictures disk space'),
+                    (p_idx('Experimental Mode'), None, 'Experimental Sandbox', 'Isolated Experimental Sandbox & idle autonomous workshop settings', 'experimental idle autonomous council mirror ethics token cap sandbox'),
                 ],
             ),
         ]
@@ -2615,19 +2656,23 @@ class ManageAIsDialog(QDialog):
         query = self.nav_search_edit.text().strip().lower() if hasattr(self, 'nav_search_edit') else ''
         tree_groups = self._get_libreoffice_tree_groups()
         if not hasattr(self, '_tree_expanded_groups'):
-            self._tree_expanded_groups = dict.fromkeys(('General', 'Text Mode', 'Voice Mode'), True)
+            self._tree_expanded_groups = dict.fromkeys(('Setup & Restore', 'AI Providers & API Keys', 'Text Mode'), True)
 
         p_idx = self.SETTINGS_PAGES.index
         target_sub = None
-        if target_page_idx in (p_idx('Profiles'), p_idx('Voice & Audio'), p_idx('Agent Defaults')):
+        if target_page_idx in (
+            p_idx('Profiles'),
+            p_idx('Voice & Audio'),
+            p_idx('Agent Defaults'),
+            p_idx('AI Providers'),
+            p_idx('Backup & Restore'),
+        ):
             target_sub = 0 if voice_sub_idx is None else voice_sub_idx
-        elif target_page_idx == p_idx('AI Providers') and voice_sub_idx == 1:
-            target_sub = 1
         target = (target_page_idx, target_sub)
         self._nav_active_target = target
 
-        active_group_name = 'General'
-        active_child_label = 'Startup & Behavior'
+        active_group_name = 'Setup & Restore'
+        active_child_label = 'Guided Setup Wizard'
         for g_name, _g_tip, children in tree_groups:
             active_child = next((child for child in children if child[:2] == target), None)
             if active_child is not None:
@@ -2701,6 +2746,12 @@ class ManageAIsDialog(QDialog):
             self._select_voice_subpage(0 if sub_idx is None else int(sub_idx))
         elif page_idx == p_idx('Agent Defaults') and hasattr(self, '_select_council_subpage'):
             self._select_council_subpage(0 if sub_idx is None else int(sub_idx))
+        elif page_idx == p_idx('AI Providers') and hasattr(self, '_select_providers_subpage'):
+            self._select_providers_subpage(0 if sub_idx is None else int(sub_idx))
+        elif page_idx == p_idx('Backup & Restore') and hasattr(self, '_select_backup_subpage'):
+            self._select_backup_subpage(0 if sub_idx is None else int(sub_idx))
+        elif page_idx == p_idx('Setup') and hasattr(self, '_refresh_setup_readiness_card'):
+            self._refresh_setup_readiness_card()
         elif page_idx == p_idx('Profiles'):
             refresh_provs = getattr(self, '_refresh_profile_provider_checkboxes', None)
             if callable(refresh_provs):
@@ -3419,17 +3470,6 @@ class ManageAIsDialog(QDialog):
         )
         enter_form.addRow('🌦️ Weather Display:', self.weather_display_combo)
         lay.addLayout(enter_form)
-
-        guided_setup_btn = QPushButton('🧭 Guided Setup & Restore Wizard…')
-        guided_setup_btn.setToolTip(
-            'Run Setup, Restore from Backup, or Free Local AI Ollama setup at any time.'
-        )
-        def _open_guided_setup_wizard(*_args):
-            p = self.parent()
-            if p is not None and hasattr(p, 'open_setup_wizard'):
-                p.open_setup_wizard(initial_page=0)
-        guided_setup_btn.clicked.connect(_open_guided_setup_wizard)
-        lay.addWidget(guided_setup_btn)
 
         lay.addStretch()
         self.pages.addWidget(w)
@@ -6290,6 +6330,22 @@ class ManageAIsDialog(QDialog):
             _guard_w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             _guard_w.installEventFilter(self._wheel_guard)
         hw_lay.addWidget(mic_card)
+        read_aloud_card = QFrame(hw_inner)
+        ra_lay = QVBoxLayout(read_aloud_card)
+        _style_settings_card(read_aloud_card, 'audioReadAloudCard', ra_lay, pad_h=10, pad_v=10)
+        ra_lay.setSpacing(6)
+        ra_hdr = QLabel('<b>🔊 Optional Auto Read-Aloud</b>')
+        ra_hdr.setTextFormat(Qt.TextFormat.RichText)
+        ra_lay.addWidget(ra_hdr)
+        ra_note = QLabel(
+            'Live voice dictation (Speak Only) and Full Conversation are already enabled on the main chat bar Speech button (▾) for every profile.'
+        )
+        ra_note.setObjectName('muted')
+        ra_note.setWordWrap(True)
+        ra_lay.addWidget(ra_note)
+        ra_lay.addWidget(self.auto_speak_check)
+        ra_lay.addWidget(self.spoken_summary_check)
+        hw_lay.addWidget(read_aloud_card)
         hw_lay.addStretch(1)
 
         # Optional 3D avatar for Single AI Profiles.
@@ -7079,32 +7135,12 @@ class ManageAIsDialog(QDialog):
         self.voice_sub_pages.addWidget(hw_scroll)  # 3: Audio & Microphone
         self.voice_sub_pages.addWidget(filters_scroll)  # 4: Voice Filters & Commands
 
-        text_dict_scroll, text_dict_inner, text_dict_lay = _make_voice_scroll()
-        text_dict_card = QFrame(text_dict_inner)
-        td_lay = QVBoxLayout(text_dict_card)
-        _style_settings_card(text_dict_card, 'textDictationCard', td_lay, pad_h=10, pad_v=10)
-        td_lay.setSpacing(8)
-
-        dictation_note = QLabel(
-            'To dictate in Text Mode, use the headset microphone selected in '
-            'General → Audio & Microphone. You do not need to switch to Voice Mode.'
-        )
-        dictation_note.setObjectName('muted')
-        dictation_note.setWordWrap(True)
-        td_lay.addWidget(dictation_note)
-        td_lay.addWidget(self.auto_speak_check)
-        td_lay.addWidget(self.spoken_summary_check)
-        text_dict_lay.addWidget(text_dict_card)
-        text_dict_lay.addStretch(1)
-        self.voice_sub_pages.addWidget(text_dict_scroll)  # 5: Text Dictation & Read-Aloud
-
         voice_page_headers = (
-            ('Single AI Profiles', 'Set how one AI responds in Voice Mode and choose an optional avatar.'),
-            ('Multi-Agent Squads', 'Choose which AIs join your voice cast and how they take turns.'),
-            ('Personas', 'Create and edit roleplay personas for Voice Mode.'),
-            ('Audio & Microphone', 'Set up the microphone and spoken audio shared by Text Mode and Voice Mode.'),
+            ('Voice — Single-AI Profiles', 'Set how one AI responds in Voice Mode and choose an optional avatar.'),
+            ('Voice — Multi-AI Squads', 'Choose which AIs join your voice cast and how they take turns.'),
+            ('Roleplay Personas', 'Create and edit roleplay personas for Voice Mode.'),
+            ('Audio & Microphone', 'Set up the microphone, speaker output, and optional auto read-aloud toggles.'),
             ('Voice Filters & Commands', 'Choose what to filter out of voice input and which phrases act as commands.'),
-            ('Text Dictation & Read-Aloud', 'Use headset dictation in Text Mode and choose what gets read aloud.'),
         )
 
         def _select_voice_subpage(sub_idx: int, sync_sidebar: bool = False):
@@ -7719,6 +7755,7 @@ class ManageAIsDialog(QDialog):
         cfg_list_hdr_row.setSpacing(8)
         cfg_list_hdr = QLabel('<b>Configured AI Providers</b>')
         cfg_list_hdr.setTextFormat(Qt.TextFormat.RichText)
+        cfg_list_hdr.setWordWrap(False)
         cfg_list_hdr_row.addWidget(cfg_list_hdr)
         cfg_list_hdr_row.addStretch(1)
 
@@ -7831,14 +7868,65 @@ class ManageAIsDialog(QDialog):
             AVATAR_SHAPES as _ATTR_SHAPES,
         )
 
+        self.adv_url_check = QCheckBox('▸ Custom Base URL (Ollama / proxy)')
+        self.adv_url_check.setToolTip('Show optional Base URL field (only needed for local Ollama or custom OpenAI-compatible proxies)')
+        form.addRow('', self.adv_url_check)
+
+        self.base_url_label = QLabel('Base URL:')
+        self.base_url_edit = QLineEdit()
+        self.base_url_edit.setPlaceholderText('Leave blank for official cloud endpoint (only used for custom proxies / Ollama)')
+        self.base_url_edit.editingFinished.connect(self._auto_save_current_provider)
+        form.addRow(self.base_url_label, self.base_url_edit)
+
+        def _toggle_adv_url(checked: bool):
+            self.base_url_label.setVisible(checked)
+            self.base_url_edit.setVisible(checked)
+
+        self.adv_url_check.toggled.connect(_toggle_adv_url)
+        _toggle_adv_url(False)
+
+        self.auto_save_status_label = QLabel('🔒 Protected by Windows DPAPI · Auto-save enabled')
+        self.auto_save_status_label.setStyleSheet('color: #22c55e; font-size: 11px; font-weight: 600;')
+        form.addRow('', self.auto_save_status_label)
+
+        direct_lay.addLayout(form)
+        lay.addWidget(direct_card)
+
+        # --- SUB-PAGE 3 CARD: PER-AI IDENTITY, VOICE, 3D AVATAR & ROLE ---
+        identity_card = QFrame(w)
+        id_lay = QVBoxLayout(identity_card)
+        _style_settings_card(identity_card, 'aiIdentityCard', id_lay, pad_h=12, pad_v=10)
+        id_lay.setSpacing(8)
+        id_hdr = QLabel('<b>🎭 Per-AI Identity, Default Voice, 3D Avatar &amp; Role Attribution</b>')
+        id_hdr.setTextFormat(Qt.TextFormat.RichText)
+        id_lay.addWidget(id_hdr)
+        id_sub = QLabel(
+            'Optional personalization per connected AI: give an AI a custom name, default speaking voice, '
+            '3D hologram avatar, or custom role instructions. Fresh installs default to standard vendor names.'
+        )
+        id_sub.setObjectName('muted')
+        id_sub.setWordWrap(True)
+        id_lay.addWidget(id_sub)
+
+        id_form = QFormLayout()
+        id_form.setSpacing(6)
+        self.identity_provider_combo = QComboBox()
+        self.identity_provider_combo.setToolTip('Choose which configured AI provider to personalize')
+        self.identity_provider_combo.currentIndexChanged.connect(
+            lambda _i: self._load_selected_provider(str(self.identity_provider_combo.currentData() or ''))
+            if not getattr(self, '_syncing_identity_combo', False)
+            else None
+        )
+        id_form.addRow('AI Provider:', self.identity_provider_combo)
+
         name_row = QHBoxLayout()
         name_row.setContentsMargins(0, 0, 0, 0)
         self.agent_given_name_edit = QLineEdit()
-        self.agent_given_name_edit.setPlaceholderText('Optional custom AI name (e.g. Max, Ash, Laptop Ollama)')
+        self.agent_given_name_edit.setPlaceholderText('Optional custom AI name (leave blank for standard vendor name)')
         self.agent_given_name_edit.setToolTip('Custom name this AI accepts and answers to across Solo Chat, Democratic Council, and Voice Mode')
         self.agent_given_name_edit.editingFinished.connect(self._auto_save_current_provider)
         name_row.addWidget(self.agent_given_name_edit, 1)
-        form.addRow('3. Display Name:', name_row)
+        id_form.addRow('Display Name:', name_row)
 
         voice_mode_row = QHBoxLayout()
         voice_mode_row.setSpacing(6)
@@ -7864,7 +7952,7 @@ class ManageAIsDialog(QDialog):
             self.agent_mode_combo.addItem(str(_p_obj_m.get('label') or _pid_m), _pid_m)
         self.agent_mode_combo.currentIndexChanged.connect(self._auto_save_current_provider)
         voice_mode_row.addWidget(self.agent_mode_combo, 1)
-        form.addRow('4. Voice & Mode:', voice_mode_row)
+        id_form.addRow('Voice & Mode:', voice_mode_row)
 
         avatar_attr_row = QHBoxLayout()
         avatar_attr_row.setSpacing(6)
@@ -7883,12 +7971,12 @@ class ManageAIsDialog(QDialog):
             self.agent_palette_combo.addItem(_clbl_a, _cid_a)
         self.agent_palette_combo.currentIndexChanged.connect(self._auto_save_current_provider)
         avatar_attr_row.addWidget(self.agent_palette_combo, 1)
-        form.addRow('5. 3D Avatar:', avatar_attr_row)
+        id_form.addRow('3D Avatar:', avatar_attr_row)
 
         role_col = QVBoxLayout()
         role_col.setSpacing(4)
         self.agent_role_edit = QTextEdit()
-        self.agent_role_edit.setFixedHeight(68)
+        self.agent_role_edit.setFixedHeight(74)
         self.agent_role_edit.setPlaceholderText('Personality, strengths & role attribution in Council and Voice…')
         self.agent_role_edit.setToolTip('Editable personality and role instructions injected when this AI responds in Text or Voice')
         self._role_attr_save_timer = QTimer(self)
@@ -7907,31 +7995,9 @@ class ManageAIsDialog(QDialog):
         self.reset_attr_btn.clicked.connect(self._reset_current_provider_attribution)
         reset_attr_row.addWidget(self.reset_attr_btn)
         role_col.addLayout(reset_attr_row)
-        form.addRow('6. Role & Style:', role_col)
-
-        self.adv_url_check = QCheckBox('▸ Custom Base URL (Ollama / proxy)')
-        self.adv_url_check.setToolTip('Show optional Base URL field (only needed for local Ollama or custom OpenAI-compatible proxies)')
-        form.addRow('', self.adv_url_check)
-
-        self.base_url_label = QLabel('Base URL:')
-        self.base_url_edit = QLineEdit()
-        self.base_url_edit.setPlaceholderText('Leave blank for official cloud endpoint (only used for custom proxies / Ollama)')
-        self.base_url_edit.editingFinished.connect(self._auto_save_current_provider)
-        form.addRow(self.base_url_label, self.base_url_edit)
-
-        def _toggle_adv_url(checked: bool):
-            self.base_url_label.setVisible(checked)
-            self.base_url_edit.setVisible(checked)
-
-        self.adv_url_check.toggled.connect(_toggle_adv_url)
-        _toggle_adv_url(False)
-
-        self.auto_save_status_label = QLabel('🔒 Protected by Windows DPAPI · Auto-save enabled')
-        self.auto_save_status_label.setStyleSheet('color: #22c55e; font-size: 11px; font-weight: 600;')
-        form.addRow('', self.auto_save_status_label)
-
-        direct_lay.addLayout(form)
-        lay.addWidget(direct_card)
+        id_form.addRow('Role & Style:', role_col)
+        id_lay.addLayout(id_form)
+        lay.addWidget(identity_card)
 
         # --- OPTION 2 CARD: OPENROUTER ALL-IN-ONE HUB ---
         hub_card = QFrame(w)
@@ -8196,6 +8262,40 @@ class ManageAIsDialog(QDialog):
         self.service_connector_key_edit.editingFinished.connect(self._auto_save_current_service_connector)
         lay.addWidget(svc_card)
 
+        self._provider_sub_cards = (direct_card, hub_card, svc_card, identity_card)
+
+        def _sync_identity_provider_combo():
+            if not hasattr(self, 'identity_provider_combo'):
+                return
+            self._syncing_identity_combo = True
+            try:
+                cur_slug = (getattr(self, '_active_provider_slug', '') or self.provider_combo.currentText()).strip().lower()
+                self.identity_provider_combo.clear()
+                cfg_map = load_provider_configs(self.config_path) or {}
+                seen = set()
+                for slug in list(cfg_map.keys()) + [self.provider_combo.itemText(i) for i in range(self.provider_combo.count())]:
+                    s_clean = str(slug or '').strip().lower()
+                    if not s_clean or s_clean in seen:
+                        continue
+                    seen.add(s_clean)
+                    disp = str((PROVIDER_CATALOG.get(s_clean) or {}).get('display_name') or s_clean)
+                    self.identity_provider_combo.addItem(f'{disp} ({s_clean})', s_clean)
+                idx = self.identity_provider_combo.findData(cur_slug)
+                if idx >= 0:
+                    self.identity_provider_combo.setCurrentIndex(idx)
+            finally:
+                self._syncing_identity_combo = False
+
+        def _select_providers_subpage(sub_idx: int):
+            idx = max(0, min(len(self._provider_sub_cards) - 1, int(sub_idx)))
+            for i_c, card_w in enumerate(self._provider_sub_cards):
+                card_w.setVisible(i_c == idx)
+            if idx == 3:
+                _sync_identity_provider_combo()
+
+        self._select_providers_subpage = _select_providers_subpage
+        _select_providers_subpage(0)
+
         lay.addStretch()
         self._load_selected_provider(self.provider_combo.currentText())
         self._load_selected_service_connector('jellyfin')
@@ -8398,6 +8498,7 @@ class ManageAIsDialog(QDialog):
         submode_combo = QComboBox()
         submode_combo.addItems(('Single AI Profiles', 'Multi-AI Squads'))
         submode_combo.setAccessibleName('Text Mode profile type')
+        submode_combo.hide()
         lay.addWidget(submode_combo)
         self._squads_data = load_ai_squads(self.config_path)
         self._active_squad_key = ''
@@ -8468,7 +8569,7 @@ class ManageAIsDialog(QDialog):
         del_sq_btn = QPushButton('🗑 Del')
         del_sq_btn.setToolTip('Delete selected Profile')
         reset_sq_btn = QPushButton('↺ Reset')
-        reset_sq_btn.setToolTip('Restore built-in default Profiles')
+        reset_sq_btn.setToolTip('Restore built-in default profiles for this section')
         for _sb in (add_sq_btn, del_sq_btn, reset_sq_btn):
             _sb.setMinimumWidth(0)
             _sb.setMaximumWidth(64)
@@ -10825,9 +10926,104 @@ class ManageAIsDialog(QDialog):
         self._backup_storage_loaded = False
         self._refresh_backup_storage_ui = lambda: (_refresh_storage_summary_labels(), _refresh_stored_files_list())
 
+        def _select_backup_subpage(sub_idx: int):
+            is_storage = int(sub_idx) == 1
+            space_grp.setVisible(is_storage)
+            files_card.setVisible(is_storage)
+            bak_card.setVisible(not is_storage)
+
+        self._select_backup_subpage = _select_backup_subpage
+        _select_backup_subpage(0)
+
         lay.addStretch()
         scroll.setWidget(inner)
         outer_lay.addWidget(scroll, 1)
+        self.pages.addWidget(w)
+
+    def _build_setup_wizard_page(self):
+        w, lay = self._make_simple_page(
+            '🧭 Guided Setup Wizard',
+            'Step-by-step onboarding that explains every feature as you go. Re-run anytime — it checks what is already set up and never overwrites your keys or Memory Palace.'
+        )
+
+        status_card = QFrame(w)
+        st_lay = QVBoxLayout(status_card)
+        _style_settings_card(status_card, 'setupReadinessCard', st_lay, pad_h=12, pad_v=12)
+        st_lay.setSpacing(8)
+
+        st_hdr = QLabel('<b>Live Setup Status</b>')
+        st_hdr.setTextFormat(Qt.TextFormat.RichText)
+        st_lay.addWidget(st_hdr)
+
+        self.setup_status_providers_lbl = QLabel('')
+        self.setup_status_providers_lbl.setWordWrap(True)
+        self.setup_status_profiles_lbl = QLabel('')
+        self.setup_status_profiles_lbl.setWordWrap(True)
+        self.setup_status_voice_lbl = QLabel('')
+        self.setup_status_voice_lbl.setWordWrap(True)
+        st_lay.addWidget(self.setup_status_providers_lbl)
+        st_lay.addWidget(self.setup_status_profiles_lbl)
+        st_lay.addWidget(self.setup_status_voice_lbl)
+
+        def _refresh_setup_readiness_card():
+            provs = load_provider_configs(self.config_path) or {}
+            try:
+                key_provs = list(self.credential_store.list_providers() or [])
+            except Exception:
+                key_provs = []
+            local_provs = [
+                k for k, v in provs.items()
+                if isinstance(v, dict) and is_local_or_lan_endpoint(k, str(v.get('base_url') or ''))
+            ]
+            total_ready = len(set(key_provs) | set(local_provs))
+            if total_ready > 0:
+                self.setup_status_providers_lbl.setText(
+                    f'✅ AI Providers & Keys: {total_ready} ready ({len(key_provs)} encrypted key(s), {len(local_provs)} local/LAN server(s))'
+                )
+            else:
+                self.setup_status_providers_lbl.setText(
+                    '⬜ AI Providers & Keys: Not connected yet — add a cloud API key, OpenRouter key, or Local/LAN Ollama.'
+                )
+            squads_n = len(load_ai_squads(self.config_path) or {})
+            self.setup_status_profiles_lbl.setText(
+                f'✅ Profiles & Multi-AI Squads: Built-in defaults ready ({squads_n} custom preset(s) saved)'
+            )
+            ap_mode = str(load_access_permissions(self.config_path).get('mode') or 'default')
+            self.setup_status_voice_lbl.setText(
+                f'✅ Voice, Memory & Safety: Speak Only & Full Conversation enabled · Permission Mode: {ap_mode}'
+            )
+
+        self._refresh_setup_readiness_card = _refresh_setup_readiness_card
+        _refresh_setup_readiness_card()
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        launch_btn = QPushButton('🧭 Launch Guided Setup / Restore Wizard…')
+        launch_btn.setObjectName('primaryButton')
+        launch_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        launch_btn.setToolTip('Open the resumable 4-step Guided Setup & Backup Restore Wizard')
+        def _launch_setup_wizard(*_args):
+            p = self.parent()
+            if p is not None and hasattr(p, 'open_setup_wizard'):
+                p.open_setup_wizard(initial_page=0)
+                _refresh_setup_readiness_card()
+        launch_btn.clicked.connect(_launch_setup_wizard)
+        btn_row.addWidget(launch_btn)
+
+        goto_prov_btn = QPushButton('Next: Direct Providers & Ollama →')
+        goto_prov_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        goto_prov_btn.clicked.connect(
+            lambda: (
+                self._rebuild_nav_list(target_page_idx=self.SETTINGS_PAGES.index('AI Providers'), voice_sub_idx=0),
+                self._select_providers_subpage(0),
+            )
+        )
+        btn_row.addWidget(goto_prov_btn)
+        btn_row.addStretch(1)
+        st_lay.addLayout(btn_row)
+
+        lay.addWidget(status_card)
+        lay.addStretch()
         self.pages.addWidget(w)
 
     def _clear_idle_memory(self):
@@ -14058,7 +14254,7 @@ class PalaceWindow(QMainWindow):
         spend_act.setToolTip('View cumulative spend, resettable per-provider tickers, and live account balances')
         spend_act.triggered.connect(self.open_spend_billing_dialog)
         tools_menu.addAction(spend_act)
-        wizard_act = QAction('Guided Setup & Key Wizard…', self)
+        wizard_act = QAction('Guided Setup / Restore Wizard…', self)
         wizard_act.setToolTip('Run the step-by-step Setup Wizard or Selective Backup Restore')
         wizard_act.triggered.connect(lambda: self.open_setup_wizard(initial_page=0))
         tools_menu.addAction(wizard_act)
@@ -14066,7 +14262,7 @@ class PalaceWindow(QMainWindow):
         open_options_act = QAction('Options…\tAlt+F12', self)
         open_options_act.setShortcut(QKeySequence('Alt+F12'))
         open_options_act.setToolTip('Open Options — Fairybread (Alt+F12)')
-        open_options_act.triggered.connect(lambda: self.open_manage_ais('General'))
+        open_options_act.triggered.connect(lambda: self.open_manage_ais('Setup'))
         tools_menu.addAction(open_options_act)
 
         # 6. Help menu
@@ -24094,7 +24290,7 @@ class PalaceWindow(QMainWindow):
             act.triggered.connect(lambda _c=False, dk=depth_key: (self._set_search_depth(dk), self._sync_decluttered_option_chips()))
             search_sub.addAction(act)
 
-        perm_act = QAction('🛡 AI Access & Permission Mode…', menu)
+        perm_act = QAction('🛡 AI Access && Permission Mode…', menu)
         perm_act.setToolTip('Choose Request Review, Default, Auto, or Turbo permission mode')
         perm_act.triggered.connect(self._show_permission_mode_menu)
         menu.addAction(perm_act)

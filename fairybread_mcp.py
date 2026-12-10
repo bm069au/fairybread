@@ -810,6 +810,13 @@ def _launch_council_job(
         _MCP_JOBS[job_id] = job_rec
 
     def _worker() -> None:
+        import importlib
+        for _mod_name in ("palace_config", "search_service", "idle_service", "orchestrator"):
+            if _mod_name in sys.modules:
+                try:
+                    importlib.reload(sys.modules[_mod_name])
+                except Exception:
+                    pass
         from palace_cli import build_configured_palace
 
         try:

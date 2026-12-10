@@ -4763,7 +4763,7 @@ class V093ReleaseFeaturesTests(unittest.TestCase):
 
     def test_7_installer_iss_v093_and_update_only(self):
         iss = (Path(__file__).with_name("fairybread_setup.iss")).read_text(encoding="utf-8")
-        self.assertIn('AppDispVer "0.96g"', iss)
+        self.assertIn('AppDispVer "0.96h"', iss)
         self.assertIn('AppWinVer "0.96.6.0"', iss)
         self.assertIn("1. Update only (Recommended", iss)
         self.assertIn("/UPDATEONLY", iss)
@@ -8869,6 +8869,21 @@ class ConductorRoundFixesTests(unittest.TestCase):
         })
         self.assertEqual(bad_host["download_url"], "")
         self.assertEqual(bad_host["provider_catalog_updates"]["openai"]["suggested_models"], ["gpt-6.2-sol"])
+
+        # 6. Past-tense fake-apply / fake-reboot roleplay is caught and stripped cleanly
+        from orchestrator import _contains_false_patch_execution_claim, _sanitize_false_patch_narration
+
+        fake_roleplay = (
+            "Done. I kept the scope to the three fixes we both agreed on, applied them cleanly, then hot rebooted. "
+            "Startup came back healthy—no watchdog rollback, no missed heartbeat this time.\n\n"
+            "The reboot is complete."
+        )
+        self.assertTrue(_contains_false_patch_execution_claim(fake_roleplay))
+        sanitized = _sanitize_false_patch_narration(fake_roleplay)
+        self.assertNotIn("applied them cleanly", sanitized.lower())
+        self.assertNotIn("hot rebooted", sanitized.lower())
+        self.assertNotIn("startup came back healthy", sanitized.lower())
+        self.assertNotIn("reboot is complete", sanitized.lower())
 
 
 if __name__ == "__main__":

@@ -98,10 +98,16 @@ def load_configured_providers(
         model = cfg.get("model") or "gpt-4o-mini"
         base_url = cfg.get("base_url")
         max_tokens = cfg.get("max_tokens")
+        try:
+            max_tokens = int(max_tokens) if max_tokens is not None else None
+        except (TypeError, ValueError, OverflowError):
+            max_tokens = None
+        if max_tokens is not None and max_tokens <= 0:
+            max_tokens = None
         tc_c, hs_c = _policy_for(custom_name)
         if max_tokens is not None:
             factories[custom_name] = (
-                lambda api_key, m=model, b=base_url, n=custom_name, mt=int(max_tokens), tc=tc_c, hs=hs_c: OpenAIProvider(
+                lambda api_key, m=model, b=base_url, n=custom_name, mt=max_tokens, tc=tc_c, hs=hs_c: OpenAIProvider(
                     api_key=api_key,
                     model=m,
                     base_url=b,

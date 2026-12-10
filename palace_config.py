@@ -136,7 +136,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.96g"
+FAIRYBREAD_VERSION = "0.96h"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -1763,6 +1763,86 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "category": "work",
         "model_overrides": {},
     },
+    "single_fast": {
+        "label": "⚡ Quick Single AI (Fast)",
+        "icon": "⚡",
+        "providers": ["gemini"],
+        "profile_kind": "single",
+        "deliberate": False,
+        "deliberation_rounds": 1,
+        "code_access": False,
+        "max_ais": 1,
+        "context_depth": "short",
+        "timing_profile": "quick",
+        "thinking_min_tick": 1,
+        "thinking_max_tick": 2,
+        "thinking_locked": False,
+        "voice_mode": "input_only",
+        "auto_start_voice": False,
+        "show_in_quick_list": True,
+        "category": "chat",
+        "model_overrides": {},
+    },
+    "single_balanced": {
+        "label": "💬 Balanced Single AI (Everyday)",
+        "icon": "💬",
+        "providers": ["gemini"],
+        "profile_kind": "single",
+        "deliberate": False,
+        "deliberation_rounds": 1,
+        "code_access": False,
+        "max_ais": 1,
+        "context_depth": "standard",
+        "timing_profile": "standard",
+        "thinking_min_tick": 3,
+        "thinking_max_tick": 4,
+        "thinking_locked": False,
+        "voice_mode": "input_only",
+        "auto_start_voice": False,
+        "show_in_quick_list": True,
+        "category": "chat",
+        "model_overrides": {},
+    },
+    "single_deep": {
+        "label": "🧠 Deep Thinking Single AI",
+        "icon": "🧠",
+        "providers": ["openai"],
+        "profile_kind": "single",
+        "deliberate": False,
+        "deliberation_rounds": 1,
+        "code_access": False,
+        "max_ais": 1,
+        "context_depth": "deep",
+        "timing_profile": "unlimited",
+        "thinking_min_tick": 5,
+        "thinking_max_tick": 6,
+        "thinking_locked": False,
+        "voice_mode": "input_only",
+        "auto_start_voice": False,
+        "show_in_quick_list": True,
+        "category": "chat",
+        "model_overrides": {},
+    },
+    "single_coding": {
+        "label": "💻 Solo Coder (Single AI)",
+        "icon": "💻",
+        "providers": ["deepseek"],
+        "profile_kind": "single",
+        "deliberate": False,
+        "deliberation_rounds": 1,
+        "code_access": True,
+        "max_ais": 1,
+        "context_depth": "deep",
+        "timing_profile": "unlimited",
+        "thinking_min_tick": 4,
+        "thinking_max_tick": 6,
+        "thinking_locked": False,
+        "voice_mode": "input_only",
+        "auto_start_voice": False,
+        "show_in_quick_list": True,
+        "category": "work",
+        "model_overrides": {},
+    },
     "code": {
         "label": "💻 Code AIs",
         "icon": "💻",
@@ -2746,6 +2826,9 @@ def load_ai_squads(config_path: Path = CONFIG_PATH) -> dict[str, dict[str, Any]]
         if not inserted:
             ordered["deep_chat"] = dc_entry
         out = ordered
+    for s_slug in ("single_fast", "single_balanced", "single_deep", "single_coding"):
+        if s_slug not in out and s_slug not in deleted_builtins and s_slug in DEFAULT_AI_SQUADS:
+            out[s_slug] = _normalize_squad_entry(s_slug, DEFAULT_AI_SQUADS[s_slug])
     return out
 
 

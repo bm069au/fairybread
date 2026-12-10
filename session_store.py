@@ -40,7 +40,7 @@ class SessionStore:
         self._deleted_project_ids: set[str] = set()
         self.index_path = self.root / 'conversations.json'
         if self.index_path.exists():
-            self.data = json.loads(self.index_path.read_text(encoding='utf-8'))
+            self.data = json.loads(self.index_path.read_text(encoding='utf-8-sig'))
             self._validate()
         else:
             self.data = {
@@ -271,7 +271,7 @@ class SessionStore:
         self.root.mkdir(parents=True, exist_ok=True)
         if self.index_path.exists():
             try:
-                disk_data = json.loads(self.index_path.read_text(encoding='utf-8'))
+                disk_data = json.loads(self.index_path.read_text(encoding='utf-8-sig'))
                 if isinstance(disk_data, dict):
                     local_proj_ids = {
                         p.get('id') for p in self.data.get('projects', []) if isinstance(p, dict)
@@ -411,7 +411,7 @@ class SessionStore:
             return []
         messages = []
         seq = 1
-        for line in path.read_text(encoding='utf-8').splitlines():
+        for line in path.read_text(encoding='utf-8-sig').splitlines():
             if not line.strip():
                 continue
             entry = json.loads(line)

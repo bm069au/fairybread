@@ -1542,8 +1542,27 @@ def _strip_patch_blocks_safely(text: str, *, only_files: set[str] | None = None)
     return out.strip()
 
 
+_FALSE_EXECUTION_CLAIM_RE = re.compile(
+    r"\b(?:"
+    r"applied\s+(?:them|these|the\s+(?:fixes?|patches?)|it)\s+(?:cleanly|successfully|to\s+(?:disk|live))|"
+    r"(?:then\s+)?hot[- ]?rebooted|"
+    r"(?:the\s+)?(?:hot[- ]?)?reboot\s+(?:is|was)\s+(?:complete|done|finished)|"
+    r"startup\s+came\s+back\s+healthy|"
+    r"no\s+watchdog\s+rollback|"
+    r"no\s+missed\s+heartbeat|"
+    r"I(?:'ve| have)\s+(?:applied|deployed|staged|patched)\s+(?:them|these|the\s+(?:fixes?|patches?)|all\s+\w+)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _contains_false_patch_execution_claim(text: str) -> bool:
+    """Return True if prose claims patches were applied or a hot-reboot completed."""
+    return bool(_FALSE_EXECUTION_CLAIM_RE.search(text or ""))
+
+
 def _sanitize_false_patch_narration(text: str) -> str:
-    """Strip unbacked staging/hot-reboot claims when 0 files were actually applied."""
+    """Strip unbacked staging/apply/hot-reboot claims when 0 files were actually applied."""
     out = text or ""
     if not out:
         return ""
@@ -1552,16 +1571,25 @@ def _sanitize_false_patch_narration(text: str) -> str:
         "",
         out,
     )
-    out = re.sub(
+    _fake_sent_re = re.compile(
         r"(?i)(^|[.!?\n][ \t]*)[^.!?\n]*\b(?:"
         r"I(?:'m| am)\s+staging\s+(?:them|these|the\s+patches?|it)\s+now|"
         r"staging\s+(?:them|these|the\s+patches?|it)\s+now(?:\s+and\s+(?:then\s+)?hot[- ]?rebooting)?|"
         r"hot[- ]?rebooting\s+now|"
-        r"I(?:'ve| have)\s+staged\s+(?:these|the\s+patches?|them)"
-        r")\b[^.!?\n]*[.!?]?[ \t]*",
-        r"\1",
-        out,
+        r"I(?:'ve| have)\s+(?:staged|applied|deployed|patched)\s+(?:these|the\s+(?:patches?|fixes?)|them|all\s+\w+)|"
+        r"applied\s+(?:them|these|the\s+(?:fixes?|patches?)|it)\s+(?:cleanly|successfully|to\s+(?:disk|live))|"
+        r"(?:then\s+)?hot[- ]?rebooted|"
+        r"(?:the\s+)?(?:hot[- ]?)?reboot\s+(?:is|was)\s+(?:complete|done|finished)|"
+        r"startup\s+came\s+back\s+healthy|"
+        r"no\s+watchdog\s+rollback|"
+        r"no\s+missed\s+heartbeat"
+        r")\b[^.!?\n]*[.!?]?[ \t]*"
     )
+    for _ in range(6):
+        _next_out = _fake_sent_re.sub(r"\1", out)
+        if _next_out == out:
+            break
+        out = _next_out
     out = re.sub(
         r"(?im)^[ \t]*(?:The\s+patches?\s+are\s+below\.?[ \t]*|Here(?:'s|\s+is)\s+the\s+structural\s+fix\s+I(?:'ve|\s+have)\s+staged\.?[ \t]*)\r?\n?",
         "",
@@ -2571,7 +2599,14 @@ Instructions:
         if can_patch and not approval_gated_request and not is_autopatch and not targets_external_repo_only and (session_context or pending_prop is not None):
             try:
                 from search_service import is_terse_patch_confirmation
-                if (is_terse_patch_confirmation(effective_question) or natural_patch_approval) and (
+                _nl_proceed_fix = bool(
+                    re.search(
+                        r"\b(?:proceed|go\s+ahead|apply|execute|do\s+it)\b.*\b(?:fix|patch|bugs?|hot[- ]?reboot|reboot)\b",
+                        cleaned_q,
+                        re.IGNORECASE,
+                    )
+                )
+                if (is_terse_patch_confirmation(effective_question) or natural_patch_approval or _nl_proceed_fix) and (
                     pending_prop is not None or _last_assistant_has_patch_proposal(session_context)
                 ):
                     is_autopatch = True
@@ -5120,7 +5155,9 @@ Instructions:
             synth_question += (
                 "\n\n[CRITICAL SELF-PATCH SYNTHESIS REQUIREMENT]: "
                 "Preserve already-verified executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]\n<<<TARGET\n...\n===REPLACE\n...\n>>>\n[/IDLE_PATCH]` block(s) "
-                "verbatim rather than paraphrasing them, or emit exact blocks using lines from the source file so the Self-Patch engine can verify and apply the fix. "
+                "verbatim rather than paraphrasing them, or emit exact blocks using ONLY verbatim lines present in the SHARED VERIFIED SOURCE CODE EVIDENCE LOCKER above. "
+                "ALWAYS close every block with `[/IDLE_PATCH]` right after `>>>`. "
+                "NEVER guess or invent `<<<TARGET` lines (e.g., never invent attribute names like `self.cost_file` that do not appear verbatim in the evidence locker). "
                 "NEVER claim in prose that patches are already staged, applied, or hot-rebooting — the Self-Patch engine appends authoritative execution status after verification."
                 + _preconf_hint
             )
@@ -5556,10 +5593,15 @@ Instructions:
                             if _explicit_hold is not None:
                                 _tgt = _explicit_hold.get("target", "")
                                 _tag_fp = _explicit_hold.get("fingerprint", "")
+                                _syntax_only_hold = bool(
+                                    re.search(r"\b(?:malformed\s+patch\s+syntax|===\s*instead\s+of\s*===replace|missing\s+\[/idle_patch\])\b", str(_explicit_hold.get("reason") or ""), re.IGNORECASE)
+                                )
                                 if _tgt and prop_low and prop_low != "synthesizer" and _tgt != prop_low:
                                     if _explicit_hold["reason"]:
                                         checklist_notes.append(f"{_pn_low} (on {_tgt}): {_explicit_hold['reason']}")
-                                elif is_revised_synthesis and _tag_fp != file_fp and all_peer_sems_differ:
+                                elif (is_revised_synthesis and _tag_fp != file_fp and all_peer_sems_differ) or (
+                                    _syntax_only_hold and bool(file_fp) and _tag_fp != file_fp
+                                ):
                                     checklist_notes.append(
                                         f"{_pn_low}: {_explicit_hold['reason'] or 'flagged flaw in earlier draft'}"
                                     )
@@ -6230,17 +6272,18 @@ Instructions:
                     synthesis.text = _strip_patch_blocks_safely(synthesis.text)
 
                 if not applied_files:
-                    # Never leave a false-positive ⚡ [AUTOPATCH STAGED] banner or optimistic staging prose when 0 files were patched
+                    # Never leave a false-positive ⚡ [AUTOPATCH STAGED] banner or optimistic staging/applied/rebooted prose when 0 files were patched
+                    _had_fake_exec = bool(synthesis and synthesis.text and _contains_false_patch_execution_claim(synthesis.text))
                     if synthesis and synthesis.text:
                         synthesis.text = _sanitize_false_patch_narration(synthesis.text)
-                    if not approval_gated_request and not _synthesis_paused_for_user and not _held_by_consensus_notes and ((is_autopatch and explicit_autopatch_requested) or (is_autopatch and rejection_notes)):
+                    if not approval_gated_request and not _synthesis_paused_for_user and not _held_by_consensus_notes and (is_autopatch or _had_fake_exec):
                         diag_block = (
                             "\n".join(rejection_notes)
                             if rejection_notes
-                            else "⚠ **Autopatch Notice**: No executable `[IDLE_PATCH]` block targeting an allowlisted file was produced."
+                            else "⚠ **System Reality Check (0 Files Modified · No Reboot Executed)**: No executable `[IDLE_PATCH]` block was verified or applied to disk on this turn. No files were changed and no hot-reboot occurred."
                         )
                         if synthesis and synthesis.text:
-                            synthesis.text = f"{synthesis.text}\n\n---\n{diag_block}"
+                            synthesis.text = f"{diag_block}\n\n---\n{synthesis.text}" if _had_fake_exec else f"{synthesis.text}\n\n---\n{diag_block}"
                         elif synthesis is None:
                             synthesis = SynthesisResult(text=diag_block, provider_name="palace", contributors=tuple(succeeded_initial))
                 elif synthesis and synthesis.text and "[AUTOPATCH STAGED" in synthesis.text.upper() and _saw_structured_patch_blocks:
@@ -6263,8 +6306,16 @@ Instructions:
                     synthesis.text += f"\n\n---\n⚠ **Autopatch Error**: {exc}"
 
         if not applied_files and synthesis and synthesis.text:
-            if is_autopatch:
+            _had_fake_exec_final = _contains_false_patch_execution_claim(synthesis.text)
+            if is_autopatch or _had_fake_exec_final:
                 synthesis.text = _sanitize_false_patch_narration(synthesis.text)
+                if _had_fake_exec_final and "System Reality Check" not in synthesis.text:
+                    _rc_banner = (
+                        "⚠ **System Reality Check (0 Files Modified · No Reboot Executed)**: "
+                        "No executable `[IDLE_PATCH]` block was verified or applied to disk on this turn. "
+                        "No files were changed and no hot-reboot occurred."
+                    )
+                    synthesis.text = f"{_rc_banner}\n\n---\n{synthesis.text}".strip()
             elif "AUTOPATCH STAGED" in synthesis.text.upper():
                 synthesis.text = re.sub(
                     r"(?im)[ \t]*`?⚡?\s*\[AUTOPATCH STAGED:[^\]]*\]`?[ \t]*\r?\n?",

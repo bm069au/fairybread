@@ -311,7 +311,7 @@ def _read_cache(cache_file: Path) -> dict[str, Any]:
     if not cache_file.is_file():
         return {}
     try:
-        parsed = json.loads(cache_file.read_text(encoding="utf-8"))
+        parsed = json.loads(cache_file.read_text(encoding="utf-8-sig"))
         return parsed if isinstance(parsed, dict) else {}
     except Exception:
         return {}
@@ -410,6 +410,8 @@ def sync_remote_catalog(
         fn = fetcher or _default_fetcher
         try:
             status, net_data, new_etag = fn(feed_url, etag, float(timeout_sec))
+            if status == 304 and not cached_payload:
+                status, net_data, new_etag = fn(feed_url, "", float(timeout_sec))
             if status == 304 and cached_payload:
                 source = "not_modified"
                 active_payload = cached_payload

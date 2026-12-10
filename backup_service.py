@@ -510,6 +510,15 @@ def restore_full_backup_zip(
             tmp_target = target.with_suffix(target.suffix + ".restore_tmp")
             shutil.copy2(src_fp, tmp_target)
             os.replace(tmp_target, target)
+            if arc_rel == "appdata/memory.db":
+                # A SQLite WAL/SHM pair belongs to the database file it was created with.
+                # Leaving the old sidecars beside a freshly restored memory.db can cause
+                # the previous WAL to be replayed against the restored database.
+                for sidecar_suffix in ("-wal", "-shm"):
+                    try:
+                        target.with_name(target.name + sidecar_suffix).unlink(missing_ok=True)
+                    except OSError:
+                        pass
             restored_count += 1
             if is_setting_item:
                 restored_settings_files += 1

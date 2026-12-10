@@ -346,8 +346,10 @@ class GuidedSetupWizardDialog(QDialog):
         self._build_page2_checklist()
         self._build_page3_restore()
         self._build_page4_local_ai()
+        self._build_page5_profiles_squads()
+        self._build_page6_voice_memory_safety()
 
-        eff_page = max(0, min(4, int(initial_page or 0)))
+        eff_page = max(0, min(6, int(initial_page or 0)))
         self.pages_stack.setCurrentIndex(eff_page)
 
     # ------------------------------------------------------------------ Page 0: Welcome
@@ -371,22 +373,70 @@ class GuidedSetupWizardDialog(QDialog):
             existing_provs = self.credential_store.list_providers()
         except Exception:
             existing_provs = []
-        if existing_provs:
-            notice_card = QFrame()
-            n_lay = QVBoxLayout(notice_card)
-            notice_card.setObjectName("wizardExistingKeyNotice")
-            notice_card.setStyleSheet(
-                "QFrame#wizardExistingKeyNotice { background:#11281b; border:1px solid #22c55e; border-radius:8px; }"
-            )
-            n_lay.setContentsMargins(12, 8, 12, 8)
-            n_lbl = QLabel(
-                f"🔒 Detected {len(existing_provs)} existing encrypted key(s) in Windows DPAPI "
-                f"({', '.join(existing_provs[:6])}). Re-running Guided Setup is non-destructive and keeps your existing keys safe."
-            )
-            n_lbl.setWordWrap(True)
-            n_lbl.setStyleSheet("color:#86efac; font-size:12px;")
-            n_lay.addWidget(n_lbl)
-            lay.addWidget(notice_card)
+        from access_policy import load_access_permissions
+        from palace_config import is_local_or_lan_endpoint, load_provider_configs
+
+        provs_snap = load_provider_configs(self.config_path) or {}
+        local_provs = [
+            k for k, v in provs_snap.items()
+            if isinstance(v, dict) and is_local_or_lan_endpoint(k, str(v.get("base_url") or ""))
+        ]
+        total_ai_ready = len(set(existing_provs) | set(local_provs))
+        ap_mode_now = str(load_access_permissions(self.config_path).get("mode") or "default")
+
+        # Live Resumable Setup Status Card (always shown so reruns show exactly what is done)
+        status_card = QFrame()
+        st_lay = QVBoxLayout(status_card)
+        _style_wizard_card(status_card, "wizardSetupStatusCard", st_lay, pad_h=14, pad_v=12)
+        st_lay.setSpacing(6)
+        st_hdr_row = QHBoxLayout()
+        st_hdr = QLabel("<b>📋 Your Setup Progress (Non-Destructive — Re-Run Anytime)</b>")
+        st_hdr.setTextFormat(Qt.TextFormat.RichText)
+        st_hdr_row.addWidget(st_hdr, 1)
+        resume_target = 1 if total_ai_ready == 0 else 5
+        resume_btn = QPushButton("▶ Continue Setup →" if total_ai_ready == 0 else "▶ Review / Change Setup →")
+        resume_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        resume_btn.setStyleSheet(
+            "QPushButton { background:#1f6feb; color:#ffffff; border:none; padding:5px 12px; border-radius:6px; font-weight:700; }"
+        )
+        resume_btn.clicked.connect(lambda: self.pages_stack.setCurrentIndex(resume_target))
+        st_hdr_row.addWidget(resume_btn)
+        st_lay.addLayout(st_hdr_row)
+
+        def _add_status_row(done: bool, text: str, jump_label: str, jump_fn):
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            lbl = QLabel(f"{'✅' if done else '⬜'}  {text}")
+            lbl.setWordWrap(True)
+            lbl.setStyleSheet("color:#86efac; font-size:12px;" if done else "color:#e6edf3; font-size:12px;")
+            row.addWidget(lbl, 1)
+            jbtn = QPushButton(jump_label)
+            jbtn.setCursor(Qt.CursorShape.PointingHandCursor)
+            jbtn.clicked.connect(jump_fn)
+            row.addWidget(jbtn)
+            st_lay.addLayout(row)
+
+        _add_status_row(
+            total_ai_ready > 0,
+            f"Step 1–2 · AI Providers & Keys: {total_ai_ready} ready ({len(existing_provs)} encrypted key(s), {len(local_provs)} local/LAN server(s))"
+            if total_ai_ready > 0
+            else "Step 1–2 · AI Providers & Keys: Not connected yet (add Cloud API keys, OpenRouter, or Local/LAN Ollama)",
+            "Configure Keys →",
+            lambda: self.pages_stack.setCurrentIndex(1),
+        )
+        _add_status_row(
+            True,
+            "Step 3 · Profiles & Multi-AI Squads: Built-in defaults ready (customize single-AI & multi-AI squads anytime)",
+            "Review Profiles →",
+            lambda: self.pages_stack.setCurrentIndex(5),
+        )
+        _add_status_row(
+            True,
+            f"Step 4 · Voice, Memory & Safety: Speak Only & Full Conversation ready · Permission Mode: {ap_mode_now}",
+            "Review Voice & Safety →",
+            lambda: self.pages_stack.setCurrentIndex(6),
+        )
+        lay.addWidget(status_card)
 
         self.welcome_cards: list[QPushButton] = []
 
@@ -447,7 +497,7 @@ class GuidedSetupWizardDialog(QDialog):
         foot = QHBoxLayout()
         foot.addStretch(1)
         later_btn = QPushButton("Close / Skip for Now")
-        later_btn.setToolTip("Close the wizard (you can re-open it anytime from Tools → Guided Setup & Key Wizard… (or Settings → General))")
+        later_btn.setToolTip("Close the wizard (you can re-open it anytime from Tools → Guided Setup / Restore Wizard… or Options → Setup & Restore)")
         later_btn.clicked.connect(self.reject)
         foot.addWidget(later_btn)
         lay.addLayout(foot)
@@ -473,7 +523,7 @@ class GuidedSetupWizardDialog(QDialog):
     def _build_page1_questionnaire(self):
         scroll, _, lay = _make_scrolled_page()
 
-        hdr = QLabel("Step 1 of 2 — What Will You Use Fairybread For?")
+        hdr = QLabel("Step 1 of 4 — What Will You Use Fairybread For?")
         hdr.setStyleSheet("font-size:17px; font-weight:700; color:#f0f6fc;")
         lay.addWidget(hdr)
 
@@ -647,7 +697,7 @@ class GuidedSetupWizardDialog(QDialog):
         scroll, _, lay = _make_scrolled_page()
 
         top_row = QHBoxLayout()
-        hdr = QLabel("Step 2 of 2 — Paste Your Keys & Tick Everything Off")
+        hdr = QLabel("Step 2 of 4 — Paste Your Keys & Tick Everything Off")
         hdr.setStyleSheet("font-size:17px; font-weight:700; color:#f0f6fc;")
         top_row.addWidget(hdr, 1)
         self.checklist_progress_label = QLabel("0 / 0 Ready")
@@ -676,9 +726,15 @@ class GuidedSetupWizardDialog(QDialog):
         back_btn.clicked.connect(lambda: self.pages_stack.setCurrentIndex(1))
         nav.addWidget(back_btn)
         nav.addStretch(1)
-        apply_btn = QPushButton("✓ Apply & Finish Setup")
+        next_step3_btn = QPushButton("Next: Step 3 (Profiles & Squads) →")
+        next_step3_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        next_step3_btn.setToolTip("Save pasted keys and continue to Step 3: Profiles & Multi-AI Squads")
+        next_step3_btn.setStyleSheet("QPushButton { background:#1f6feb; color:#ffffff; border:none; padding:8px 16px; border-radius:6px; font-weight:700; }")
+        next_step3_btn.clicked.connect(self._save_keys_and_goto_step3)
+        nav.addWidget(next_step3_btn)
+        apply_btn = QPushButton("✓ Save & Finish Now")
         apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        apply_btn.setToolTip("Save selected OpenRouter hub, voice & personality settings and finish")
+        apply_btn.setToolTip("Save selected OpenRouter hub, voice & personality settings and finish immediately")
         apply_btn.setStyleSheet("QPushButton { background:#238636; color:#ffffff; border:none; padding:8px 18px; border-radius:6px; font-weight:700; }")
         apply_btn.clicked.connect(self._apply_and_finish_wizard)
         nav.addWidget(apply_btn)
@@ -890,7 +946,7 @@ class GuidedSetupWizardDialog(QDialog):
                 "color:#eab308; background:#29230f; border:1px solid #eab308; border-radius:6px; padding:4px 10px;"
             )
 
-    def _apply_and_finish_wizard(self):
+    def _save_checklist_only(self) -> bool:
         plan = dict(self._current_plan or self._gather_questionnaire_plan())
         try:
             for item in self._checklist_widgets:
@@ -918,6 +974,23 @@ class GuidedSetupWizardDialog(QDialog):
             if voice_patch:
                 from voice_service import save_voice_settings
                 save_voice_settings(voice_patch, config_path=self.config_path)
+            return True
+        except Exception as exc:
+            QMessageBox.warning(self, "Setup Save Error", str(exc))
+            return False
+
+    def _save_keys_and_goto_step3(self):
+        if self._save_checklist_only():
+            self.pages_stack.setCurrentIndex(5)
+
+    def _apply_and_finish_wizard(self):
+        if self._checklist_widgets and not self._save_checklist_only():
+            return
+        try:
+            if hasattr(self, "wizard_perm_mode_combo"):
+                from access_policy import save_access_permissions
+                sel_perm = str(self.wizard_perm_mode_combo.currentData() or "default")
+                save_access_permissions({"mode": sel_perm}, config_path=self.config_path)
             save_ui_settings({"setup_wizard_completed": True}, config_path=self.config_path)
         except Exception as exc:
             QMessageBox.warning(self, "Setup Save Error", str(exc))
@@ -930,6 +1003,157 @@ class GuidedSetupWizardDialog(QDialog):
             except Exception:
                 pass
         self.accept()
+
+    # ------------------------------------------------------------------ Page 5: Step 3 of 4 — Profiles & Multi-AI Squads
+    def _build_page5_profiles_squads(self):
+        scroll, _, lay = _make_scrolled_page()
+
+        hdr = QLabel("Step 3 of 4 — Understanding Profiles & Multi-AI Squads")
+        hdr.setStyleSheet("font-size:17px; font-weight:700; color:#f0f6fc;")
+        lay.addWidget(hdr)
+
+        sub = QLabel(
+            "Fairybread works out of the box with sensible defaults. Here is what each mode is for so you never have to guess:"
+        )
+        sub.setWordWrap(True)
+        sub.setStyleSheet("color:#8b949e; font-size:12.5px;")
+        lay.addWidget(sub)
+
+        c1 = QFrame()
+        c1_lay = QVBoxLayout(c1)
+        _style_wizard_card(c1, "wizardStep3SingleCard", c1_lay, pad_h=14, pad_v=12)
+        c1_lbl = QLabel(
+            "<b>1. Single-AI Profiles (One AI, Your Rules)</b><br>"
+            "<span style='color:#9da7b3;'>Talk directly to one specific AI (e.g. Gemini, OpenAI, or Local Ollama). "
+            "You can create custom profiles under <b>Options → Text Mode → Single-AI Profiles</b> to lock in a specific model depth, "
+            "memory length, or fast/flagship tier.</span>"
+        )
+        c1_lbl.setWordWrap(True)
+        c1_lbl.setTextFormat(Qt.TextFormat.RichText)
+        c1_lay.addWidget(c1_lbl)
+        lay.addWidget(c1)
+
+        c2 = QFrame()
+        c2_lay = QVBoxLayout(c2)
+        _style_wizard_card(c2, "wizardStep3SquadCard", c2_lay, pad_h=14, pad_v=12)
+        c2_lbl = QLabel(
+            "<b>2. Multi-AI Squads (Multiple AIs Collaborating)</b><br>"
+            "<span style='color:#9da7b3;'>Ask one question and let several AIs debate, fact-check each other, and synthesize one clean answer. "
+            "Built-in squads (Light Chat, Deeper Chat, Coding, Graphics &amp; Vision) are ready immediately — customize or add your own under "
+            "<b>Options → Text Mode → Multi-AI Squads</b>.</span>"
+        )
+        c2_lbl.setWordWrap(True)
+        c2_lbl.setTextFormat(Qt.TextFormat.RichText)
+        c2_lay.addWidget(c2_lbl)
+        lay.addWidget(c2)
+
+        c3 = QFrame()
+        c3_lay = QVBoxLayout(c3)
+        _style_wizard_card(c3, "wizardStep3VoiceCard", c3_lay, pad_h=14, pad_v=12)
+        c3_lbl = QLabel(
+            "<b>3. Optional Voice Profiles &amp; Voice Squads</b><br>"
+            "<span style='color:#9da7b3;'>Want spoken back-and-forth conversations or a multi-AI voice table with distinct voices &amp; 3D avatars? "
+            "Configure those anytime under <b>Options → Voice Mode</b> — completely optional.</span>"
+        )
+        c3_lbl.setWordWrap(True)
+        c3_lbl.setTextFormat(Qt.TextFormat.RichText)
+        c3_lay.addWidget(c3_lbl)
+        lay.addWidget(c3)
+
+        lay.addStretch(1)
+        nav = QHBoxLayout()
+        back_btn = QPushButton("← Back to Keys (Step 2)")
+        back_btn.clicked.connect(lambda: self.pages_stack.setCurrentIndex(2 if self._checklist_widgets else 0))
+        nav.addWidget(back_btn)
+        nav.addStretch(1)
+        next_btn = QPushButton("Next: Step 4 (Voice, Memory & Safety) →")
+        next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        next_btn.setStyleSheet("QPushButton { background:#1f6feb; color:#ffffff; border:none; padding:8px 16px; border-radius:6px; font-weight:700; }")
+        next_btn.clicked.connect(lambda: self.pages_stack.setCurrentIndex(6))
+        nav.addWidget(next_btn)
+        lay.addLayout(nav)
+        self.pages_stack.addWidget(scroll)
+
+    # ------------------------------------------------------------------ Page 6: Step 4 of 4 — Voice, Memory & Safety Orientation
+    def _build_page6_voice_memory_safety(self):
+        scroll, _, lay = _make_scrolled_page()
+
+        hdr = QLabel("Step 4 of 4 — Voice, Memory Palace & Safety")
+        hdr.setStyleSheet("font-size:17px; font-weight:700; color:#f0f6fc;")
+        lay.addWidget(hdr)
+
+        sub = QLabel(
+            "Three quick things to know before you start — everything here is pre-configured and safe out of the box:"
+        )
+        sub.setWordWrap(True)
+        sub.setStyleSheet("color:#8b949e; font-size:12.5px;")
+        lay.addWidget(sub)
+
+        v_card = QFrame()
+        v_lay = QVBoxLayout(v_card)
+        _style_wizard_card(v_card, "wizardStep4VoiceCard", v_lay, pad_h=14, pad_v=12)
+        v_lbl = QLabel(
+            "<b>🎙️ Speech Button on the Main Chat Bar (Ready on Every Profile)</b><br>"
+            "<span style='color:#9da7b3;'>Click the Speech button (<b>▾</b>) next to Send anytime to switch between "
+            "<b>🎤 Speak Only</b> (live dictation into the chat box, no spoken reply) and "
+            "<b>🎙️ Full Conversation</b> (two-way spoken audio using your active profile).</span>"
+        )
+        v_lbl.setWordWrap(True)
+        v_lbl.setTextFormat(Qt.TextFormat.RichText)
+        v_lay.addWidget(v_lbl)
+        lay.addWidget(v_card)
+
+        m_card = QFrame()
+        m_lay = QVBoxLayout(m_card)
+        _style_wizard_card(m_card, "wizardStep4MemoryCard", m_lay, pad_h=14, pad_v=12)
+        m_lbl = QLabel(
+            "<b>🏛️ 100% Local Shared Memory Palace</b><br>"
+            "<span style='color:#9da7b3;'>All your connected AIs share one encrypted local SQLite Memory Palace on your PC — "
+            "switch models anytime without losing context. Back it up anytime under <b>Options → Setup &amp; Restore → Backup &amp; Restore</b>.</span>"
+        )
+        m_lbl.setWordWrap(True)
+        m_lbl.setTextFormat(Qt.TextFormat.RichText)
+        m_lay.addWidget(m_lbl)
+        lay.addWidget(m_card)
+
+        s_card = QFrame()
+        s_lay = QVBoxLayout(s_card)
+        _style_wizard_card(s_card, "wizardStep4SafetyCard", s_lay, pad_h=14, pad_v=12)
+        s_lay.setSpacing(6)
+        s_lbl = QLabel(
+            "<b>🛡 AI Access &amp; Permission Mode</b><br>"
+            "<span style='color:#9da7b3;'>Controls whether Fairybread asks for your approval before editing files or running commands on your PC.</span>"
+        )
+        s_lbl.setWordWrap(True)
+        s_lbl.setTextFormat(Qt.TextFormat.RichText)
+        s_lay.addWidget(s_lbl)
+
+        from access_policy import load_access_permissions
+        cur_perm = str(load_access_permissions(self.config_path).get("mode") or "default")
+        self.wizard_perm_mode_combo = QComboBox()
+        self.wizard_perm_mode_combo.addItem("Request Review — Ask before every file edit or command (Safest)", "request_review")
+        self.wizard_perm_mode_combo.addItem("Default — Safe read-only tools automatic; ask before writes (Recommended)", "default")
+        self.wizard_perm_mode_combo.addItem("Auto — Allow routine workspace edits; ask before risky commands", "auto")
+        self.wizard_perm_mode_combo.addItem("Turbo — Full speed (Write Exclusion List still strictly enforced)", "turbo")
+        p_idx = self.wizard_perm_mode_combo.findData(cur_perm)
+        if p_idx >= 0:
+            self.wizard_perm_mode_combo.setCurrentIndex(p_idx)
+        s_lay.addWidget(self.wizard_perm_mode_combo)
+        lay.addWidget(s_card)
+
+        lay.addStretch(1)
+        nav = QHBoxLayout()
+        back_btn = QPushButton("← Back to Step 3")
+        back_btn.clicked.connect(lambda: self.pages_stack.setCurrentIndex(5))
+        nav.addWidget(back_btn)
+        nav.addStretch(1)
+        fin_btn = QPushButton("✓ Apply & Open Fairybread")
+        fin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        fin_btn.setStyleSheet("QPushButton { background:#238636; color:#ffffff; border:none; padding:8px 18px; border-radius:6px; font-weight:700; }")
+        fin_btn.clicked.connect(self._apply_and_finish_wizard)
+        nav.addWidget(fin_btn)
+        lay.addLayout(nav)
+        self.pages_stack.addWidget(scroll)
 
     # ------------------------------------------------------------------ Page 3: Selective Restore Backup
     def _build_page3_restore(self):

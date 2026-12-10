@@ -386,13 +386,24 @@ def _load_uid_cache() -> dict[str, dict[str, Any]]:
 
 def _save_uid_cache(cache: dict[str, dict[str, Any]]) -> None:
     p = _get_email_cache_path()
+
+    def _cache_timestamp(key: str) -> float:
+        entry = cache.get(key)
+        if not isinstance(entry, dict):
+            return 0.0
+        try:
+            ts = float(entry.get("timestamp", 0.0))
+            return ts if ts == ts else 0.0
+        except (TypeError, ValueError, OverflowError):
+            return 0.0
+
     try:
         # Cap cache at 2,500 most recent entries to keep disk footprint tiny
         if len(cache) > 2500:
-            sorted_keys = sorted(cache.keys(), key=lambda k: float(cache[k].get("timestamp", 0.0)), reverse=True)[:2500]
+            sorted_keys = sorted(cache.keys(), key=_cache_timestamp, reverse=True)[:2500]
             cache = {k: cache[k] for k in sorted_keys}
         p.write_text(json.dumps(cache, indent=2), encoding="utf-8")
-    except OSError:
+    except (OSError, TypeError, ValueError):
         pass
 
 
