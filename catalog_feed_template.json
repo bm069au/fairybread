@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-10T07:25:00Z",
-  "latest_app_version": "0.96h",
-  "release_summary": "v0.96h Unified Release: Linear 10-section LibreOffice-style Options redesign, 4-step resumable Guided Setup Wizard, 4 built-in editable Single-AI text profiles, anti-fake-execution patch verification gate, and 6 autonomous stability & data-integrity fixes (BOM-safe reads, atomic billing ledger saves, WAL/SHM restore cleanup, PDF truncation tracking, safe max_tokens & email cache timestamp guards).",
-  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96h/Fairybread_v0.96h_Win_x64_Setup.exe",
+  "updated_at": "2026-12-10T11:47:00Z",
+  "latest_app_version": "0.96i",
+  "release_summary": "v0.96i Unified Release: Voice Mode auto-send & mutual-exclusivity fixes (Talk Mode always enters Full Conversation, Voice Mode vs Voice Input Only strictly exclusive, live chunking/UI/TTS-barge-in fixes), plus v0.96h linear 10-section Options redesign, 4-step Setup Wizard, Single-AI profiles, and autonomous stability hardening.",
+  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96i/Fairybread_v0.96i_Win_x64_Setup.exe",
   "release_page_url": "https://github.com/bm069au/fairybread/releases/latest",
-  "installer_sha256": "f02ae26d05c7af29a92dd324573f1129072665d263bd95feb42a8ea7bd59c58a",
+  "installer_sha256": "7970aa9570347c8b297c463fc0d48327d44b0cd29caf919e807088df39e7b7b4",
   "model_token_rates_per_1m": {
     "gemini-4-carbon": [
       2.0,

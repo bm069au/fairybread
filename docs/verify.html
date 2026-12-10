@@ -18,14 +18,14 @@
 </style>
 </head>
 <body>
-  <h1>🛡 Verify Your Fairybread Download (v0.96f)</h1>
+  <h1>🛡 Verify Your Fairybread Download (v0.96i)</h1>
   <p class="muted">100% local verification in your browser using Web Crypto SHA-256 — nothing is uploaded anywhere.</p>
   <div id="dropZone" class="drop">
     <strong>Drop your downloaded <code>.exe</code> or <code>.msix</code> here</strong><br><br>
     <input type="file" id="fileInput">
   </div>
   <div id="result"></div>
-  <h3>Official v0.96f Release SHA-256 Hashes</h3>
+  <h3>Official v0.96i Release SHA-256 Hashes</h3>
   <p class="muted">Ed25519 Public Key: <code>eQdJg8kz/l271ID/hC7u8dhEO2+OuJV9UTGSq3QHqW8=</code></p>
   <table>
     <thead><tr><th>File</th><th>Official SHA-256</th></tr></thead>
@@ -34,14 +34,14 @@
 <script>
 const OFFICIAL = [
   {
-    "name": "Fairybread_v0.96f_Win_x64_Setup.exe",
-    "sha256": "dc5ed6cfb9919d1fc538c53bc87ca2516593e928fb48fca10f509301cb4e4713",
-    "size": 129901434
+    "name": "Fairybread_v0.96i_Win_x64_Setup.exe",
+    "sha256": "7970aa9570347c8b297c463fc0d48327d44b0cd29caf919e807088df39e7b7b4",
+    "size": 130219911
   },
   {
-    "name": "Fairybread_v0.96f_Win_x64_StoreUpload.msix",
-    "sha256": "c61398a630989fb6590017d5fd1312ba774dce11bb296d82efd8fb5eb3a468c6",
-    "size": 140913553
+    "name": "Fairybread_v0.96i_Win_x64_StoreUpload.msix",
+    "sha256": "22981fabcc8e870cdf046b42fce5238cc7fb5baf313ef88b173f683191d1ed30",
+    "size": 141201387
   }
 ];
 const tbody = document.getElementById('hashTable');
@@ -60,7 +60,7 @@ async function checkFile(file) {
   if (match) {
     res.innerHTML = `<div class="ok"><strong>✓ VERIFIED OFFICIAL FAIRYBREAD RELEASE</strong><br>Matches <code>${match.name}</code><br>SHA-256: <code>${hex}</code></div>`;
   } else {
-    res.innerHTML = `<div class="bad"><strong>⚠ UNRECOGNIZED OR MODIFIED FILE</strong><br>Your file's SHA-256 did not match any official v0.96f build.<br>Computed SHA-256: <code>${hex}</code></div>`;
+    res.innerHTML = `<div class="bad"><strong>⚠ UNRECOGNIZED OR MODIFIED FILE</strong><br>Your file's SHA-256 did not match any official v0.96i build.<br>Computed SHA-256: <code>${hex}</code></div>`;
   }
 }
 const dz = document.getElementById('dropZone');

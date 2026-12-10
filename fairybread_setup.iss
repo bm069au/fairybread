@@ -14,10 +14,10 @@
   #define AppIdGuid "{B7F4E2A1-6C3D-4B89-9E51-FA18B4EAD001}"
 #endif
 #ifndef AppDispVer
-  #define AppDispVer "0.96h"
+  #define AppDispVer "0.96i"
 #endif
 #ifndef AppWinVer
-  #define AppWinVer "0.96.8.0"
+  #define AppWinVer "0.96.9.0"
 #endif
 #ifndef DefaultIncludeSource
   #define DefaultIncludeSource "0"
@@ -32,7 +32,7 @@
   #define OutputDirPath "dist"
 #endif
 #ifndef OutputExeBase
-  #define OutputExeBase "Fairybread_v0.96h_Win_x64_Setup"
+  #define OutputExeBase "Fairybread_v0.96i_Win_x64_Setup"
 #endif
 
 [Setup]

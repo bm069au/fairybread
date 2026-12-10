@@ -14364,8 +14364,8 @@ class PalaceWindow(QMainWindow):
         talk_active = bool(getattr(self, '_talk_only_mode', False))
         live_active = bool(hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())
         cur_vmode = str(getattr(self, 'active_voice_mode', '') or 'full_conversation').strip().lower()
-        input_only_active = live_active and (cur_vmode in {'input_only', 'auto_send_silent'})
-        full_voice_active = talk_active or (live_active and not input_only_active)
+        input_only_active = live_active and (cur_vmode == 'input_only')
+        full_voice_active = (not input_only_active) and (talk_active or live_active)
         toggle_label = (
             '⏹  Stop Voice Mode (Currently ON)'
             if full_voice_active
@@ -15898,12 +15898,17 @@ class PalaceWindow(QMainWindow):
 
     def _activate_talk_only_mode(self, auto_start_live_voice: bool = True):
         self._talk_only_mode = True
+        self.active_voice_mode = 'full_conversation'
+        self._voice_input_clause_stack = []
+        self._voice_input_heard_clauses = []
         try:
-            from voice_service import load_voice_settings as _init_lvs
-            _init_vm = str(_init_lvs(self.config_path).get('speech_button_mode') or 'full_conversation').strip().lower()
-            self.active_voice_mode = _init_vm if _init_vm in {'full_conversation', 'auto_send_silent', 'input_only'} else 'full_conversation'
+            from voice_service import save_voice_settings as _save_talk_vs
+            _save_talk_vs({'speech_button_mode': 'full_conversation'}, config_path=self.config_path)
         except Exception:
-            self.active_voice_mode = 'full_conversation'
+            pass
+        active_sess = getattr(self, '_active_voice_session', None)
+        if active_sess is not None and hasattr(active_sess, '_progressive_chunk_sec'):
+            active_sess._progressive_chunk_sec = 0.0
         if not self.current_squad_label:
             self.current_squad_label = '🎙️ Voice 1 — Light & Fast'
         if self.idle_switch_btn.isChecked():
@@ -15946,6 +15951,9 @@ class PalaceWindow(QMainWindow):
         self.active_voice_mode = 'input_only'
         self._talk_only_mode = False
         save_voice_settings({'speech_button_mode': 'input_only'}, config_path=self.config_path)
+        active_sess = getattr(self, '_active_voice_session', None)
+        if active_sess is not None and hasattr(active_sess, '_progressive_chunk_sec'):
+            active_sess._progressive_chunk_sec = 3.5
         for btn_attr in ('voice_brain_btn', 'voice_tts_btn', 'voice_avatar_btn'):
             if hasattr(self, btn_attr):
                 getattr(self, btn_attr).hide()
@@ -15953,6 +15961,8 @@ class PalaceWindow(QMainWindow):
         self._refresh_voice_bar_pills()
         self._sync_composer_live_bar_visibility()
         self._sync_voice_footer_state()
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_label.setText('🎤 Voice Input Only (Dictate to Box) · Active Profile preserved')
         cmd_map = get_voice_command_phrases_map(self.config_path)
         submit_examples = ', '.join(f'"{p}"' for p in (cmd_map.get('submit') or [])[:3]) or '"submit query", "send this now"'
         notice_msg = f'🎤 Voice Input Only active — words stream live into the input box; say {submit_examples} to send.'
@@ -16004,8 +16014,8 @@ class PalaceWindow(QMainWindow):
         auto_start_voice: bool | None = None,
     ):
         raw_vm = str(voice_mode or 'full_conversation').strip().lower()
-        if raw_vm in {'input_only'}:
-            eff_voice_mode = 'input_only'
+        if raw_vm in {'input_only', 'auto_send_silent'}:
+            eff_voice_mode = raw_vm
         else:
             eff_voice_mode = 'full_conversation'
         if auto_start_voice is None:
@@ -16088,6 +16098,8 @@ class PalaceWindow(QMainWindow):
             extra_bits.append(tp_labels[self.active_timing_profile])
         if self.active_voice_mode == 'input_only':
             extra_bits.append('🎤 Speech Default: Voice Input Only')
+        elif self.active_voice_mode == 'auto_send_silent':
+            extra_bits.append('💬 Speech Default: Speak & Auto-Send')
         else:
             extra_bits.append('🎙️ Speech Default: Full Conversation')
         extra_suffix = (' · ' + ' · '.join(extra_bits)) if extra_bits else ''
@@ -21579,10 +21591,20 @@ class PalaceWindow(QMainWindow):
         menu.addSeparator()
 
         def _pick_speech_mode(mode_slug: str, start_now: bool = True):
+            prev_mode = str(getattr(self, 'active_voice_mode', '') or '').strip().lower()
             self.active_voice_mode = mode_slug
             if mode_slug in {'input_only', 'auto_send_silent'}:
                 self._talk_only_mode = False
+            if prev_mode != mode_slug:
+                self._voice_input_clause_stack = []
+                self._voice_input_heard_clauses = []
+                if hasattr(self, 'voice_heard_strip') and mode_slug != 'input_only':
+                    self.voice_heard_strip.clear()
+                    self.voice_heard_strip.hide()
             save_voice_settings({'speech_button_mode': mode_slug}, config_path=self.config_path)
+            active_sess = getattr(self, '_active_voice_session', None)
+            if active_sess is not None and hasattr(active_sess, '_progressive_chunk_sec'):
+                active_sess._progressive_chunk_sec = (3.5 if mode_slug == 'input_only' else 0.0)
             self._update_ai_pill_text()
             if start_now:
                 if hasattr(self, 'live_voice_button'):
@@ -21590,11 +21612,23 @@ class PalaceWindow(QMainWindow):
                         self.live_voice_button.setChecked(True)
                     else:
                         self._refresh_voice_bar_pills()
+                        is_silent = mode_slug in {'input_only', 'auto_send_silent'}
+                        if hasattr(self, 'voice_brain_btn'):
+                            self.voice_brain_btn.setVisible((not is_silent) and (not bool(getattr(self, '_talk_only_mode', False))))
+                        for btn_attr in ('voice_tts_btn', 'voice_avatar_btn'):
+                            if hasattr(self, btn_attr):
+                                getattr(self, btn_attr).setVisible(not is_silent)
+                        self._sync_composer_live_bar_visibility()
+                        self._sync_voice_footer_state()
                         if mode_slug == 'input_only':
+                            self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+                            self.status_label.setText('🎤 Dictate to Box (Manual Send) · Active Profile preserved')
                             mode_banner = (
                                 f'🎤 Dictate to Box active — words stream into input box (no auto-send, no voice reply); press Enter or say {submit_examples}.'
                             )
                         elif mode_slug == 'auto_send_silent':
+                            self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+                            self.status_label.setText('💬 Speak & Auto-Send (No Voice Reply) · Active Profile preserved')
                             mode_banner = (
                                 '💬 Speak & Auto-Send active — pause to send straight to AI with silent screen reply (no spoken audio).'
                             )
@@ -21653,7 +21687,7 @@ class PalaceWindow(QMainWindow):
         menu.exec(pos)
 
     def _toggle_live_voice_mode(self, active: bool):
-        from voice_service import LiveAudioSession, get_voice_command_phrases_map, is_loopback_audio_device
+        from voice_service import LiveAudioSession, get_voice_command_phrases_map, is_loopback_audio_device, stop_speaking
         if active:
             # Always tear down any existing voice/mic session cleanly first so two listeners never coexist
             prev_s = getattr(self, '_active_voice_session', None)
@@ -21665,6 +21699,11 @@ class PalaceWindow(QMainWindow):
                     prev_s.stop()
                 except Exception:
                     pass
+            # Silence any active TTS playback before opening mic so noise-floor calibration isn't contaminated
+            try:
+                stop_speaking()
+            except Exception:
+                pass
             cur_vmode = str(getattr(self, 'active_voice_mode', 'full_conversation') or 'full_conversation').strip().lower()
             if cur_vmode not in {'full_conversation', 'auto_send_silent', 'input_only'}:
                 cur_vmode = 'full_conversation'

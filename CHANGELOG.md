@@ -1,3 +1,18 @@
+# Fairybread — v0.96i Unified Release (Win_x64) Changelog
+
+**Version:** `0.96i` (`0.96.9.0`)
+
+## Summary of Changes in `v0.96i`
+- **Voice Mode Auto-Send & Mutual-Exclusivity Fixes (`palace_gui.py`):**
+  - Fixed `_activate_talk_only_mode()` so starting Voice / Talk Mode or any Voice Profile/Squad always enters `full_conversation` instead of inheriting a stale `speech_button_mode: "input_only"` from config (which previously forced manual Enter/Send).
+  - Enforced strict mutual exclusivity in the `Voice & Audio` menu (`_rebuild_audio_menu()`) so *Voice Mode* and *Voice Input Only* can never be checked/active at the same time.
+  - Synced live `LiveAudioSession._progressive_chunk_sec`, status banner text, composer/footer bar visibility, and non-duplicate model picker visibility when switching speech modes while the mic is active.
+  - Cleared stale dictation clause stacks (`_voice_input_clause_stack`, `_voice_input_heard_clauses`) across live mode transitions.
+  - Preserved `auto_send_silent` in `_apply_squad_preset()` instead of collapsing it into `full_conversation`.
+  - Silenced active TTS playback (`stop_speaking()`) in `_toggle_live_voice_mode(True)` before opening a new mic session so speaker output doesn't contaminate noise-floor calibration.
+
+---
+
 # Fairybread — v0.96h Unified Release (Win_x64) Changelog
 
 **Version:** `0.96h` (`0.96.8.0`)

@@ -1345,7 +1345,7 @@ class WindowTests(unittest.TestCase):
         from palace_config import FAIRYBREAD_VERSION, bump_minor_letter_version
         from search_service import is_terse_patch_confirmation, parse_turn_commands
 
-        self.assertEqual(FAIRYBREAD_VERSION, '0.96h')
+        self.assertEqual(FAIRYBREAD_VERSION, '0.96i')
         gui_src = Path(__file__).with_name('palace_gui.py').read_text(encoding='utf-8')
         self.assertIn('Proprietary Source-Available Donationware (NOT Open Source)', gui_src)
         self.assertNotIn('open-source', gui_src.lower())
@@ -3958,6 +3958,58 @@ class VoiceUpgradeTests(unittest.TestCase):
                 self.assertTrue(launched[0]['silent_screen_only'])
                 self.assertEqual(launched[0]['question'], 'check my mail')
                 self.assertIn('~~Um~~', launched[0]['display_question'])
+
+                # Verify _activate_talk_only_mode overrides stale input_only and audio menu is mutually exclusive
+                save_voice_settings({'speech_button_mode': 'input_only'}, config_path=cfg)
+                win.active_voice_mode = 'input_only'
+                win._activate_talk_only_mode(auto_start_live_voice=False)
+                self.assertEqual(win.active_voice_mode, 'full_conversation')
+                self.assertEqual(load_voice_settings(cfg).get('speech_button_mode'), 'full_conversation')
+                win.live_voice_button.blockSignals(True)
+                win.live_voice_button.setChecked(True)
+                win.live_voice_button.blockSignals(False)
+                win._rebuild_audio_menu()
+                acts = win.audio_menu.actions()
+                self.assertTrue(acts[0].isChecked())
+                self.assertFalse(acts[1].isChecked())
+
+                # Even if input_only is activated, full voice mode must uncheck (never both ON)
+                win._activate_voice_input_only_mode(auto_start_live_voice=False)
+                self.assertEqual(win.active_voice_mode, 'input_only')
+                self.assertFalse(win._talk_only_mode)
+                win._rebuild_audio_menu()
+                acts = win.audio_menu.actions()
+                self.assertFalse(acts[0].isChecked())
+                self.assertTrue(acts[1].isChecked())
+
+                # Mutual exclusivity guard even if _talk_only_mode and input_only somehow coincided
+                win._talk_only_mode = True
+                win.active_voice_mode = 'input_only'
+                win._rebuild_audio_menu()
+                acts = win.audio_menu.actions()
+                self.assertFalse(acts[0].isChecked() and acts[1].isChecked())
+
+                # Switching back to Talk Mode clears stale dictation stacks
+                win._voice_input_clause_stack = ['old clause']
+                win._voice_input_heard_clauses = ['old clause']
+                win._activate_talk_only_mode(auto_start_live_voice=False)
+                self.assertEqual(win._voice_input_clause_stack, [])
+                self.assertEqual(win._voice_input_heard_clauses, [])
+
+                # Switching to input_only clears stale Full Conversation status text
+                win._activate_voice_input_only_mode(auto_start_live_voice=False)
+                self.assertNotIn('Full Conversation', win.status_label.text())
+
+                # _apply_squad_preset preserves auto_send_silent instead of collapsing to full_conversation
+                win._apply_squad_preset(
+                    'Silent Squad',
+                    ['gemini'],
+                    deliberate=False,
+                    voice_mode='auto_send_silent',
+                    auto_start_voice=False,
+                )
+                self.assertEqual(win.active_voice_mode, 'auto_send_silent')
+                self.assertIn('Speak &amp; Auto-Send', win.status_label.text())
             finally:
                 win._force_quit = True
                 win.close()
