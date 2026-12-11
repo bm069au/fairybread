@@ -254,14 +254,38 @@ def _lookup_model_rates(provider: str, model: str = "") -> tuple[float, float]:
     return PROVIDER_TOKEN_RATES_PER_1M.get(p_low, (0.25, 1.00))
 
 
+GEMINI_4_CACHE_WRITE_EFFECTIVE_DATE = (2027, 1, 12)
+
+
 def estimate_llm_cost_usd(
     provider: str,
     model: str = "",
     input_tokens: int = 0,
     output_tokens: int = 0,
+    *,
+    cached_input_tokens: int = 0,
+    cache_creation_input_tokens: int = 0,
+    as_of_date: tuple[int, int, int] | None = None,
 ) -> float:
+    """Estimate LLM turn cost in USD with differential Gemini 4 cache read (-0.95x) and write (+0.25x) accounting.
+
+    Assumes `cached_input_tokens` and `cache_creation_input_tokens` are subsets of `input_tokens`
+    (matching Gemini `prompt_token_count` semantics) so tokens are never double-counted.
+    Gemini 4 cache-write surcharge (+0.25x) activates on 2027-01-12.
+    """
     in_rate, out_rate = _lookup_model_rates(provider, model)
-    return (max(0, int(input_tokens)) * in_rate + max(0, int(output_tokens)) * out_rate) / 1_000_000.0
+    base_in = max(0, int(input_tokens))
+    base_out = max(0, int(output_tokens))
+    c_read = min(base_in, max(0, int(cached_input_tokens or 0)))
+    c_write = min(base_in, max(0, int(cache_creation_input_tokens or 0)))
+    effective_in_tokens = float(base_in) - (0.95 * float(c_read))
+    m_low = (model or "").strip().lower()
+    if c_write > 0 and m_low.startswith("gemini-4"):
+        today_ymd = as_of_date if as_of_date is not None else time.gmtime()[:3]
+        if tuple(today_ymd[:3]) >= GEMINI_4_CACHE_WRITE_EFFECTIVE_DATE:
+            effective_in_tokens += 0.25 * float(c_write)
+    effective_in_tokens = max(0.0, effective_in_tokens)
+    return (effective_in_tokens * in_rate + base_out * out_rate) / 1_000_000.0
 
 
 def estimate_tts_cost_usd(engine: str, duration_sec: float = 0.0, *, char_count: int = 0) -> float:
@@ -368,6 +392,8 @@ def emit_llm_cost(
     input_tokens: int = 0,
     output_tokens: int = 0,
     *,
+    cached_input_tokens: int = 0,
+    cache_creation_input_tokens: int = 0,
     prompt_text: str = "",
     output_text: str = "",
     source: str = "chat",
@@ -375,13 +401,23 @@ def emit_llm_cost(
 ) -> float:
     in_tok = int(input_tokens or 0) or estimate_tokens_from_text(prompt_text)
     out_tok = int(output_tokens or 0) or estimate_tokens_from_text(output_text)
+    c_read = max(0, int(cached_input_tokens or 0))
+    c_write = max(0, int(cache_creation_input_tokens or 0))
     if explicit_cost_usd is not None:
         try:
             cost = max(0.0, float(explicit_cost_usd))
         except (TypeError, ValueError):
-            cost = estimate_llm_cost_usd(provider, model, in_tok, out_tok)
+            cost = estimate_llm_cost_usd(
+                provider, model, in_tok, out_tok,
+                cached_input_tokens=c_read,
+                cache_creation_input_tokens=c_write,
+            )
     else:
-        cost = estimate_llm_cost_usd(provider, model, in_tok, out_tok)
+        cost = estimate_llm_cost_usd(
+            provider, model, in_tok, out_tok,
+            cached_input_tokens=c_read,
+            cache_creation_input_tokens=c_write,
+        )
     if in_tok > 0 or out_tok > 0 or cost > 0.0:
         emit_cost_event({
             "kind": "llm",
@@ -390,6 +426,8 @@ def emit_llm_cost(
             "source": source,
             "input_tokens": in_tok,
             "output_tokens": out_tok,
+            "cached_input_tokens": c_read,
+            "cache_creation_input_tokens": c_write,
             "cost_usd": cost,
         })
     return cost

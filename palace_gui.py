@@ -2678,7 +2678,7 @@ class ManageAIsDialog(QDialog):
                 [
                     (p_idx('Profiles'), 0, 'Single-AI Profiles', 'Custom single-AI profiles, model depth & memory depth for text mode', 'text single ai profiles model depth memory preset'),
                     (p_idx('Profiles'), 1, 'Multi-AI Squads', 'Custom multi-AI squads, thinking tiers & deliberation rounds', 'text profiles squad preset deliberation code multi ai'),
-                    (p_idx('Agent Defaults'), 0, 'Routing & Defaults', 'Web search depth, output detail, reasoning style & Primary Synthesizer', 'council routing agent defaults web search output detail reasoning synthesizer'),
+                    (p_idx('Agent Defaults'), 0, 'Routing & Defaults', 'Web search depth, output detail, reasoning style & Multi-AI Final Answer Writer', 'council routing agent defaults web search output detail reasoning synthesizer final answer writer'),
                     (p_idx('Agent Defaults'), 1, 'Response Timing & Heartbeat', 'Round 1, Round 2, Synthesis maximum waits & per-provider ceilings', 'council response timing heartbeat timeout straggler quick standard deep round 1 round 2 synthesis'),
                 ],
             ),
@@ -4113,7 +4113,9 @@ class ManageAIsDialog(QDialog):
         form1.addRow('Reasoning summary:', self.ad_reasoning_combo)
 
         self.ad_synth_combo = QComboBox()
-        self.ad_synth_combo.setToolTip('Model used to merge multi-AI council replies at the end of a turn')
+        self.ad_synth_combo.setToolTip(
+            'When 2 or more AIs answer in a Multi-AI Squad, this AI reads all replies and writes the final combined answer shown in chat. (Not used in Single-AI mode.)'
+        )
         self.ad_synth_combo.addItem('Auto Fast (DeepSeek / Cerebras / fastest enabled)', 'auto_fast')
         self.ad_synth_combo.addItem('DeepSeek', 'deepseek')
         self.ad_synth_combo.addItem('Gemini', 'gemini')
@@ -4123,7 +4125,7 @@ class ManageAIsDialog(QDialog):
         sm_idx = self.ad_synth_combo.findData(str(ad_cfg.get('synthesizer_mode', 'auto_fast')))
         if sm_idx >= 0:
             self.ad_synth_combo.setCurrentIndex(sm_idx)
-        form1.addRow('Primary Synthesizer:', self.ad_synth_combo)
+        form1.addRow('Final Answer Writer (Multi-AI):', self.ad_synth_combo)
         c_lay.addLayout(form1)
 
         self.ad_smart_routing_check = QCheckBox('Hybrid / Smart Intent Routing')
@@ -4168,6 +4170,9 @@ class ManageAIsDialog(QDialog):
         p_lay.setSpacing(8)
 
         form2 = QFormLayout()
+        form2.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+        form2.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        form2.setVerticalSpacing(8)
         self.ad_timing_profile_combo = QComboBox()
         self.ad_timing_profile_combo.setToolTip(
             'Select Unlimited (Server Heartbeat & Error-Only) or a 1, 3, 5, 7, or 10 minute phase budget'
@@ -4193,6 +4198,8 @@ class ManageAIsDialog(QDialog):
             row_l.setContentsMargins(0, 0, 0, 0)
             row_l.setSpacing(6)
             preset_cb = QComboBox()
+            preset_cb.setMinimumWidth(165)
+            preset_cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
             preset_cb.setToolTip(tip)
             if allow_off:
                 preset_cb.addItem('Off (Skip Round 2)', -1)
@@ -4201,6 +4208,7 @@ class ManageAIsDialog(QDialog):
             preset_cb.addItem('Custom seconds…', -999)
 
             spin = QSpinBox()
+            spin.setMinimumWidth(120)
             if allow_off:
                 spin.setRange(-1, 7200)
                 spin.setSpecialValueText('Off (Skip)')
@@ -4244,14 +4252,14 @@ class ManageAIsDialog(QDialog):
             allow_off=False,
             tip='Round 1 maximum wait for independent answers (0 = Unlimited — waits while server heartbeat is alive; fails immediately on HTTP/socket error)',
         )
-        form2.addRow('Round 1 — Independent answers:', r1_row)
+        form2.addRow('Round 1 (Independent):', r1_row)
 
         r2_row, self.ad_r2_preset_combo, self.ad_round2_timeout_spin = _make_phase_timeout_row(
             int(ad_cfg.get('round2_timeout_sec', 0)),
             allow_off=True,
             tip='Round 2 maximum wait for peer critique & follow-up (0 = Unlimited, -1 = Off)',
         )
-        form2.addRow('Round 2 — Critique & follow-up:', r2_row)
+        form2.addRow('Round 2 (Critique):', r2_row)
 
         syn_row, self.ad_synth_preset_combo, self.ad_synth_timeout_spin = _make_phase_timeout_row(
             int(ad_cfg.get('synthesis_timeout_sec', 0)),
@@ -4271,7 +4279,7 @@ class ManageAIsDialog(QDialog):
         hb_lay = QHBoxLayout(hb_row)
         hb_lay.setContentsMargins(0, 0, 0, 0)
         hb_lay.setSpacing(10)
-        self.ad_heartbeat_check = QCheckBox('Enable Server Heartbeat & Liveness')
+        self.ad_heartbeat_check = QCheckBox('Enable Server Heartbeat && Liveness')
         self.ad_heartbeat_check.setChecked(bool(ad_cfg.get('heartbeat_enabled', True)))
         self.ad_heartbeat_check.setToolTip(
             'Monitors active socket/process liveness every interval so deep-thinking AIs can run for 10+ minutes or hours without timing out, while dead connections or HTTP errors fail immediately.'
@@ -6968,8 +6976,8 @@ class ManageAIsDialog(QDialog):
         pc_hdr.setTextFormat(Qt.TextFormat.RichText)
         pc_lay.addWidget(pc_hdr)
         pc_sub = QLabel(
-            'Every Roleplay Persona ships with an in-depth personality & active-listening blueprint and is 100% editable. '
-            'Personas automatically reference your Living User Profile and enrich it as you talk.'
+            'Reusable personality presets for Voice Mode. Picking a persona below opens it for editing — '
+            'click "Set Active for Solo Voice" to use it right away, or assign it to a specific AI in AI Identity & Role.'
         )
         pc_sub.setWordWrap(True)
         pc_sub.setStyleSheet('font-size: 12px; color: #8b949e;')
@@ -6978,6 +6986,9 @@ class ManageAIsDialog(QDialog):
         p_sel_row = QHBoxLayout()
         self.persona_editor_combo = QComboBox()
         self.persona_editor_combo.setToolTip('Select any built-in or custom Roleplay Persona to inspect or customize')
+        self.set_active_persona_btn = QPushButton('✓ Set Active for Solo Voice')
+        self.set_active_persona_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.set_active_persona_btn.setToolTip('Make this persona the active personality for Solo Voice Mode')
         new_pers_btn = QPushButton('+ New')
         new_pers_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         new_pers_btn.setToolTip('Create a new custom Roleplay Persona with a custom speaker name, traits & blueprint')
@@ -6993,11 +7004,17 @@ class ManageAIsDialog(QDialog):
 
         p_act_row = QHBoxLayout()
         p_act_row.setSpacing(6)
+        p_act_row.addWidget(self.set_active_persona_btn)
         p_act_row.addWidget(new_pers_btn)
         p_act_row.addWidget(reset_pers_btn)
         p_act_row.addWidget(self.del_persona_btn)
         p_act_row.addStretch(1)
         pc_lay.addLayout(p_act_row)
+
+        self.persona_usage_lbl = QLabel('')
+        self.persona_usage_lbl.setWordWrap(True)
+        self.persona_usage_lbl.setStyleSheet('font-size: 11.5px; color: #7ec8e3; padding: 2px 0;')
+        pc_lay.addWidget(self.persona_usage_lbl)
 
         p_form = QFormLayout()
         self.persona_label_edit = QLineEdit()
@@ -7080,6 +7097,41 @@ class ManageAIsDialog(QDialog):
             finally:
                 self._loading_persona_editor = False
 
+        def _refresh_persona_usage_badge(pid_check: str):
+            cur_v = load_voice_settings(self.config_path)
+            used_by: list[str] = []
+            active_solo = str(cur_v.get('active_voice_persona') or 'default').strip()
+            is_solo_active = (active_solo == pid_check)
+            if is_solo_active:
+                used_by.append('Solo Voice Mode (Active)')
+            for slot in (cur_v.get('voice_cast_slots') or []):
+                if str(slot.get('persona_id') or '').strip() == pid_check:
+                    s_num = slot.get('slot', '?')
+                    s_name = str(slot.get('speaker_name') or '').strip()
+                    s_prov = str(slot.get('provider') or 'auto').strip() or 'auto'
+                    tag = f'Cast Slot {s_num} ({s_name or s_prov} · {s_prov})'
+                    used_by.append(tag)
+            if used_by:
+                self.persona_usage_lbl.setText('Currently assigned to: ' + '  •  '.join(used_by))
+                self.persona_usage_lbl.setStyleSheet('font-size: 11.5px; color: #90d7c1; padding: 2px 0;')
+            else:
+                self.persona_usage_lbl.setText(
+                    'Not currently assigned to any AI — click "Set Active for Solo Voice" above or assign it in AI Identity & Role.'
+                )
+                self.persona_usage_lbl.setStyleSheet('font-size: 11.5px; color: #d29922; padding: 2px 0;')
+            self.set_active_persona_btn.setEnabled(not is_solo_active)
+            self.set_active_persona_btn.setText('✓ Active for Solo Voice' if is_solo_active else '✓ Set Active for Solo Voice')
+
+        def _activate_selected_persona_for_solo():
+            pid_act = str(self._active_edit_persona_id or self.persona_editor_combo.currentData() or '').strip()
+            if not pid_act:
+                return
+            save_voice_settings({'active_voice_persona': pid_act}, config_path=self.config_path)
+            _refresh_persona_usage_badge(pid_act)
+            self.persona_status_lbl.setText(f'✓ Active Solo Voice persona set to "{self.persona_label_edit.text().strip() or pid_act}"')
+
+        self.set_active_persona_btn.clicked.connect(_activate_selected_persona_for_solo)
+
         def _load_persona_into_editor(pid_to_load: str):
             all_p = load_voice_personas(self.config_path)
             p_obj = all_p.get(pid_to_load) or next(iter(all_p.values()), {})
@@ -7102,6 +7154,7 @@ class ManageAIsDialog(QDialog):
                 is_bi = bool(p_obj.get('is_builtin'))
                 reset_pers_btn.setEnabled(is_bi)
                 self.del_persona_btn.setEnabled(not is_bi)
+                _refresh_persona_usage_badge(self._active_edit_persona_id)
             finally:
                 self._loading_persona_editor = False
 
@@ -7456,7 +7509,7 @@ class ManageAIsDialog(QDialog):
 
         theme_btn_row = QHBoxLayout()
         open_themes_btn = QPushButton('📂 Themes Folder…')
-        open_themes_btn.setToolTip('Open %LOCALAPPDATA%\\Palace\\themes in Explorer to create, edit, or inspect custom JSON theme files')
+        open_themes_btn.setToolTip('Open %LOCALAPPDATA%\\Fairybread\\themes in Explorer to create, edit, or inspect custom JSON theme files')
         open_themes_btn.clicked.connect(lambda: webbrowser.open(str(get_themes_dir())))
         theme_btn_row.addWidget(open_themes_btn)
         theme_btn_row.addStretch()
@@ -9531,7 +9584,7 @@ class ManageAIsDialog(QDialog):
             if not p_str or p_str.upper().startswith('M:'):
                 return
             import shutil
-            ref_dir = Path(os.environ.get('LOCALAPPDATA', str(Path.home()))) / 'Palace' / 'reference_photos'
+            ref_dir = get_appdata_root() / 'reference_photos'
             ref_dir.mkdir(parents=True, exist_ok=True)
             src = Path(p_str)
             dst = ref_dir / f'{kind}_{src.name}'
@@ -10487,7 +10540,7 @@ class ManageAIsDialog(QDialog):
 
         anchor_note = QLabel(
             '<i>Note: Windows DPAPI-encrypted API keys (<code>credentials.json</code>) and config pointers remain '
-            'safely anchored in <code>%LOCALAPPDATA%\\Palace</code> even when you move your databases.</i>'
+            'safely anchored in <code>%LOCALAPPDATA%\\Fairybread</code> even when you move your databases.</i>'
         )
         anchor_note.setTextFormat(Qt.TextFormat.RichText)
         anchor_note.setWordWrap(True)
@@ -12053,7 +12106,7 @@ class ManageAIsDialog(QDialog):
                     raise ValueError('M: drive is strictly off-limits for Palace storage.')
             if hasattr(self, 'experimental_data_dir_edit'):
                 chosen_exp = self.experimental_data_dir_edit.text().strip()
-                default_exp = str(get_appdata_root() / 'experimental_sandbox')
+                default_exp = str(get_appdata_root() / 'exp_mempalace')
                 if chosen_exp and not chosen_exp.upper().startswith('M:'):
                     ui_updates['custom_experimental_dir'] = '' if chosen_exp == default_exp else chosen_exp
                 elif show_warnings and chosen_exp.upper().startswith('M:'):
@@ -14321,8 +14374,8 @@ class PalaceWindow(QMainWindow):
         snap_act.triggered.connect(self.capture_and_insert_ui_snapshot)
         view_menu.addAction(snap_act)
 
-        # 4. Voice & Audio menu (escape '&' so Qt renders literal '&' instead of Alt mnemonic)
-        self.audio_menu = menubar.addMenu('Voice && Audio')
+        # 4. Voice Modes menu
+        self.audio_menu = menubar.addMenu('Voice Modes')
         self.audio_menu.setToolTipsVisible(True)
         self.audio_menu.aboutToShow.connect(self._rebuild_audio_menu)
         self.audio_menu.addAction('Loading Voice && Audio…')
@@ -22123,6 +22176,19 @@ class PalaceWindow(QMainWindow):
                     elif t_lbl:
                         parts_msg.append(f'Model Tier → {t_lbl}')
                     self._refresh_voice_bar_pills()
+                if 'speech_speed' in updated_v_cfg:
+                    parts_msg.append(f'Speed → {float(updated_v_cfg["speech_speed"]):.2f}x')
+                if 'voice_style' in updated_v_cfg:
+                    parts_msg.append(f'Style → {str(updated_v_cfg["voice_style"]).replace("_", " ").title()}')
+                if 'custom_style_prompt' in updated_v_cfg:
+                    _csp = str(updated_v_cfg['custom_style_prompt'] or '').strip()
+                    parts_msg.append(f'Tone → {_csp[:40]}' if _csp else 'Tone → Default')
+                if 'volume_percent' in updated_v_cfg:
+                    parts_msg.append(f'Volume → {int(updated_v_cfg["volume_percent"])}%')
+                for _vk in ('gemini_voice_name', 'voice_name', 'groq_voice_name', 'deepgram_voice_name'):
+                    if _vk in updated_v_cfg and str(updated_v_cfg[_vk]).strip():
+                        parts_msg.append(f'Voice → {updated_v_cfg[_vk]}')
+                        break
                 if parts_msg:
                     summary_v = ' · '.join(parts_msg)
                     self.show_notice(f'🎙 AI updated voice settings: {summary_v}')
@@ -27759,7 +27825,7 @@ def main(argv=None):
                         provider=self.label.lower()
                     )
 
-            preview_root = Path(_os.environ['LOCALAPPDATA']) / 'Palace' / 'ui-preview'
+            preview_root = Path(_os.environ['LOCALAPPDATA']) / 'Fairybread' / 'ui-preview'
             store = SessionStore(preview_root)
             _seed_demo_store(store)
             proposal_service = MemoryProposalService(

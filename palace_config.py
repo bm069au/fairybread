@@ -27,10 +27,132 @@ def is_msix_packaged() -> bool:
         return False
 
 
+_LEGACY_MIGRATION_LOCK = threading.Lock()
+_LEGACY_MIGRATION_DONE_DIRS: set[str] = set()
+
+
+def _migrate_legacy_palace_appdata_once(new_root: Path) -> None:
+    """Safely copy legacy %LOCALAPPDATA%\\Palace data into %LOCALAPPDATA%\\Fairybread once.
+
+    Layout created:
+      - %LOCALAPPDATA%\\Fairybread\\          (palace_config.json, credentials.json, themes, logs, caches)
+      - %LOCALAPPDATA%\\Fairybread\\mempalace (memory.db, conversations.json, sessions, images, uploads)
+      - %LOCALAPPDATA%\\Fairybread\\exp_mempalace (from legacy experimental_sandbox)
+    Never deletes the legacy %LOCALAPPDATA%\\Palace directory so rollback remains zero-risk.
+    """
+    key = str(new_root).lower()
+    if key in _LEGACY_MIGRATION_DONE_DIRS:
+        return
+    with _LEGACY_MIGRATION_LOCK:
+        if key in _LEGACY_MIGRATION_DONE_DIRS:
+            return
+        _LEGACY_MIGRATION_DONE_DIRS.add(key)
+        try:
+            marker = new_root / ".migrated_from_palace"
+            if marker.exists() or (new_root / "palace_config.json").exists():
+                return
+            legacy_root = new_root.parent / "Palace"
+            if not legacy_root.is_dir():
+                return
+            if not (legacy_root / "palace_config.json").exists() and not (legacy_root / "memory.db").exists():
+                return
+
+            import shutil
+            import sqlite3
+
+            mem_dst_root = new_root / "mempalace"
+            exp_dst_root = new_root / "exp_mempalace"
+            mem_dst_root.mkdir(parents=True, exist_ok=True)
+            exp_dst_root.mkdir(parents=True, exist_ok=True)
+
+            # 1) Anchored root files (keys, config, ledgers, caches, logs)
+            root_files = (
+                "palace_config.json",
+                "credentials.json",
+                "billing_ledger.json",
+                "email_uid_cache.json",
+                "remote_catalog_cache.json",
+                "memory_summary.json",
+                "runtime_errors.log",
+                "voice_diagnostics.log",
+                "image_diagnostics.log",
+            )
+            for fname in root_files:
+                src = legacy_root / fname
+                dst = new_root / fname
+                if src.is_file() and not dst.exists():
+                    try:
+                        shutil.copy2(src, dst)
+                    except Exception:
+                        pass
+
+            # 2) Anchored root directories
+            for dname in ("themes", "pre_upgrade_backups", "cache", "updates"):
+                src_d = legacy_root / dname
+                dst_d = new_root / dname
+                if src_d.is_dir() and not dst_d.exists():
+                    try:
+                        shutil.copytree(src_d, dst_d, dirs_exist_ok=True)
+                    except Exception:
+                        pass
+
+            # 3) Normal Memory Palace database & files -> mempalace/
+            legacy_db = legacy_root / "memory.db"
+            new_db = mem_dst_root / "memory.db"
+            if legacy_db.is_file() and not new_db.exists():
+                try:
+                    src_conn = sqlite3.connect(str(legacy_db), timeout=5.0)
+                    dst_conn = sqlite3.connect(str(new_db), timeout=5.0)
+                    try:
+                        src_conn.backup(dst_conn)
+                    finally:
+                        dst_conn.close()
+                        src_conn.close()
+                except Exception:
+                    try:
+                        shutil.copy2(legacy_db, new_db)
+                    except Exception:
+                        pass
+
+            for mfile in ("conversations.json", "session_context.jsonl"):
+                src = legacy_root / mfile
+                dst = mem_dst_root / mfile
+                if src.is_file() and not dst.exists():
+                    try:
+                        shutil.copy2(src, dst)
+                    except Exception:
+                        pass
+
+            for mdir in ("sessions", "generated_images", "uploaded_files"):
+                src_d = legacy_root / mdir
+                dst_d = mem_dst_root / mdir
+                if src_d.is_dir() and not dst_d.exists():
+                    try:
+                        shutil.copytree(src_d, dst_d, dirs_exist_ok=True)
+                    except Exception:
+                        pass
+
+            # 4) Experimental Memory Palace -> exp_mempalace/
+            legacy_exp = legacy_root / "experimental_sandbox"
+            if legacy_exp.is_dir():
+                try:
+                    shutil.copytree(legacy_exp, exp_dst_root, dirs_exist_ok=True)
+                except Exception:
+                    pass
+
+            marker.write_text(
+                f"Migrated from {legacy_root} on {datetime.now().isoformat(timespec='seconds')}\n",
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+
 def get_appdata_root() -> Path:
-    """Return per-user anchored AppData root (%LOCALAPPDATA%\\Palace) for keys, config, and themes."""
-    appdata_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Palace"
+    """Return per-user anchored AppData root (%LOCALAPPDATA%\\Fairybread) for keys, config, and themes."""
+    appdata_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Fairybread"
     appdata_dir.mkdir(parents=True, exist_ok=True)
+    _migrate_legacy_palace_appdata_once(appdata_dir)
     return appdata_dir
 
 
@@ -136,7 +258,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.96j"
+FAIRYBREAD_VERSION = "0.96k"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -3667,7 +3789,7 @@ def format_personalization_prompt_block(
 
 
 def get_palace_data_root(config_path: Path = CONFIG_PATH) -> Path:
-    """Resolve the active Normal Palace data directory (custom drive/folder if set, otherwise %LOCALAPPDATA%\\Palace)."""
+    """Resolve the active Normal Memory Palace directory (custom drive/folder if set, otherwise %LOCALAPPDATA%\\Fairybread\\mempalace)."""
     try:
         ui = load_ui_settings(config_path)
         custom = str(ui.get("custom_data_dir") or "").strip()
@@ -3677,11 +3799,13 @@ def get_palace_data_root(config_path: Path = CONFIG_PATH) -> Path:
             return p
     except Exception:
         pass
-    return get_appdata_root()
+    mem_dir = get_appdata_root() / "mempalace"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    return mem_dir
 
 
 def get_experimental_data_root(config_path: Path = CONFIG_PATH) -> Path:
-    """Resolve the active Experimental Mode sandbox database directory safely per edition."""
+    """Resolve the active Experimental Memory Palace directory safely per edition."""
     try:
         ui = load_ui_settings(config_path)
         custom = str(ui.get("custom_experimental_dir") or "").strip()
@@ -3693,7 +3817,7 @@ def get_experimental_data_root(config_path: Path = CONFIG_PATH) -> Path:
         pass
     if IS_DEVELOPER_EDITION and not is_frozen_app() and IDLE_SANDBOX_ROOT.exists():
         return IDLE_SANDBOX_ROOT
-    exp_dir = get_appdata_root() / "experimental_sandbox"
+    exp_dir = get_appdata_root() / "exp_mempalace"
     exp_dir.mkdir(parents=True, exist_ok=True)
     return exp_dir
 
@@ -3724,7 +3848,7 @@ def move_palace_data_to_directory(
         "memory.db-wal",
         "memory.db-shm",
     }
-    anchored_dirs = {"themes", "experimental_sandbox", "pre_upgrade_backups"}
+    anchored_dirs = {"themes", "experimental_sandbox", "exp_mempalace", "pre_upgrade_backups"}
 
     moved_count = 0
     mem_src = old_root / "memory.db"

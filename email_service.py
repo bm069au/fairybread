@@ -378,7 +378,11 @@ class ExhaustiveEmailSearchResult:
 
 
 def _get_email_cache_path() -> Path:
-    base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Palace"
+    try:
+        from palace_config import get_appdata_root
+        base = get_appdata_root()
+    except Exception:
+        base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Fairybread"
     base.mkdir(parents=True, exist_ok=True)
     return base / "email_uid_cache.json"
 

@@ -14,10 +14,10 @@
   #define AppIdGuid "{B7F4E2A1-6C3D-4B89-9E51-FA18B4EAD001}"
 #endif
 #ifndef AppDispVer
-  #define AppDispVer "0.96j"
+  #define AppDispVer "0.96k"
 #endif
 #ifndef AppWinVer
-  #define AppWinVer "0.96.10.0"
+  #define AppWinVer "0.96.11.0"
 #endif
 #ifndef DefaultIncludeSource
   #define DefaultIncludeSource "0"
@@ -32,7 +32,7 @@
   #define OutputDirPath "dist"
 #endif
 #ifndef OutputExeBase
-  #define OutputExeBase "Fairybread_v0.96j_Win_x64_Setup"
+  #define OutputExeBase "Fairybread_v0.96k_Win_x64_Setup"
 #endif
 
 [Setup]
@@ -83,13 +83,13 @@ Name: "withsource"; Description: "Complete Installation (Application + Packaged 
 Name: "standard"; Description: "Application Only (No Source Code Copy)"
 #else
 Name: "standard"; Description: "Standard Installation (Application Only — Recommended)"
-Name: "withsource"; Description: "Application + Packaged Copy of Python Source Code (\source\)"
+Name: "withsource"; Description: "Application + Packaged Copy of Python Source Code (\Source code v{#AppDispVer}\)"
 #endif
 Name: "custom"; Description: "Custom Installation"; Flags: iscustom
 
 [Components]
 Name: "app"; Description: "Fairybread Desktop Application (Fairybread.exe, MCP Bridge & Offline Runtime)"; Types: standard withsource custom; Flags: fixed
-Name: "source"; Description: "Install Packaged Copy of Fairybread Source Code (\source\ alongside installation)"; Types: withsource
+Name: "source"; Description: "Install Packaged Copy of Fairybread Source Code (\Source code v{#AppDispVer}\ alongside installation)"; Types: withsource
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription: "Shortcuts:"; Check: ShouldInstallApp
@@ -98,8 +98,8 @@ Name: "startmenuicon"; Description: "Create a &Start Menu shortcut"; GroupDescri
 [Files]
 ; Compiled standalone 64-bit application + shared _internal\ runtime + signed manifest + docs
 Source: "{#PyDistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: ShouldInstallApp
-; Packaged clean copy of Fairybread source code (\source\) — installed ONLY when selected or "Source Only" mode chosen
-Source: "{#SourceStageDir}\*"; DestDir: "{app}\source"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: ShouldInstallSource
+; Packaged clean copy of Fairybread source code (\Source code v<version>\) — installed ONLY when selected or "Source Only" mode chosen
+Source: "{#SourceStageDir}\*"; DestDir: "{app}\Source code v{#AppDispVer}"; Flags: ignoreversion recursesubdirs createallsubdirs; Check: ShouldInstallSource
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\Fairybread.exe"; IconFilename: "{app}\fairybread_icon.ico"; Comment: "Launch {#AppName} Multi-AI Workspace"; Tasks: startmenuicon; Check: ShouldInstallApp
@@ -324,6 +324,48 @@ begin
   Result := (SelectedMaintMode() <> 4) and (SelectedMaintMode() <> 1) and (SelectedMaintMode() <> 2);
 end;
 
+function HasInstalledSourceDir(const AppDir: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := DirExists(AppDir + '\source') or DirExists(AppDir + '\Source code v{#AppDispVer}');
+  if Result then
+    Exit;
+  if FindFirst(AppDir + '\Source code *', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+        begin
+          Result := True;
+          Break;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+procedure CleanOldSourceDirs(const AppDir: String);
+var
+  FindRec: TFindRec;
+begin
+  if DirExists(AppDir + '\source') then
+    DelTree(AppDir + '\source', True, True, True);
+  if FindFirst(AppDir + '\Source code *', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          DelTree(AppDir + '\' + FindRec.Name, True, True, True);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
 function ShouldInstallSource(): Boolean;
 var
   Mode: Integer;
@@ -332,7 +374,7 @@ begin
   if Mode = 4 then
     Result := True
   else if Mode = 0 then
-    Result := DirExists(ExpandConstant('{app}\source'))
+    Result := HasInstalledSourceDir(ExpandConstant('{app}'))
   else if (Mode = 1) or (Mode = 2) then
     Result := False
   else
@@ -374,7 +416,7 @@ begin
     MaintPage.Add('2. Rescue: Restore Default Theme Only (fix unreadable theme/layout back to Midnight Dark and launch)');
     MaintPage.Add('3. Rescue: Restore All Default Settings (Full settings reset — keeps API keys & Memory Palace intact)');
     MaintPage.Add('4. Reinstall clean copy (stop running app, clean program folder, and install fresh v{#AppDispVer})');
-    MaintPage.Add('5. Install source code only (keep installed app intact and add/update packaged \source\)');
+    MaintPage.Add('5. Install source code only (keep installed app intact and add/update packaged \Source code v{#AppDispVer}\)');
     MaintPage.Add('6. Uninstall existing copy (remove installed binaries, shortcuts, and registry entries)');
     if IsReinstallParam() then
       MaintPage.SelectedValueIndex := 3
@@ -507,7 +549,7 @@ begin
       if DirExists(OldInternal) then DelTree(OldInternal, True, True, True);
       if FileExists(AppDir + '\Fairybread.exe') then DeleteFile(AppDir + '\Fairybread.exe');
       if FileExists(AppDir + '\FairybreadMCP.exe') then DeleteFile(AppDir + '\FairybreadMCP.exe');
-      if (Mode = 3) and DirExists(AppDir + '\source') then DelTree(AppDir + '\source', True, True, True);
+      if (Mode = 3) then CleanOldSourceDirs(AppDir);
     end;
   end;
 end;
@@ -524,7 +566,7 @@ begin
   begin
     if not UninstallSilent() then
     begin
-      LocalDataDir := ExpandConstant('{localappdata}\Palace');
+      LocalDataDir := ExpandConstant('{localappdata}\Fairybread');
       if DirExists(LocalDataDir) then
       begin
         if MsgBox(

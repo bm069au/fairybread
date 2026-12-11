@@ -195,18 +195,33 @@ def create_full_backup_zip(
         if include_memory:
             mem_db = root / "memory.db"
             if mem_db.exists():
+                staged_db = stage_dir / "appdata/memory.db"
+                staged_db.parent.mkdir(parents=True, exist_ok=True)
+                backed_up = False
                 try:
                     from memory_service import SQLiteMemoryIndex
-                    staged_db = stage_dir / "appdata/memory.db"
                     SQLiteMemoryIndex(mem_db).backup_to_file(staged_db)
-                    if staged_db.exists():
-                        data = staged_db.read_bytes()
-                        manifest_files["appdata/memory.db"] = {
-                            "size": len(data),
-                            "sha256": hashlib.sha256(data).hexdigest(),
-                        }
+                    backed_up = staged_db.exists()
                 except Exception:
-                    _stage_file(mem_db, "appdata/memory.db")
+                    backed_up = False
+                if not backed_up:
+                    try:
+                        import sqlite3 as _sq3
+                        with _sq3.connect(str(mem_db)) as _src_c, _sq3.connect(str(staged_db)) as _dst_c:
+                            _src_c.backup(_dst_c)
+                        backed_up = staged_db.exists()
+                    except Exception as _bk_exc:
+                        if mem_db.with_name(mem_db.name + "-wal").exists():
+                            raise RuntimeError(
+                                f"Cannot safely back up WAL-mode memory.db while locked: {_bk_exc}"
+                            ) from _bk_exc
+                        _stage_file(mem_db, "appdata/memory.db")
+                if backed_up and staged_db.exists():
+                    data = staged_db.read_bytes()
+                    manifest_files["appdata/memory.db"] = {
+                        "size": len(data),
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                    }
 
             mem_top_files = [
                 "conversations.json",
@@ -512,13 +527,18 @@ def restore_full_backup_zip(
             os.replace(tmp_target, target)
             if arc_rel == "appdata/memory.db":
                 # A SQLite WAL/SHM pair belongs to the database file it was created with.
-                # Leaving the old sidecars beside a freshly restored memory.db can cause
-                # the previous WAL to be replayed against the restored database.
+                # Leaving stale sidecars beside a freshly restored memory.db can replay old
+                # WAL frames and corrupt the restored DB — fail loudly if locked.
                 for sidecar_suffix in ("-wal", "-shm"):
-                    try:
-                        target.with_name(target.name + sidecar_suffix).unlink(missing_ok=True)
-                    except OSError:
-                        pass
+                    sc_path = target.with_name(target.name + sidecar_suffix)
+                    if sc_path.exists():
+                        try:
+                            sc_path.unlink()
+                        except OSError as _sc_err:
+                            raise RuntimeError(
+                                f"Restore blocked: could not remove stale SQLite sidecar {sc_path.name} ({_sc_err}). "
+                                "Close other Fairybread instances and retry restore."
+                            ) from _sc_err
             restored_count += 1
             if is_setting_item:
                 restored_settings_files += 1

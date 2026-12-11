@@ -67,7 +67,7 @@ else:
         from palace_config import get_source_mirror_dir
         SANDBOX_ROOT = get_source_mirror_dir(_HERE_DIR / "palace_config.json").parent
     except Exception:
-        SANDBOX_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Palace"
+        SANDBOX_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Fairybread" / "exp_mempalace"
 
 STAGING_DIR = SANDBOX_ROOT / "staging"
 LAST_KNOWN_GOOD_DIR = SANDBOX_ROOT / "last_known_good"

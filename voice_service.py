@@ -1571,8 +1571,8 @@ def build_voice_style_instructions(
     sp = _clamp_speed(speed)
     if sp <= 0.90:
         parts.append("Deliver at an unhurried, relaxed tempo.")
-    elif sp >= 1.15:
-        parts.append("Deliver at an energetic, brisk conversational tempo.")
+    elif sp >= 1.25:
+        parts.append("Deliver at a slightly brisker conversational pace.")
     return " ".join(parts)
 
 
@@ -2349,6 +2349,7 @@ class LiveAudioSession:
         self._hangover_until_ts = 0.0
         self._noise_floor = 3.0
         self._calib_levels = []
+        self._calib_first_sample_ts = 0.0
         self._calib_done = False
         self._started_ts = time.monotonic()
         self._last_voice_ts = self._started_ts
@@ -2587,25 +2588,31 @@ class LiveAudioSession:
             if self.live_mode:
                 if not getattr(self, "_calib_done", False) and not self._speech_detected:
                     if lvl <= 25:
+                        if not self._calib_levels:
+                            self._calib_first_sample_ts = now
                         self._calib_levels.append(lvl)
-                    if len(self._calib_levels) >= 6 or (self._calib_levels and (now - self._started_ts) >= 0.35):
+                    calib_elapsed = (
+                        now - float(getattr(self, "_calib_first_sample_ts", 0.0) or now)
+                    ) if self._calib_levels else 0.0
+                    if len(self._calib_levels) >= 6 or (len(self._calib_levels) >= 3 and calib_elapsed >= 0.35):
                         s_cal = sorted(self._calib_levels)
                         self._noise_floor = float(s_cal[len(s_cal) // 2])
                         self._calib_done = True
                         _log_voice_diagnostic(
                             f"Noise floor calibrated: floor={self._noise_floor:.1f}% from {len(s_cal)} samples"
                         )
-                sens = max(0, min(100, int(getattr(self, "_interruption_sensitivity", 35))))
-                sens_offset = int(round((100 - sens) * 0.06))
-                onset_thr = max(6, min(28, int(round(self._noise_floor + 4.0 + sens_offset))))
-                keep_thr = max(4, min(onset_thr - 1, int(round(self._noise_floor + 2.5))))
-                idle_tks_req = 2 if sens >= 25 else 3
+                # Keep idle listening decoupled from barge-in interruption_sensitivity so
+                # quiet microphones (e.g. 6-8% speaking level) aren't locked out while AI is silent.
+                onset_thr = max(5, min(25, int(round(self._noise_floor + 4.0))))
+                keep_thr = max(3, min(onset_thr - 1, int(round(self._noise_floor + 2.5))))
+                idle_tks_req = 2
             else:
                 onset_thr = 6
                 keep_thr = 4
                 idle_tks_req = 2
 
-            if lvl >= onset_thr:
+            can_trigger_idle = (not self.live_mode) or getattr(self, "_calib_done", False) or (lvl > 25)
+            if can_trigger_idle and lvl >= onset_thr:
                 self._speech_ticks += 1
                 self._last_voice_ts = now
                 self._hangover_until_ts = now + 0.25
@@ -2621,7 +2628,14 @@ class LiveAudioSession:
             else:
                 if self.live_mode and not self._speech_detected:
                     if getattr(self, "_calib_done", False) and lvl < onset_thr:
-                        self._noise_floor = 0.92 * float(self._noise_floor) + 0.08 * min(float(lvl), 25.0)
+                        # Asymmetric adaptive floor: track downward quickly, upward very slowly
+                        # so quiet speech never ratchets the floor up to lock out onset, while steady
+                        # room noise (fan/AC) still adapts over ~10s.
+                        cur_floor = float(self._noise_floor)
+                        if float(lvl) <= cur_floor:
+                            self._noise_floor = 0.92 * cur_floor + 0.08 * float(lvl)
+                        elif float(lvl) <= cur_floor + 3.0:
+                            self._noise_floor = 0.995 * cur_floor + 0.005 * float(lvl)
                     self._speech_ticks = max(0, self._speech_ticks - 1)
                     max_lead_bytes = int(self._sample_rate * 2 * 0.65)
                     if len(self._pcm_buffer) > max_lead_bytes:
@@ -2636,9 +2650,7 @@ class LiveAudioSession:
                     pass
         else:
             # Keep adaptive threshold aligned even on zero-byte poll ticks
-            sens = max(0, min(100, int(getattr(self, "_interruption_sensitivity", 35))))
-            sens_offset = int(round((100 - sens) * 0.06))
-            onset_thr = max(6, min(28, int(round(self._noise_floor + 4.0 + sens_offset))))
+            onset_thr = max(5, min(25, int(round(self._noise_floor + 4.0))))
 
         if self.live_mode and self._speech_detected:
             silence_ms = (now - self._last_voice_ts) * 1000.0
@@ -3129,6 +3141,7 @@ def clean_text_for_speech(markdown_text: str) -> str:
     text = re.sub(r"\[TOOL:[^\]]*\]", " ", text, flags=re.IGNORECASE)
     text = re.sub(r"[✓⚡⏸]\s*\[[^\]]+\]", " ", text)
     text = re.sub(r"\[GENERATE_IMAGE[^\]]*\]", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\[SET_VOICE_SOUND[^\]]*\]", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\[WEATHER_MAP[^\]]*\]", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\[PALACE_UI_SNAPSHOT[^\]]*\]", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\[SAVE_MEMORY[^\]]*\].*?\[/SAVE_MEMORY\]", " ", text, flags=re.DOTALL | re.IGNORECASE)

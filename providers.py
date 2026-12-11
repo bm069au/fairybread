@@ -11,6 +11,8 @@ class ProviderResponse:
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: Optional[float] = None
+    cached_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
 
 
 class AIProvider(ABC):

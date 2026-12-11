@@ -401,6 +401,7 @@ from voice_service import clean_text_for_speech, load_voice_personas, load_voice
 
 _SET_AGENT_NAME_TAG_RE = re.compile(r"\[SET_AGENT_NAME\s+([^\]]+)\]", re.IGNORECASE)
 _SET_VOICE_SENSITIVITY_TAG_RE = re.compile(r"\[SET_VOICE_SENSITIVITY\s+([^\]]+)\]", re.IGNORECASE)
+_SET_VOICE_SOUND_TAG_RE = re.compile(r"\[SET_VOICE_SOUND\s+([^\]]+)\]", re.IGNORECASE)
 _SET_MODEL_TIER_TAG_RE = re.compile(r"\[SET_MODEL_TIER\s+([^\]]+)\]", re.IGNORECASE)
 _ADD_IGNORED_NOISE_TAG_RE = re.compile(r"\[ADD_IGNORED_NOISE\s+([^\]]+)\]", re.IGNORECASE)
 _ALWAYS_INCLUDE_WORD_TAG_RE = re.compile(r"\[ALWAYS_INCLUDE_WORD\s+([^\]]+)\]", re.IGNORECASE)
@@ -544,6 +545,165 @@ def parse_voice_sensitivity_and_noise_tags(text: str) -> tuple[str, list[dict[st
         sens_updates.append({"_added_submit_phrases": added_submit_phrases})
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
     return cleaned, sens_updates, added_noises
+
+
+_VOICE_STYLE_FUZZY_MAP: dict[str, str] = {
+    "warm_american": "warm_american",
+    "american": "warm_american",
+    "warm": "warm_american",
+    "warm_australian": "warm_australian",
+    "australian": "warm_australian",
+    "aussie": "warm_australian",
+    "calm_british": "calm_british",
+    "british": "calm_british",
+    "uk": "calm_british",
+    "english": "calm_british",
+    "friendly_energetic": "friendly_energetic",
+    "energetic": "friendly_energetic",
+    "upbeat": "friendly_energetic",
+    "friendly": "friendly_energetic",
+    "studio_narrator": "studio_narrator",
+    "narrator": "studio_narrator",
+    "calm": "studio_narrator",
+    "relaxed": "studio_narrator",
+    "crisp_concise": "crisp_concise",
+    "crisp": "crisp_concise",
+    "concise": "crisp_concise",
+    "direct": "crisp_concise",
+}
+
+
+def _parse_voice_sound_attrs(attrs: dict[str, Any], current_cfg: dict[str, Any] | None = None) -> tuple[dict[str, Any], list[str]]:
+    """Normalize speed/style/tone/volume/voice/personality attributes into voice_settings updates + style rules."""
+    cfg = current_cfg or {}
+    upd: dict[str, Any] = {}
+    rules: list[str] = []
+
+    raw_sp = str(attrs.get("speed") or "").strip().lower()
+    if raw_sp:
+        cur_sp = float(cfg.get("speech_speed", 1.0) or 1.0)
+        if raw_sp in {"slower", "slow", "slow_down", "down", "decrease"}:
+            upd["speech_speed"] = round(max(0.80, min(1.30, cur_sp - 0.10)), 2)
+        elif raw_sp in {"much_slower", "very_slow"}:
+            upd["speech_speed"] = round(max(0.80, min(1.30, cur_sp - 0.18)), 2)
+        elif raw_sp in {"faster", "fast", "speed_up", "up", "increase"}:
+            upd["speech_speed"] = round(max(0.80, min(1.30, cur_sp + 0.10)), 2)
+        elif raw_sp in {"normal", "default", "reset", "standard"}:
+            upd["speech_speed"] = 1.0
+        else:
+            try:
+                num = float(raw_sp.rstrip("x%"))
+                if num > 10.0:
+                    num = num / 100.0
+                upd["speech_speed"] = round(max(0.80, min(1.30, num)), 2)
+            except (TypeError, ValueError):
+                pass
+
+    raw_style = str(attrs.get("style") or attrs.get("accent") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if raw_style:
+        mapped = _VOICE_STYLE_FUZZY_MAP.get(raw_style)
+        if not mapped:
+            for k_f, v_f in _VOICE_STYLE_FUZZY_MAP.items():
+                if k_f in raw_style:
+                    mapped = v_f
+                    break
+        if mapped:
+            upd["voice_style"] = mapped
+
+    raw_tone = str(attrs.get("tone") or attrs.get("direction") or attrs.get("custom_style") or "").strip()
+    if raw_tone:
+        if raw_tone.lower() in {"clear", "reset", "none", "default"}:
+            upd["custom_style_prompt"] = ""
+        else:
+            upd["custom_style_prompt"] = raw_tone[:280]
+
+    raw_vol = str(attrs.get("volume") or "").strip().lower()
+    if raw_vol:
+        cur_v = int(cfg.get("volume_percent", 100) or 100)
+        if raw_vol in {"quieter", "softer", "lower", "down"}:
+            upd["volume_percent"] = max(15, min(100, cur_v - 15))
+        elif raw_vol in {"louder", "higher", "up"}:
+            upd["volume_percent"] = max(15, min(100, cur_v + 15))
+        elif raw_vol in {"normal", "default", "full", "reset"}:
+            upd["volume_percent"] = 100
+        else:
+            try:
+                upd["volume_percent"] = max(0, min(100, int(float(raw_vol.rstrip("%")))))
+            except (TypeError, ValueError):
+                pass
+
+    raw_voice = str(attrs.get("voice") or "").strip()
+    if raw_voice:
+        from voice_service import _OPENAI_VOICE_IDS, _GEMINI_VOICE_IDS, _GROQ_VOICE_IDS, _DEEPGRAM_VOICE_IDS
+        vl = raw_voice.lower()
+        engine = str(cfg.get("tts_engine") or "auto").strip().lower()
+        if vl in {"male", "man", "guy"}:
+            if engine == "gemini":
+                upd["gemini_voice_name"] = "Puck"
+            elif engine == "groq":
+                upd["groq_voice_name"] = "austin"
+            elif engine == "deepgram":
+                upd["deepgram_voice_name"] = "flux-cole-en"
+            else:
+                upd["voice_name"] = "ash"
+                upd["gemini_voice_name"] = "Puck"
+        elif vl in {"female", "woman"}:
+            if engine == "gemini":
+                upd["gemini_voice_name"] = "Kore"
+            elif engine == "groq":
+                upd["groq_voice_name"] = "autumn"
+            elif engine == "deepgram":
+                upd["deepgram_voice_name"] = "flux-sienna-en"
+            else:
+                upd["voice_name"] = "coral"
+                upd["gemini_voice_name"] = "Kore"
+        elif vl in _GEMINI_VOICE_IDS:
+            upd["gemini_voice_name"] = _GEMINI_VOICE_IDS[vl]
+        elif vl in _OPENAI_VOICE_IDS:
+            upd["voice_name"] = _OPENAI_VOICE_IDS[vl]
+        elif vl in _GROQ_VOICE_IDS:
+            upd["groq_voice_name"] = _GROQ_VOICE_IDS[vl]
+        elif vl in _DEEPGRAM_VOICE_IDS:
+            upd["deepgram_voice_name"] = _DEEPGRAM_VOICE_IDS[vl]
+        else:
+            # Match partial Deepgram voice name (e.g. "cole" -> "flux-cole-en")
+            for dg_k, dg_v in _DEEPGRAM_VOICE_IDS.items():
+                if f"-{vl}-" in dg_k or dg_k.startswith(vl):
+                    upd["deepgram_voice_name"] = dg_v
+                    break
+
+    raw_rule = str(attrs.get("personality") or attrs.get("rule") or "").strip()
+    if raw_rule and len(raw_rule) >= 4:
+        rules.append(raw_rule[:220])
+
+    return upd, rules
+
+
+def parse_set_voice_sound_tags(
+    text: str,
+    current_cfg: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, Any], list[str]]:
+    """Extract and strip `[SET_VOICE_SOUND ...]` tags so the AI can live-adjust speed, style, tone, volume, and voice."""
+    raw = text or ""
+    merged_upd: dict[str, Any] = {}
+    collected_rules: list[str] = []
+
+    def _repl(match: re.Match[str]) -> str:
+        attrs_raw = match.group(1) or ""
+        parsed: dict[str, str] = {}
+        for m in _KV_ATTR_RE.finditer(attrs_raw):
+            k = (m.group(1) or m.group(3) or "").strip().lower()
+            v = (m.group(2) if m.group(1) else m.group(4)) or ""
+            if k:
+                parsed[k] = v.strip()
+        u, r = _parse_voice_sound_attrs(parsed, current_cfg=current_cfg)
+        merged_upd.update(u)
+        collected_rules.extend(r)
+        return ""
+
+    cleaned = _SET_VOICE_SOUND_TAG_RE.sub(_repl, raw)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    return cleaned, merged_upd, collected_rules
 
 
 def _strip_preset_identity_prefix(blueprint: str) -> str:
@@ -2066,6 +2226,26 @@ class VoiceCompanion:
             f"NAME CHANGE TOOL: If the user gives you (or another AI) a new name to go by (e.g. 'I want to call you John', 'call yourself Ash', or 'from now on you're Max'), "
             f"emit `[SET_AGENT_NAME provider=\"{eff_prov or 'auto'}\" name=\"NewName\"]` at the very end so Fairybread saves it permanently, and adopt the name naturally out loud.\n"
         )
+        _cur_tts_eng = str(v_cfg.get("tts_engine") or "auto").strip().lower()
+        _cur_spd = float(v_cfg.get("speech_speed", 1.0) or 1.0)
+        _cur_sty = str(v_cfg.get("voice_style") or "warm_american").strip()
+        _cur_vol = int(v_cfg.get("volume_percent", 100) or 100)
+        if _cur_tts_eng == "gemini":
+            _cur_vnm = str(v_cfg.get("gemini_voice_name") or "Kore")
+            _voice_menu = "Male: Puck (friendly), Charon (deep/calm), Fenrir (confident), Orus (steady) | Female: Kore (warm/clear), Aoede (expressive), Zephyr (bright), Leda (soft)"
+        elif _cur_tts_eng == "groq":
+            _cur_vnm = str(v_cfg.get("groq_voice_name") or "autumn")
+            _voice_menu = "Male: austin (natural), daniel (deep), troy (upbeat) | Female: autumn (warm), diana (clear), hannah (expressive)"
+        else:
+            _cur_vnm = str(v_cfg.get("voice_name") or "coral")
+            _voice_menu = "Male: ash (warm/grounded), ballad (expressive), verse (conversational), onyx (deep) | Female: coral (warm), sage (calm), nova (bright), shimmer (soft)"
+        _voice_sound_rule_active = (
+            f"VOICE & PERSONALITY SELF-CONTROL (Active TTS={_cur_tts_eng}, Voice={_cur_vnm}, Speed={_cur_spd:.2f}x, Style={_cur_sty}, Volume={_cur_vol}%):\n"
+            f"- You have DIRECT live control over how you sound and your conversational style. Understand ANY natural user phrasing — never say you are stuck on defaults.\n"
+            f"- Available voices for this engine: {_voice_menu}. Styles: warm_american, warm_australian, calm_british, friendly_energetic, studio_narrator, crisp_concise.\n"
+            f"- If the user asks for a different voice/gender (e.g. 'I'd prefer a male voice'), either offer 2–3 choices by name and character OR switch right away if they pick one or say 'just pick one'.\n"
+            f"- To change how you sound immediately, append `[SET_VOICE_SOUND speed=\"0.80..1.30|slower|faster|normal\" style=\"...\" tone=\"freeform vocal direction\" volume=\"0..100|quieter|louder\" voice=\"VoiceName\" personality=\"lasting style/humor rule\"]` (include only changing attributes; stripped before speaking).\n"
+        )
 
         _pick_name_directive = (
             "NAME PICKING DIRECTIVE: The user just asked you to pick a real human name for yourself. "
@@ -2104,6 +2284,7 @@ class VoiceCompanion:
                 f"{_sens_rule_active}"
                 f"{_tier_rule_active}"
                 f"{_name_rule_active}"
+                f"{_voice_sound_rule_active}"
             )
             prompt = (
                 f"{mem_block}"
@@ -2117,7 +2298,7 @@ class VoiceCompanion:
                 "- Reply in plain natural conversational sentences only (1-3 crisp spoken sentences, contractions okay).\n"
                 "- React to the user's last point or joke FIRST, then 'yes-and' / build on funny ideas or tangents naturally instead of giving clinical assistant replies.\n"
                 "- Zero false enthusiasm, zero 'great question', zero over-apologizing, zero customer-service sign-offs; ask at most one natural follow-up only when it genuinely moves the conversation forward.\n"
-                "- ZERO JSON, ZERO markdown, ZERO asterisks, ZERO bullet lists, ZERO URLs, ZERO code blocks, and ZERO [bracket tags] OTHER than optional trailing `[SAVE_MEMORY ...]`, `[SET_AGENT_NAME ...]`, `[MY_NAME: ...]`, `[SET_VOICE_SENSITIVITY ...]`, `[SET_MODEL_TIER ...]`, `[ADD_IGNORED_NOISE ...]`, `[ALWAYS_INCLUDE_WORD ...]`, `[REMOVE_IGNORED_NOISE ...]`, or `[ADD_VOICE_SUBMIT_PHRASE ...]`."
+                "- ZERO JSON, ZERO markdown, ZERO asterisks, ZERO bullet lists, ZERO URLs, ZERO code blocks, and ZERO [bracket tags] OTHER than optional trailing `[SAVE_MEMORY ...]`, `[SET_AGENT_NAME ...]`, `[MY_NAME: ...]`, `[SET_VOICE_SOUND ...]`, `[SET_VOICE_SENSITIVITY ...]`, `[SET_MODEL_TIER ...]`, `[ADD_IGNORED_NOISE ...]`, `[ALWAYS_INCLUDE_WORD ...]`, `[REMOVE_IGNORED_NOISE ...]`, or `[ADD_VOICE_SUBMIT_PHRASE ...]`."
             )
             # [VOICE_SPEEDUP_v0.96j] Stream LLM chunks through _IncrementalSentenceBuffer when on_sentence_ready is provided.
             # Revert note: set _sent_buf = None to disable streaming sentence dispatch.
@@ -2170,11 +2351,31 @@ class VoiceCompanion:
                 name_tags.append({"provider": (pname if pname and pname != "fallback" else eff_prov), "given_name": picked_nm})
             stripped_txt, sens_tags, noise_tags = parse_voice_sensitivity_and_noise_tags(stripped_txt)
             stripped_txt, tier_tags = parse_set_model_tier_tags(stripped_txt)
+            stripped_txt, sound_upd, sound_rules = parse_set_voice_sound_tags(stripped_txt, current_cfg=v_cfg)
             applied_names = list(_pre_applied_names) + self._persist_agent_name_updates(
                 name_tags,
                 default_provider=(pname if pname and pname != "fallback" else eff_prov),
             )
             applied_voice_cfg = self._persist_voice_sensitivity_and_noise_updates(sens_tags, noise_tags)
+            if sound_upd:
+                from voice_service import save_voice_settings, set_live_volume
+                save_voice_settings(sound_upd, config_path=self.config_path)
+                if "volume_percent" in sound_upd:
+                    try:
+                        set_live_volume(int(sound_upd["volume_percent"]), config_path=self.config_path)
+                    except Exception:
+                        pass
+                if "voice_name" in sound_upd:
+                    eff_voice = str(sound_upd["voice_name"])
+                elif "gemini_voice_name" in sound_upd:
+                    eff_voice = str(sound_upd["gemini_voice_name"])
+                applied_voice_cfg.update(sound_upd)
+            if sound_rules:
+                try:
+                    for sr_txt in sound_rules:
+                        save_standing_rule(sr_txt, db_path=memory_db_path)
+                except Exception:
+                    pass
             if tier_tags:
                 from voice_service import save_voice_settings
                 for t_upd in tier_tags:
@@ -2270,7 +2471,8 @@ class VoiceCompanion:
             + f"- Voice Customization in Natural Language (Sensitivity: {cur_sens}%, Ignore noises: {cur_ign}, Show skipped words in red strikethrough: {cur_show_skipped}): Keep `action=\"chat\"` and set `\"set_voice_sensitivity\"` (with optional `level`, `ignore_fillers`, `highlight_fillers`, `barge_in`, `silence_ms`), `\"add_ignored_noise\": \"phrase\"`, and/or `\"always_include_word\": \"word or phrase\"` (use this whenever the user says a struck-out/skipped word or phrase was a mistake or shouldn't be skipped, including referring to the recent skipped words above). Confirm naturally out loud.\n"
             + f"- Custom AI Name: If the user gives you (or another AI) a name to go by (e.g. 'call yourself Ash' or 'your name is Max'), set optional "
             f'`"set_agent_name": {{"provider": "{eff_prov or "auto"}", "name": "NewName"}}` in the JSON (keeping `action="chat"`) and adopt it naturally in `spoken_reply`.\n'
-            "1. 'chat': Casual talk, debate, roleplay, follow-up banter, quick questions, memory recalls/saves, brainstorming, or simple explanations you can answer directly right now (even if the background crew is BUSY).\n"
+            + _voice_sound_rule_active
+            + "1. 'chat': Casual talk, debate, roleplay, follow-up banter, quick questions, memory recalls/saves, brainstorming, or simple explanations you can answer directly right now (even if the background crew is BUSY).\n"
             "2. 'delegate': Complex or heavy work suited to Fairybread's multi-AI team — generating/drawing images, editing/debugging/patching code, deep research, multi-AI comparisons, reading files/emails. "
             "Put a clean self-contained prompt in 'delegated_task', and in 'spoken_reply' give a warm 1-2 sentence handoff letting them know the team started in the background (or queued it if already busy) and they can keep talking with you.\n"
             "3. 'steer': ONLY when BACKGROUND CREW STATUS is BUSY and the user is adjusting, redirecting, or adding constraints to the currently running background task. Put the instruction in 'steer_note' and confirm warmly in 'spoken_reply'.\n"
@@ -2436,6 +2638,31 @@ class VoiceCompanion:
         if aiw_items:
             json_sens_updates.append({"_always_included_words": aiw_items})
         applied_json_voice_cfg = self._persist_voice_sensitivity_and_noise_updates(json_sens_updates, json_noise_updates)
+        spoken_reply_clean, sound_upd_j, sound_rules_j = parse_set_voice_sound_tags(str(obj.get("spoken_reply") or ""), current_cfg=v_cfg)
+        raw_svsound = obj.get("set_voice_sound")
+        if isinstance(raw_svsound, dict):
+            u_j, r_j = _parse_voice_sound_attrs(raw_svsound, current_cfg=v_cfg)
+            sound_upd_j.update(u_j)
+            sound_rules_j.extend(r_j)
+        if sound_upd_j:
+            from voice_service import save_voice_settings, set_live_volume
+            save_voice_settings(sound_upd_j, config_path=self.config_path)
+            if "volume_percent" in sound_upd_j:
+                try:
+                    set_live_volume(int(sound_upd_j["volume_percent"]), config_path=self.config_path)
+                except Exception:
+                    pass
+            if "voice_name" in sound_upd_j:
+                eff_voice = str(sound_upd_j["voice_name"])
+            elif "gemini_voice_name" in sound_upd_j:
+                eff_voice = str(sound_upd_j["gemini_voice_name"])
+            applied_json_voice_cfg.update(sound_upd_j)
+        if sound_rules_j:
+            try:
+                for sr_txt in sound_rules_j:
+                    save_standing_rule(sr_txt, db_path=memory_db_path)
+            except Exception:
+                pass
         raw_smt = obj.get("set_model_tier")
         if isinstance(raw_smt, dict):
             _, p_t = parse_set_model_tier_tags(

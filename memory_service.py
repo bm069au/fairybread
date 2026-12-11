@@ -297,7 +297,7 @@ def get_default_memory_db_path() -> Path:
         from palace_config import get_palace_data_root
         base = get_palace_data_root()
     except Exception:
-        base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Palace"
+        base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Fairybread" / "mempalace"
     base.mkdir(parents=True, exist_ok=True)
     return base / "memory.db"
 

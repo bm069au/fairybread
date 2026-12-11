@@ -39,22 +39,23 @@ class SessionStore:
         self._deleted_session_ids: set[str] = set()
         self._deleted_project_ids: set[str] = set()
         self.index_path = self.root / 'conversations.json'
-        if self.index_path.exists():
-            self.data = json.loads(self.index_path.read_text(encoding='utf-8-sig'))
-            self._validate()
-        else:
-            self.data = {
-                'selected': None,
-                'selected_project': None,
-                'projects': [],
-                'sessions': [],
-            }
-            if (self.root / 'session_context.jsonl').exists():
-                self.data['sessions'].append({'id': 'legacy', 'title': 'Earlier Palace conversation', 'project_id': None})
-                self.data['selected'] = 'legacy'
+        with _get_index_path_lock(self.index_path):
+            if self.index_path.exists():
+                self.data = json.loads(self.index_path.read_text(encoding='utf-8-sig'))
+                self._validate()
             else:
-                self._add()
-            self.save()
+                self.data = {
+                    'selected': None,
+                    'selected_project': None,
+                    'projects': [],
+                    'sessions': [],
+                }
+                if (self.root / 'session_context.jsonl').exists():
+                    self.data['sessions'].append({'id': 'legacy', 'title': 'Earlier Palace conversation', 'project_id': None})
+                    self.data['selected'] = 'legacy'
+                else:
+                    self._add()
+                self.save()
 
     @staticmethod
     def _is_hex32(value: str) -> bool:
@@ -121,41 +122,45 @@ class SessionStore:
         return self.data['selected']
 
     def sessions_for_project(self, project_id: str | None = None) -> list[dict]:
-        if project_id is None:
-            return list(self.sessions)
-        return [
-            item for item in self.sessions
-            if item.get('project_id') == project_id
-        ]
+        with self._lock:
+            if project_id is None:
+                return list(self.sessions)
+            return [
+                item for item in self.sessions
+                if item.get('project_id') == project_id
+            ]
 
     def pinned_sessions(self) -> list[dict]:
-        return [
-            item for item in self.sessions
-            if bool(item.get('pinned', False))
-        ]
+        with self._lock:
+            return [
+                item for item in self.sessions
+                if bool(item.get('pinned', False))
+            ]
 
     def toggle_pin(self, session_id: str) -> bool:
-        for item in self.sessions:
-            if item['id'] == session_id:
-                new_state = not bool(item.get('pinned', False))
-                item['pinned'] = new_state
-                self.save()
-                return new_state
-        raise ValueError('Unknown conversation.')
+        with self._lock:
+            for item in self.sessions:
+                if item['id'] == session_id:
+                    new_state = not bool(item.get('pinned', False))
+                    item['pinned'] = new_state
+                    self.save()
+                    return new_state
+            raise ValueError('Unknown conversation.')
 
     def create_project(self, name: str, folder: str | None = None) -> str:
         clean_name = ' '.join((name or '').split())[:65]
         if not clean_name:
             raise ValueError('Enter a project name.')
-        project_id = uuid4().hex
-        proj_entry: dict = {'id': project_id, 'name': clean_name}
-        if folder:
-            proj_entry['folder'] = self._validate_folder_path(folder)
-        self.projects.insert(0, proj_entry)
-        self.data['selected_project'] = project_id
-        self._add(project_id=project_id)
-        self.save()
-        return project_id
+        with self._lock:
+            project_id = uuid4().hex
+            proj_entry: dict = {'id': project_id, 'name': clean_name}
+            if folder:
+                proj_entry['folder'] = self._validate_folder_path(folder)
+            self.projects.insert(0, proj_entry)
+            self.data['selected_project'] = project_id
+            self._add(project_id=project_id)
+            self.save()
+            return project_id
 
     @staticmethod
     def _validate_folder_path(folder_path: str) -> str:

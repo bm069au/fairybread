@@ -122,7 +122,7 @@ def _legacy_kwargs(generate: Callable[..., Any], values: dict[str, Any]) -> dict
     return {
         name: value
         for name, value in values.items()
-        if value and (
+        if (value or isinstance(value, bool) or (isinstance(value, (int, float)) and value == 0)) and (
             (name in params and params[name].kind in (
                 inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY
             ))
@@ -566,8 +566,17 @@ class ProviderDispatcher:
                     seat.stop("operator_cancelled")
                 if seat.stopped.is_set() or handle.is_fenced():
                     return iter(())
+                call_opts = dict(options)
+                if "disable_cache_writes" in call_opts:
+                    try:
+                        _gs_params = inspect.signature(provider.generate_stream).parameters
+                        _gs_vk = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _gs_params.values())
+                        if not (_gs_vk or "disable_cache_writes" in _gs_params):
+                            call_opts.pop("disable_cache_writes", None)
+                    except (TypeError, ValueError):
+                        call_opts.pop("disable_cache_writes", None)
                 return provider.generate_stream(
-                    prompt, **options, model_override=route.override,
+                    prompt, **call_opts, model_override=route.override,
                     abort_handle=handle, timeout_policy=policy,
                 )
 
@@ -946,6 +955,7 @@ class ProviderDispatcher:
         on_heartbeat: Callable[[], None] | None = None,
         heartbeat_enabled: bool = True,
         heartbeat_interval_sec: float = 15.0,
+        disable_cache_writes: bool = False,
         _seat: _Seat | None = None,
         _round: _Round | None = None,
         _ceiling: float = 0.0,
@@ -970,11 +980,13 @@ class ProviderDispatcher:
                 seat.started_at = time.monotonic()
                 seat.legacy = not streaming
             override = _resolve_override(name, provider, model_override)
-            options = {
+            options: dict[str, Any] = {
                 "images": images,
                 "system_prompt": system_prompt or "",
                 "history_messages": history_messages,
             }
+            if disable_cache_writes:
+                options["disable_cache_writes"] = True
             if streaming:
                 effective = _strip_duplicate_inline_history(prompt) if history_messages else prompt
                 result = self._stream_seat(
@@ -1024,6 +1036,7 @@ class ProviderDispatcher:
         hard_floor_tick: int = 1,
         required_domains: tuple[str, ...] = (),
         on_telemetry: Callable[[dict[str, Any]], None] | None = None,
+        disable_cache_writes: bool = False,
     ) -> dict[str, ProviderResult]:
         names = list(dict.fromkeys(self.registry.names() if provider_names is None else provider_names))
         if not names or _cancelled(cancel_event):
@@ -1093,6 +1106,7 @@ class ProviderDispatcher:
                     images, system_prompt=system_prompt, history_messages=history_messages,
                     model_override=(model_overrides or {}).get(name),
                     heartbeat_enabled=heartbeat_enabled, heartbeat_interval_sec=heartbeat_interval_sec,
+                    disable_cache_writes=disable_cache_writes,
                     _seat=seat, _round=ctx, _ceiling=ceilings[name],
                 )
                 futures[future] = seat

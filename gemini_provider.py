@@ -272,6 +272,7 @@ class GeminiProvider(AIProvider):
             ("thinking_tokens", "thoughts_token_count"),
             ("total_tokens", "total_token_count"),
             ("cached_input_tokens", "cached_content_token_count"),
+            ("cache_creation_input_tokens", "cache_creation_input_tokens"),
         ):
             value = _get(metadata, field)
             if value is not None:
@@ -403,6 +404,7 @@ class GeminiProvider(AIProvider):
         model_override=None,
         abort_handle=None,
         timeout_policy=None,
+        disable_cache_writes: bool = False,
     ) -> Iterator[StreamEvent]:
         # StreamRunner enforces timeout_policy, not a per-read SDK timer.
         handle = abort_handle if abort_handle is not None else AttemptAbortHandle(
@@ -413,32 +415,56 @@ class GeminiProvider(AIProvider):
         model = (model_override or "").strip() or self.model
         system, _, effective_prompt, _ = self._context(prompt, system_prompt, history_messages)
         parts = self._image_parts(images, events)
+        use_cache_off = bool(disable_cache_writes) and model.strip().lower().startswith("gemini-4")
 
-        try:
-            events.check()
-            with ExitStack() as stack:
-                http = stack.enter_context(create_monitored_httpx_client(
-                    abort_handle=handle,
-                    on_headers=events.on_headers,
-                    on_wire_bytes=events.on_wire_bytes,
-                    connect_timeout=self.handshake_timeout,
-                ))
-                # Gemini counts the original request as attempt 1.
-                options = types.HttpOptions(
-                    httpx_client=http, retry_options=types.HttpRetryOptions(attempts=1)
+        for _cache_retry in range(2):
+            saw_any_event = False
+            try:
+                events.check()
+                with ExitStack() as stack:
+                    http = stack.enter_context(create_monitored_httpx_client(
+                        abort_handle=handle,
+                        on_headers=events.on_headers,
+                        on_wire_bytes=events.on_wire_bytes,
+                        connect_timeout=self.handshake_timeout,
+                    ))
+                    # Gemini counts the original request as attempt 1.
+                    # Merge cacheControl into the EXISTING per-request HttpOptions so monitored httpx_client is preserved.
+                    http_kw: dict[str, Any] = {
+                        "httpx_client": http,
+                        "retry_options": types.HttpRetryOptions(attempts=1),
+                    }
+                    if use_cache_off:
+                        http_kw["extra_body"] = {"cacheControl": {"mode": "OFF"}}
+                    options = types.HttpOptions(**http_kw)
+                    client = genai.Client(api_key=self.api_key, http_options=options)
+                    close = getattr(client, "close", None)
+                    if callable(close):
+                        stack.callback(close)
+                    for ev in self._stream_content(
+                        client, model, system, effective_prompt, parts, events
+                    ):
+                        saw_any_event = True
+                        yield ev
+                    return
+            except Exception as exc:
+                events.check()
+                err_l = str(exc).lower()
+                is_cache_ctrl_reject = (
+                    use_cache_off
+                    and _cache_retry == 0
+                    and not saw_any_event
+                    and ("400" in err_l or getattr(exc, "code", None) == 400 or getattr(exc, "status_code", None) == 400)
+                    and ("cachecontrol" in err_l or "cache_control" in err_l)
                 )
-                client = genai.Client(api_key=self.api_key, http_options=options)
-                close = getattr(client, "close", None)
-                if callable(close):
-                    stack.callback(close)
-                yield from self._stream_content(
-                    client, model, system, effective_prompt, parts, events
-                )
-        except Exception:
-            events.check()
-            yield from events.drain()
-            events.check()
-            raise
+                if is_cache_ctrl_reject:
+                    for _ in events.drain():
+                        pass
+                    use_cache_off = False
+                    continue
+                yield from events.drain()
+                events.check()
+                raise
 
     def generate(
         self,
@@ -449,6 +475,7 @@ class GeminiProvider(AIProvider):
         history_messages: list[dict[str, str]] | None = None,
         model_override: str | None = None,
         on_activity=None,
+        disable_cache_writes: bool = False,
     ) -> ProviderResponse:
         model = (model_override or "").strip() or self.model
         system, prefix, effective_prompt, estimate = self._context(
@@ -468,6 +495,7 @@ class GeminiProvider(AIProvider):
                 prompt, images=images, system_prompt=system_prompt,
                 history_messages=history_messages, model_override=model,
                 abort_handle=handle, timeout_policy=policy,
+                disable_cache_writes=disable_cache_writes,
             )
             with ExitStack() as stack:
                 stack.callback(source.close)
@@ -506,8 +534,16 @@ class GeminiProvider(AIProvider):
             )
             in_tok = estimated_in if in_tok is None else in_tok
             out_tok = estimated_out if out_tok is None else out_tok
+        cached_in_tok = int(outcome.usage.get("cached_input_tokens") or 0)
+        cache_create_tok = int(outcome.usage.get("cache_creation_input_tokens") or 0)
         return ProviderResponse(
-            text=text, model=actual_model, provider="gemini", input_tokens=in_tok, output_tokens=out_tok
+            text=text,
+            model=actual_model,
+            provider="gemini",
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cached_input_tokens=cached_in_tok,
+            cache_creation_input_tokens=cache_create_tok,
         )
 
     def _generate_blocking_mock(

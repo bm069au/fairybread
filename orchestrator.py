@@ -2153,9 +2153,15 @@ Rules:
         if not judge_prov:
             return True, "no_judge"
         try:
+            _q_clean = str(question or "").strip()
+            if len(_q_clean) > 700:
+                return True, "long_question_run_round2"
+            _cleaned_ans = [(str(p), str(txt or "").strip()) for p, txt in list(round1_answers.items())]
+            if any(len(a) > 1800 for _, a in _cleaned_ans):
+                return True, "long_answers_run_round2"
             ans_block = "\n\n".join(
-                f"[{str(p).upper()}]:\n{str(txt or '').strip()[:850]}"
-                for p, txt in list(round1_answers.items())
+                f"[{p.upper()}]:\n{a}"
+                for p, a in _cleaned_ans
             )
             judge_prompt = (
                 "You are a fast deliberation gate. Given the USER QUESTION and ROUND-1 AI ANSWERS below, "
@@ -2164,7 +2170,7 @@ Rules:
                 "neither refused/hedged due to missing evidence, and there is no meaningful contradiction or high-stakes ambiguity.\n"
                 "Set need_round2=true if there is any conflict, disagreement, partial refusal, code/security nuance, or multi-angle tradeoff worth debating.\n"
                 'Respond ONLY with valid JSON: {"need_round2": true|false, "reason": "max 10 words"}\n\n'
-                f"USER QUESTION:\n{str(question or '').strip()[:500]}\n\n"
+                f"USER QUESTION:\n{_q_clean}\n\n"
                 f"ROUND-1 AI ANSWERS:\n{ans_block}"
             )
             sig = inspect.signature(self.dispatcher.dispatch)
@@ -4093,6 +4099,10 @@ Instructions:
                 kw["health_registry"] = _health_reg
             if _supports("stage"):
                 kw["stage"] = "round1"
+            # Opt out of Gemini 4 paid cache writes ONLY on genuine ephemeral / No-History turns
+            # (all normal multi-turn chats & recurring rubric helpers keep caching ON for 95% read discounts).
+            if _supports("disable_cache_writes") and (not include_context) and (save_to_context is False):
+                kw["disable_cache_writes"] = True
 
             # When mixing vision & text-only providers (e.g. vision_relay_squad), strip raw images for blind providers
             _t_provs = list(target_providers) if target_providers else []
