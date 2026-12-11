@@ -717,6 +717,7 @@ class SQLiteMemoryIndex:
         wing: str | None = None,
         limit: int = 100,
         include_inactive: bool = False,
+        memory_type: str | None = None,
     ) -> list[dict[str, Any]]:
         with self._connect() as conn:
             clauses: list[str] = []
@@ -726,6 +727,9 @@ class SQLiteMemoryIndex:
             if wing:
                 clauses.append("wing = ?")
                 params.append(wing)
+            if memory_type:
+                clauses.append("memory_type = ?")
+                params.append(memory_type)
             where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
             params.append(limit)
             rows = conn.execute(
@@ -1612,7 +1616,7 @@ def auto_evolve_user_profile_from_turn(
 ) -> list[dict[str, str]]:
     """Zero-latency background profile extractor with Council Verbatim-Evidence Anti-Hallucination Gate."""
     clean_msg = (user_message or "").strip()
-    if len(clean_msg) < 18:
+    if len(clean_msg) < 8:
         return []
     lower_msg = clean_msg.lower()
     personal_signals = (
@@ -1621,8 +1625,16 @@ def auto_evolve_user_profile_from_turn(
         "talk ", "tone", "grammar", "line spacing", "friendly", "warm", "banter", "address", "call me",
         "christian", "muslim", "islam", "jesus", "allah", "god", "church", "mosque", "bible", "quran",
         "faith", "religion", "spiritual", "belief", "pray",
+        # Natural style, rule, preference, and relationship triggers (ChatGPT bio-tool parity)
+        "be funnier", "less formal", "more casual", "more formal", "no bullet", "stop using",
+        "don't ", "dont ", "from now on", "remember", "hate ", "love ", "enjoy ",
+        "brief", "concise", "direct", "honest", "flatter", "nickname", "humor", "humour",
     )
     if not any(sig in lower_msg for sig in personal_signals):
+        return []
+    if len(clean_msg) < 18 and not any(
+        s in lower_msg for s in ("be funnier", "less formal", "more casual", "call me", "no bullet", "brief", "concise", "remember", "never ", "always ")
+    ):
         return []
 
     try:
@@ -1719,6 +1731,18 @@ def auto_evolve_user_profile_from_turn(
         cat = _normalize_profile_category(str(it.get("category") or "Overview"), fact)
         # Verbatim Evidence Gate: quote must actually appear in the user's message
         if not fact or not ev or len(ev) < 5 or ev.lower() not in lower_msg:
+            continue
+        # Support Gate: prevent unrelated verbatim quotes from poisoning the durable profile
+        _ev_stop = {
+            "you", "your", "yours", "the", "a", "an", "and", "or", "to", "of",
+            "in", "on", "for", "with", "is", "are", "am", "be", "been", "being",
+            "it", "this", "that", "these", "those", "me", "my", "we", "our",
+            "they", "their", "he", "she", "his", "her", "them", "from", "at", "as",
+            "by", "about", "like", "prefer", "always", "never", "user",
+        }
+        _fact_toks = {w for w in re.findall(r"[a-z]{3,}", fact.lower()) if w not in _ev_stop}
+        _ev_toks = {w for w in re.findall(r"[a-z]{3,}", ev.lower()) if w not in _ev_stop}
+        if _fact_toks and (len(_fact_toks & _ev_toks) / len(_fact_toks)) < 0.45:
             continue
         if fact.lower() in updated_summary.lower():
             continue
@@ -2338,3 +2362,80 @@ def extract_and_save_memory_tags(
         except Exception:
             pass
     return cleaned, saved
+
+
+_STANDING_RULE_CONFLICT_PAIRS: tuple[tuple[str, str], ...] = (
+    ("casual", "polished and professional"),
+    ("brief, direct, and concise", "deeper, more thorough"),
+)
+
+
+def save_standing_rule(
+    rule_text: str,
+    db_path: Path | None = None,
+    *,
+    source: str = "natural_language",
+) -> bool:
+    """Persist a user standing style/behavior rule in memory.db with dedupe & contradiction cleanup."""
+    clean = re.sub(r"\s+", " ", str(rule_text or "")).strip()
+    if not clean or len(clean) < 5:
+        return False
+    target_db = Path(db_path) if db_path is not None else get_default_memory_db_path()
+    try:
+        idx = SQLiteMemoryIndex(db_path=target_db)
+        existing = idx.list_memories(wing="user_profile", memory_type="standing_rule", limit=200)
+        clean_low = clean.lower()
+        conflict_ids: list[str] = []
+        for row in existing:
+            body_low = str(row.get("body") or row.get("summary") or "").strip().lower()
+            if body_low == clean_low:
+                return False  # Already saved (case-insensitive dedupe)
+            for a_tok, b_tok in _STANDING_RULE_CONFLICT_PAIRS:
+                if (a_tok in clean_low and b_tok in body_low) or (b_tok in clean_low and a_tok in body_low):
+                    rid = row.get("id")
+                    if rid:
+                        conflict_ids.append(str(rid))
+        # Save the new rule FIRST so a failed write never leaves the user with neither rule
+        new_id = idx.upsert(
+            summary=clean[:120],
+            body=clean,
+            wing="user_profile",
+            room="standing_rules",
+            project="",
+            memory_type="standing_rule",
+            visibility="private",
+            source={"kind": source},
+        )
+        for rid in conflict_ids:
+            if str(rid) != str(new_id):
+                try:
+                    idx.delete_memory(rid)
+                except Exception:
+                    pass
+        return True
+    except Exception:
+        return False
+
+
+def load_standing_rules(
+    db_path: Path | None = None,
+    *,
+    limit: int = 15,
+) -> list[str]:
+    """Load active user standing style/behavior rules from memory.db (newest first, deduped)."""
+    target_db = Path(db_path) if db_path is not None else get_default_memory_db_path()
+    if not target_db.exists():
+        return []
+    try:
+        idx = SQLiteMemoryIndex(db_path=target_db)
+        rows = idx.list_memories(wing="user_profile", memory_type="standing_rule", limit=limit)
+        out: list[str] = []
+        seen: set[str] = set()
+        for row in rows:
+            txt = str(row.get("body") or row.get("summary") or "").strip()
+            if txt and txt.lower() not in seen:
+                out.append(txt)
+                seen.add(txt.lower())
+        return out
+    except Exception:
+        return []

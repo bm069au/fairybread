@@ -311,7 +311,11 @@ def prepare_image_bytes_for_vision_api(
             qbuf.close()
     except Exception:
         pass
-    return p.read_bytes(), default_mime
+    if sz <= max_bytes:
+        return p.read_bytes(), default_mime
+    raise ValueError(
+        f"Image {p.name} ({sz:,} bytes) could not be compressed below the {max_bytes:,} byte transport limit."
+    )
 
 
 def _lookup_cached_ocr_by_sha256(sha256: str, memory_service=None) -> tuple[str, str]:

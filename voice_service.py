@@ -12,6 +12,7 @@ import json
 import math
 import os
 from pathlib import Path
+import queue
 import re
 import struct
 import subprocess
@@ -2644,8 +2645,10 @@ class LiveAudioSession:
             min_bytes = int(self._sample_rate * 2 * 0.30)
             utt_dur_sec = len(self._pcm_buffer) / float(max(1, self._sample_rate * 2))
             speech_elapsed_sec = (now - self._speech_onset_ts) if self._speech_onset_ts > 0.0 else utt_dur_sec
-            eff_timeout_ms = self._silence_timeout_ms + (220 if 1.1 <= utt_dur_sec <= 5.5 else 0)
-            if speech_elapsed_sec >= 14.0 and len(self._pcm_buffer) >= min_bytes:
+            # Keep +250ms silence cushion for all utterances >= 1.1s (previously dropped off after 5.5s,
+            # clipping longer multi-clause sentences), and raise wall-clock cap so TTS pauses don't chop short speech.
+            eff_timeout_ms = self._silence_timeout_ms + (250 if utt_dur_sec >= 1.1 else 0)
+            if (utt_dur_sec >= 25.0 or speech_elapsed_sec >= 30.0) and len(self._pcm_buffer) >= min_bytes:
                 _log_voice_diagnostic(
                     f"Flushed max duration ({speech_elapsed_sec:.2f}s, dur={utt_dur_sec:.2f}s, {len(self._pcm_buffer)}B)"
                 )
@@ -4359,6 +4362,60 @@ def _build_tts_candidate_order(
     return order
 
 
+def resolve_effective_voice_override(
+    cfg: dict[str, Any],
+    *,
+    voice_override: str = "",
+    persona_id: str = "",
+    provider_id: str = "",
+    config_path: Path = CONFIG_PATH,
+) -> tuple[str, str]:
+    """[VOICE_SPEEDUP_v0.96j] Strict 4-step voice resolution chain so Ash/Max never flip gender across turns.
+    Order: 1. explicit_override -> 2. provider_attr -> 3. session_slot (solo only) -> 4. global_default.
+    Returns (resolved_voice_hint, source_label).
+    Revert note: return ((voice_override or "").strip(), "explicit_override" if voice_override else "global_default").
+    """
+    ov = (voice_override or "").strip()
+    if ov:
+        return ov, "explicit_override"
+    prov = (provider_id or "").strip().lower()
+    if prov and prov not in {"auto", "local", "fallback", "injected"}:
+        try:
+            from palace_config import get_provider_attribution
+            p_attr = get_provider_attribution(prov, config_path=config_path) or {}
+            p_voice = str(p_attr.get("voice_name") or "").strip()
+            if p_voice:
+                return p_voice, f"provider_attr:{prov}"
+        except Exception:
+            pass
+    if not bool(cfg.get("multi_ai_voice_enabled", False)):
+        slots = cfg.get("voice_cast_slots") or []
+        if slots and isinstance(slots[0], dict):
+            s0_voice = str(slots[0].get("voice_name") or "").strip()
+            if s0_voice:
+                return s0_voice, "session_slot:0"
+    pid = (persona_id or "").strip()
+    if pid:
+        try:
+            personas = load_voice_personas(config_path) or {}
+            p_meta = personas.get(pid) or {}
+            hints = p_meta.get("voice_hints") or {}
+            eng = str(cfg.get("tts_engine") or "auto").strip().lower()
+            p_voice = str(hints.get(eng) or hints.get("openai") or p_meta.get("voice_name") or "").strip()
+            if p_voice:
+                return p_voice, f"persona:{pid}"
+        except Exception:
+            pass
+    return "", "global_default"
+
+
+def bump_voice_epoch() -> int:
+    """[VOICE_SPEEDUP_v0.96j] Advance speech generation epoch & cancel stale in-flight TTS chunks on voice/persona switch."""
+    stop_speaking()
+    with _TTS_LOCK:
+        return int(_SPEECH_GEN)
+
+
 def speak_agent_response(
     text: str,
     *,
@@ -4366,6 +4423,7 @@ def speak_agent_response(
     credential_store: CredentialStore | None = None,
     voice_override: str = "",
     persona_id: str = "",
+    provider_id: str = "",
     on_engine_status: Callable[[str], None] | None = None,
     on_finished: Callable[[], None] | None = None,
     on_speech_meta: Callable[[dict[str, Any]], None] | None = None,
@@ -4404,7 +4462,13 @@ def speak_agent_response(
     deepgram_expressivity = _clamp_deepgram_expressivity(cfg.get("deepgram_expressivity", 0))
     system_voice = str(cfg.get("system_voice_name") or "System Default").strip()
 
-    ov_clean = (voice_override or "").strip()
+    ov_clean, voice_source = resolve_effective_voice_override(
+        cfg,
+        voice_override=voice_override,
+        persona_id=persona_id,
+        provider_id=provider_id,
+        config_path=config_path,
+    )
     if ov_clean:
         ov_oai = resolve_slot_tts_voice("openai", ov_clean, cfg, persona_id=persona_id)
         if ov_oai:
@@ -4434,7 +4498,11 @@ def speak_agent_response(
         errors: list[str] = []
         vol_getter = lambda _cfg_p=config_path: get_live_volume(_cfg_p)
         try:
-            chunks = split_text_for_streaming_tts(spoken)
+            # [VOICE_SPEEDUP_v0.96j] Keep short replies (<= 380 chars) as a single unified TTS request
+            # instead of splitting at first_chunk_max=110 so generative neural voices (flux-*, gpt-realtime-2.1-mini)
+            # don't drift in pitch/gender across tiny stateless chunks.
+            # Revert note: replace with `chunks = split_text_for_streaming_tts(spoken)`.
+            chunks = [spoken] if len(spoken) <= 380 else split_text_for_streaming_tts(spoken)
             if not chunks:
                 return
 
@@ -4867,9 +4935,12 @@ def speak_agent_response(
                             model_tag = f"deepgram:{deepgram_voice}"
                             cand_sr = 24000
                         v_short = v_disp.split("—", 1)[0].strip() if "—" in v_disp else v_disp
-                        for ch_txt in chunks:
+                        for _c_idx, ch_txt in enumerate(chunks):
                             if cancel_ev.is_set():
                                 break
+                            _log_voice_diagnostic(
+                                f"[VOICE_STABILITY] TTS chunk {_c_idx + 1}/{len(chunks)} [gen={gen_token}] via {model_tag} ({v_short}) [source={voice_source}]"
+                            )
                             if candidate == "cartesia":
                                 gen_pcm = _stream_cartesia_pcm(ch_txt, api_key=ext_key, voice_id=cartesia_vid, speed=speed, cancel_event=cancel_ev)
                             elif candidate == "elevenlabs":
@@ -4985,6 +5056,335 @@ def speak_agent_response(
 
     threading.Thread(target=_run_playback, daemon=True, name="FairybreadVoicePlayback").start()
     return True
+
+
+# [VOICE_SPEEDUP_v0.96j] Sentence-by-sentence streaming TTS queue so audio playback starts as soon as
+# sentence 1 finishes streaming from the LLM, overlapping TTS synthesis with LLM generation of sentences 2+.
+# Supports streaming PCM engines (deepgram, openai, cartesia, elevenlabs); returns None for other engines
+# so the caller cleanly falls back to speak_agent_response().
+# Revert note: make start_streaming_speech() return None unconditionally (or remove its call in palace_gui.py).
+class StreamingSpeechQueue:
+    """Thread-safe streaming TTS player consuming sentences incrementally from a live LLM stream."""
+
+    def __init__(
+        self,
+        *,
+        candidate: str,
+        api_key: str,
+        config_path: Path,
+        gen_token: int,
+        cancel_ev: threading.Event,
+        speed: float,
+        style_instr: str,
+        voice_name: str,
+        deepgram_voice: str,
+        deepgram_expressivity: int,
+        cartesia_vid: str,
+        eleven_vid: str,
+        on_speech_meta: Callable[[dict[str, Any]], None] | None = None,
+        on_finished: Callable[[], None] | None = None,
+    ) -> None:
+        self.candidate = candidate
+        self._api_key = api_key
+        self._config_path = config_path
+        self._gen_token = gen_token
+        self._cancel_ev = cancel_ev
+        self._speed = speed
+        self._style_instr = style_instr
+        self._voice_name = voice_name
+        self._deepgram_voice = deepgram_voice
+        self._deepgram_expressivity = deepgram_expressivity
+        self._cartesia_vid = cartesia_vid
+        self._eleven_vid = eleven_vid
+        self._on_speech_meta = on_speech_meta
+        self._on_finished = on_finished
+        self._q: queue.Queue[str | None] = queue.Queue()
+        self._pushed_count = 0
+        self._played_any = False
+        self._failed = False
+        self._first_audio_mono: float = 0.0
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(
+            target=self._run,
+            daemon=True,
+            name="FairybreadStreamingVoicePlayback",
+        )
+        self._thread.start()
+
+    @property
+    def pushed_count(self) -> int:
+        return self._pushed_count
+
+    @property
+    def played_any(self) -> bool:
+        return self._played_any
+
+    @property
+    def failed(self) -> bool:
+        return self._failed
+
+    @property
+    def first_audio_mono(self) -> float:
+        return self._first_audio_mono
+
+    def push(self, sentence: str) -> None:
+        clean = clean_text_for_speech(sentence)
+        if not clean or self._cancel_ev.is_set() or self._failed:
+            return
+        with self._lock:
+            self._pushed_count += 1
+        self._q.put(clean)
+
+    def finish(self) -> None:
+        self._q.put(None)
+
+    def cancel(self) -> None:
+        self._cancel_ev.set()
+        self._q.put(None)
+
+    def _run(self) -> None:
+        global _TTS_SPEAKING, _TTS_LAST_END_MONO, _ACTIVE_WAVEOUT, _ACTIVE_CANCEL_EVENT, _LAST_TTS_ENGINE_USED
+        stream: _WaveOutStream | None = None
+        meta_emitted = False
+        vol_getter = lambda _cfg_p=self._config_path: get_live_volume(_cfg_p)
+        cand = self.candidate
+        if cand == "cartesia":
+            v_disp = dict(CARTESIA_TTS_VOICES).get(self._cartesia_vid, "Sonic")
+            model_tag = "cartesia:sonic-latest"
+            cand_sr = CARTESIA_SAMPLE_RATE
+        elif cand == "elevenlabs":
+            v_disp = dict(ELEVENLABS_TTS_VOICES).get(self._eleven_vid, "ElevenLabs")
+            model_tag = "elevenlabs:eleven_flash_v2_5"
+            cand_sr = 24000
+        elif cand == "openai":
+            v_disp = self._voice_name
+            model_tag = "openai:gpt-realtime-2.1-mini"
+            cand_sr = 24000
+        else:
+            v_disp = dict(DEEPGRAM_TTS_VOICES).get(self._deepgram_voice, self._deepgram_voice)
+            model_tag = f"deepgram:{self._deepgram_voice}"
+            cand_sr = 24000
+        v_short = v_disp.split("—", 1)[0].strip() if "—" in v_disp else v_disp
+
+        try:
+            while not self._cancel_ev.is_set():
+                try:
+                    item = self._q.get(timeout=0.25)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    break
+                if cand == "openai":
+                    gen_pcm = _stream_openai_pcm(
+                        item,
+                        api_key=self._api_key,
+                        voice=self._voice_name,
+                        instructions=self._style_instr,
+                        speed=self._speed,
+                        cancel_event=self._cancel_ev,
+                    )
+                elif cand == "cartesia":
+                    gen_pcm = _stream_cartesia_pcm(
+                        item,
+                        api_key=self._api_key,
+                        voice_id=self._cartesia_vid,
+                        speed=self._speed,
+                        cancel_event=self._cancel_ev,
+                    )
+                elif cand == "elevenlabs":
+                    gen_pcm = _stream_elevenlabs_pcm(
+                        item,
+                        api_key=self._api_key,
+                        voice_id=self._eleven_vid,
+                        cancel_event=self._cancel_ev,
+                    )
+                else:
+                    gen_pcm = _stream_deepgram_pcm(
+                        item,
+                        api_key=self._api_key,
+                        voice_model=self._deepgram_voice,
+                        speed=self._speed,
+                        expressivity=self._deepgram_expressivity,
+                        cancel_event=self._cancel_ev,
+                    )
+                ch_pcm_bytes = 0
+                for pcm_piece in gen_pcm:
+                    if self._cancel_ev.is_set():
+                        break
+                    if not pcm_piece or len(pcm_piece) < 2:
+                        continue
+                    if stream is None:
+                        stream = _WaveOutStream(sample_rate=cand_sr, channels=1, bits_per_sample=16)
+                        with _TTS_LOCK:
+                            if _SPEECH_GEN != self._gen_token or self._cancel_ev.is_set():
+                                stream.stop()
+                                stream = None
+                                break
+                            _ACTIVE_WAVEOUT = stream
+                            _LAST_TTS_ENGINE_USED = f"{model_tag} ({v_short})"
+                    ok_w = stream.write(
+                        pcm_piece,
+                        self._cancel_ev,
+                        apply_live_volume=True,
+                        volume_getter=vol_getter,
+                    )
+                    if not ok_w:
+                        if self._cancel_ev.is_set():
+                            break
+                        raise OSError(f"{cand}: audio device write failed")
+                    if not self._played_any:
+                        self._played_any = True
+                        self._first_audio_mono = time.monotonic()
+                        _log_voice_diagnostic(f"[VOICE_SPEEDUP] Streaming TTS first audio via {model_tag} ({v_short})")
+                    if not meta_emitted:
+                        meta_emitted = True
+                        meta = {
+                            "engine_id": cand,
+                            "engine_label": TTS_ENGINE_SHORT_LABELS.get(cand, cand),
+                            "voice_label": v_short,
+                            "requested_engine": cand,
+                            "fell_back": False,
+                            "fallback_reason": "",
+                        }
+                        with _TTS_LOCK:
+                            _LAST_TTS_STATE.update({
+                                "engine_id": meta["engine_id"],
+                                "engine_label": meta["engine_label"],
+                                "voice_label": meta["voice_label"],
+                                "requested_engine": meta["requested_engine"],
+                                "fell_back": False,
+                                "fallback_reason": "",
+                                "last_error": "",
+                                "updated_ts": time.time(),
+                            })
+                        if self._on_speech_meta is not None:
+                            try:
+                                self._on_speech_meta(meta)
+                            except Exception:
+                                pass
+                    ch_pcm_bytes += len(pcm_piece)
+                if ch_pcm_bytes > 0:
+                    try:
+                        from cost_service import emit_tts_cost
+                        emit_tts_cost(model_tag, ch_pcm_bytes / (float(cand_sr) * 2.0), char_count=len(item))
+                    except Exception:
+                        pass
+            if stream is not None and not self._cancel_ev.is_set() and self._played_any:
+                stream.drain(self._cancel_ev)
+        except Exception as exc:
+            self._failed = True
+            _log_voice_diagnostic(f"[VOICE_SPEEDUP] Streaming TTS ({cand}) error: {exc}")
+        finally:
+            if stream is not None:
+                try:
+                    stream.stop()
+                except Exception:
+                    pass
+            with _TTS_LOCK:
+                if _SPEECH_GEN == self._gen_token:
+                    _ACTIVE_WAVEOUT = None
+                    _ACTIVE_CANCEL_EVENT = None
+                    _TTS_SPEAKING = False
+                    _TTS_LAST_END_MONO = time.monotonic()
+            if self._on_finished is not None and self._played_any:
+                try:
+                    self._on_finished()
+                except Exception:
+                    pass
+
+
+def start_streaming_speech(
+    *,
+    config_path: Path = CONFIG_PATH,
+    credential_store: CredentialStore | None = None,
+    voice_override: str = "",
+    persona_id: str = "",
+    provider_id: str = "",
+    on_speech_meta: Callable[[dict[str, Any]], None] | None = None,
+    on_finished: Callable[[], None] | None = None,
+) -> StreamingSpeechQueue | None:
+    """Start a StreamingSpeechQueue if the primary TTS engine supports low-latency PCM streaming."""
+    global _SPEECH_GEN, _ACTIVE_CANCEL_EVENT, _TTS_SPEAKING
+
+    if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+        return None
+    vol = get_live_volume(config_path)
+    if vol == 0:
+        return None
+    cfg = load_voice_settings(config_path)
+    store = credential_store or CredentialStore()
+    engine = str(cfg.get("tts_engine") or "auto").strip().lower()
+    fb_engine = str(cfg.get("tts_fallback_engine") or "auto").strip().lower()
+    order = _build_tts_candidate_order(engine, fb_engine, store)
+    streaming_capable = {"deepgram", "openai", "cartesia", "elevenlabs"}
+    chosen_cand = ""
+    chosen_key = ""
+    for cand in order:
+        if cand in streaming_capable:
+            k = store.get_api_key(cand)
+            if k:
+                chosen_cand = cand
+                chosen_key = k
+                break
+        elif engine != "auto" and cand == engine:
+            # User explicitly chose a non-streaming TTS engine (e.g. gemini/groq/system) — fall back cleanly
+            return None
+    if not chosen_cand or not chosen_key:
+        return None
+
+    stop_speaking()
+    speed = _clamp_speed(cfg.get("speech_speed", 1.0))
+    style_instr = build_voice_style_instructions(
+        str(cfg.get("voice_style") or "warm_american"),
+        str(cfg.get("custom_style_prompt") or ""),
+        speed,
+    )
+    voice_name = str(cfg.get("voice_name") or "coral").strip()
+    deepgram_voice = _normalize_deepgram_voice_model(str(cfg.get("deepgram_voice_name") or ""))
+    deepgram_expressivity = _clamp_deepgram_expressivity(cfg.get("deepgram_expressivity", 0))
+    cartesia_vid = str(cfg.get("cartesia_voice_id") or DEFAULT_VOICE_SETTINGS["cartesia_voice_id"]).strip()
+    eleven_vid = str(cfg.get("elevenlabs_voice_id") or DEFAULT_VOICE_SETTINGS["elevenlabs_voice_id"]).strip()
+    ov_clean, voice_source = resolve_effective_voice_override(
+        cfg,
+        voice_override=voice_override,
+        persona_id=persona_id,
+        provider_id=provider_id,
+        config_path=config_path,
+    )
+    if ov_clean:
+        ov_oai = resolve_slot_tts_voice("openai", ov_clean, cfg, persona_id=persona_id)
+        if ov_oai:
+            voice_name = ov_oai
+        ov_dg = resolve_slot_tts_voice("deepgram", ov_clean, cfg, persona_id=persona_id)
+        if ov_dg and ov_dg.lower() in _DEEPGRAM_VOICE_IDS:
+            deepgram_voice = _DEEPGRAM_VOICE_IDS[ov_dg.lower()]
+    _log_voice_diagnostic(
+        f"[VOICE_STABILITY] StreamingSpeechQueue resolved cand={chosen_cand} oai={voice_name} dg={deepgram_voice} [source={voice_source}]"
+    )
+
+    cancel_ev = threading.Event()
+    with _TTS_LOCK:
+        _SPEECH_GEN += 1
+        gen_token = _SPEECH_GEN
+        _ACTIVE_CANCEL_EVENT = cancel_ev
+        _TTS_SPEAKING = True
+
+    return StreamingSpeechQueue(
+        candidate=chosen_cand,
+        api_key=chosen_key,
+        config_path=config_path,
+        gen_token=gen_token,
+        cancel_ev=cancel_ev,
+        speed=speed,
+        style_instr=style_instr,
+        voice_name=voice_name,
+        deepgram_voice=deepgram_voice,
+        deepgram_expressivity=deepgram_expressivity,
+        cartesia_vid=cartesia_vid,
+        eleven_vid=eleven_vid,
+        on_speech_meta=on_speech_meta,
+        on_finished=on_finished,
+    )
 
 
 def transcribe_audio_file(

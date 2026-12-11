@@ -231,6 +231,19 @@ class OpenAIProvider(AIProvider):
             except OSError:
                 pass
 
+        # [VOICE_SPEEDUP_v0.96j] Inject per-attempt effective model ID into system prompt/instructions
+        # (never into user prompt) so OpenAI & OpenAI-compatible AIs always know their exact serving model
+        # even after fallbacks, with zero leakage into Round 2 transcripts.
+        # Revert note: remove this `if model and "[ACTIVE RUNTIME:" not in system:` block.
+        if model and "[ACTIVE RUNTIME:" not in (system or ""):
+            try:
+                from palace_config import FAIRYBREAD_VERSION as _fb_ver
+            except Exception:
+                _fb_ver = ""
+            _ver_part = f" | Fairybread v{_fb_ver}" if _fb_ver else ""
+            _rt_line = f"[ACTIVE RUNTIME: provider={self.provider_name} | model={model}{_ver_part}]"
+            system = f"{_rt_line}\n{system}" if system else _rt_line
+
         kwargs: dict[str, Any] = {"model": model}
         if self.base_url:
             messages: list[dict[str, Any]] = []

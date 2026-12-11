@@ -184,6 +184,7 @@ _NON_AI_CREDENTIAL_KEYS: frozenset[str] = frozenset({
     "cartesia",
     "elevenlabs",
     "deepgram",
+    "jellyfin",
 })
 
 
@@ -1307,6 +1308,8 @@ class VoiceCompanionWorker(QThread):
 
     def run(self):
         try:
+            _t_run_start = time.perf_counter()
+            _stt_ms = 0.0
             transcript = self.text_input.strip()
             audio_dur_sec = 0.0
             if not transcript:
@@ -1325,7 +1328,9 @@ class VoiceCompanionWorker(QThread):
                         audio_dur_sec = float(_wf.getnframes()) / float(max(1, _wf.getframerate() or 16000))
                 except Exception:
                     audio_dur_sec = 0.0
+                _t_stt0 = time.perf_counter()
                 transcript = (transcribe_audio_file(self.wav_path) or "").strip()
+                _stt_ms = (time.perf_counter() - _t_stt0) * 1000.0
                 if transcript:
                     should_ign, ign_why = is_unconscious_human_noise_or_filler(
                         transcript,
@@ -1384,6 +1389,64 @@ class VoiceCompanionWorker(QThread):
                     living_prof = str(load_memory_summary(self.memory_db_path).get("text") or "").strip()
                 except Exception:
                     living_prof = ""
+            # [VOICE_SPEEDUP_v0.96j] Stream LLM sentences straight into StreamingSpeechQueue on solo talk_only turns
+            # so TTS begins speaking sentence 1 while sentences 2-3 are still generating.
+            # Revert note: set _enable_streaming_tts = False to disable incremental TTS streaming.
+            _t_llm0 = time.perf_counter()
+            _t_first_sent_ms: list[float] = []
+            _stream_tts_box: list[Any] = [None]
+            _stream_tts_disabled = [False]
+            _enable_streaming_tts = (
+                bool(self.talk_only)
+                and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+                and self.companion is not None
+            )
+            if _enable_streaming_tts:
+                try:
+                    from voice_service import load_voice_settings as _lvs_st
+                    _st_cfg = _lvs_st(getattr(self.companion, "config_path", None) or CONFIG_PATH)
+                    if bool(_st_cfg.get("multi_ai_voice_enabled", False)):
+                        _enable_streaming_tts = False
+                except Exception:
+                    pass
+
+            def _on_sentence_ready_cb(sentence: str) -> None:
+                if not _enable_streaming_tts or _stream_tts_disabled[0]:
+                    return
+                # Abort streaming TTS immediately if the user stopped/restarted Voice Mode while LLM was thinking
+                try:
+                    _p_win = self.parent()
+                    if _p_win is not None and self.session_gen != int(getattr(_p_win, "_voice_session_gen", self.session_gen)):
+                        _stream_tts_disabled[0] = True
+                        if _stream_tts_box[0] is not None:
+                            _stream_tts_box[0].cancel()
+                        return
+                except Exception:
+                    pass
+                if not _t_first_sent_ms:
+                    _t_first_sent_ms.append((time.perf_counter() - _t_llm0) * 1000.0)
+                sq = _stream_tts_box[0]
+                if sq is None:
+                    try:
+                        from voice_service import load_voice_settings as _lvs_sq, start_streaming_speech
+                        _cfg_p = getattr(self.companion, "config_path", None) or CONFIG_PATH
+                        _sq_cfg = _lvs_sq(_cfg_p)
+                        _sq_pid = str(_sq_cfg.get("active_voice_persona") or "default").strip()
+                        _sq_prov = str(getattr(self.companion, "temp_provider_override", "") or _sq_cfg.get("voice_llm_provider") or "").strip().lower()
+                        sq = start_streaming_speech(
+                            config_path=_cfg_p,
+                            persona_id=_sq_pid,
+                            provider_id=_sq_prov,
+                        )
+                        if sq is None:
+                            _stream_tts_disabled[0] = True
+                            return
+                        _stream_tts_box[0] = sq
+                    except Exception:
+                        _stream_tts_disabled[0] = True
+                        return
+                sq.push(sentence)
+
             if hasattr(self.companion, "respond_quorum"):
                 import inspect as _inspect_q
                 q_kwargs: dict[str, Any] = {
@@ -1401,6 +1464,10 @@ class VoiceCompanionWorker(QThread):
                     _qp = _inspect_q.signature(self.companion.respond_quorum).parameters
                     if "recent_skipped_words" in _qp or any(p.kind == _inspect_q.Parameter.VAR_KEYWORD for p in _qp.values()):
                         q_kwargs["recent_skipped_words"] = self.recent_skipped_words
+                    if _enable_streaming_tts and ("on_sentence_ready" in _qp or any(p.kind == _inspect_q.Parameter.VAR_KEYWORD for p in _qp.values())):
+                        q_kwargs["on_sentence_ready"] = _on_sentence_ready_cb
+                    if "memory_db_path" in _qp or any(p.kind == _inspect_q.Parameter.VAR_KEYWORD for p in _qp.values()):
+                        q_kwargs["memory_db_path"] = self.memory_db_path
                 except (TypeError, ValueError):
                     pass
                 decision = self.companion.respond_quorum(clean_transcript, **q_kwargs)
@@ -1421,6 +1488,10 @@ class VoiceCompanionWorker(QThread):
                         _rp = _inspect_r.signature(self.companion.respond).parameters
                         if "recent_skipped_words" in _rp or any(p.kind == _inspect_r.Parameter.VAR_KEYWORD for p in _rp.values()):
                             r_kwargs["recent_skipped_words"] = self.recent_skipped_words
+                        if _enable_streaming_tts and ("on_sentence_ready" in _rp or any(p.kind == _inspect_r.Parameter.VAR_KEYWORD for p in _rp.values())):
+                            r_kwargs["on_sentence_ready"] = _on_sentence_ready_cb
+                        if "memory_db_path" in _rp or any(p.kind == _inspect_r.Parameter.VAR_KEYWORD for p in _rp.values()):
+                            r_kwargs["memory_db_path"] = self.memory_db_path
                     except (TypeError, ValueError):
                         pass
                     decision = self.companion.respond(clean_transcript, **r_kwargs)
@@ -1459,6 +1530,27 @@ class VoiceCompanionWorker(QThread):
                     else:
                         # Genuine TypeError inside respond() — propagate, do not retry.
                         raise
+            _llm_ms = (time.perf_counter() - _t_llm0) * 1000.0
+            _sq_final = _stream_tts_box[0]
+            _stream_handled = False
+            if _sq_final is not None:
+                _sq_final.finish()
+                if _sq_final.pushed_count > 0 and not _sq_final.failed:
+                    _stream_handled = True
+                    _beats_mark = decision if isinstance(decision, (list, tuple)) else [decision]
+                    if _beats_mark and _beats_mark[0] is not None:
+                        try:
+                            setattr(_beats_mark[0], "_stream_tts_handled", True)
+                        except Exception:
+                            pass
+            try:
+                from voice_service import _log_voice_diagnostic
+                _ttfs = f"{_t_first_sent_ms[0]:.0f}ms" if _t_first_sent_ms else "n/a"
+                _log_voice_diagnostic(
+                    f"[VOICE_SPEEDUP] Turn timing: STT={_stt_ms:.0f}ms | LLM_first_sent={_ttfs} | LLM_total={_llm_ms:.0f}ms | streaming_tts={_stream_handled}"
+                )
+            except Exception:
+                pass
             self.completed.emit(decision, display_transcript)
         except Exception as exc:
             self.failed.emit(str(exc) or type(exc).__name__)
@@ -14277,6 +14369,10 @@ class PalaceWindow(QMainWindow):
         privacy_act.setToolTip('Read the Fairybread local-first Privacy Policy and BYOK disclosures')
         privacy_act.triggered.connect(self.show_privacy_policy_dialog)
         help_menu.addAction(privacy_act)
+        terms_act = QAction('License & Terms of Use…', self)
+        terms_act.setToolTip('Read the Fairybread Software License Agreement, Acceptable Use & Terms of Use')
+        terms_act.triggered.connect(self.show_license_terms_dialog)
+        help_menu.addAction(terms_act)
         web_act = QAction('Fairybread.me Website ↗', self)
         web_act.setToolTip('Visit fairybread.me in your web browser')
         web_act.triggered.connect(lambda: webbrowser.open('https://fairybread.me'))
@@ -14847,6 +14943,49 @@ class PalaceWindow(QMainWindow):
         browser.setMarkdown(md_text)
         v.addWidget(browser, 1)
         btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        close_btn = QPushButton('Close', dlg)
+        close_btn.setStyleSheet(
+            'background:#21262d; color:#f0f6fc; border:1px solid #30363d; '
+            'border-radius:6px; padding:6px 18px; font-weight:600;'
+        )
+        close_btn.clicked.connect(dlg.accept)
+        btn_row.addWidget(close_btn)
+        v.addLayout(btn_row)
+        dlg.exec()
+
+    def show_license_terms_dialog(self, parent_widget: QWidget | None = None):
+        lic_path = get_resource_path('LICENSE.txt')
+        if not lic_path.exists():
+            lic_path = get_resource_path('LICENSE.md')
+        lic_text = (
+            lic_path.read_text(encoding='utf-8', errors='replace')
+            if lic_path.exists()
+            else 'Fairybread Software License Agreement & Terms of Use (`LICENSE.txt`) not found.\nSee https://fairybread.me/terms.html'
+        )
+        parent_w = parent_widget if isinstance(parent_widget, QWidget) else self
+        dlg = QDialog(parent_w)
+        _apply_windows_dialog_flags(dlg, resizable=True)
+        dlg.setWindowTitle('Fairybread — Software License Agreement & Terms of Use')
+        dlg.resize(820, 640)
+        dlg.setStyleSheet('background:#0d1117; color:#f0f6fc;')
+        v = QVBoxLayout(dlg)
+        browser = QTextBrowser(dlg)
+        browser.setOpenExternalLinks(True)
+        browser.setStyleSheet(
+            'background:#131720; color:#e6edf3; border:1px solid #262c3a; '
+            'border-radius:8px; padding:14px; font-family: Consolas, monospace; font-size:12.5px;'
+        )
+        browser.setPlainText(lic_text)
+        v.addWidget(browser, 1)
+        btn_row = QHBoxLayout()
+        web_btn = QPushButton('Open Online Terms (fairybread.me/terms.html) ↗', dlg)
+        web_btn.setStyleSheet(
+            'background:#1f3a5f; color:#e6edf3; border:1px solid #3b82f6; '
+            'border-radius:6px; padding:6px 14px; font-weight:600;'
+        )
+        web_btn.clicked.connect(lambda: webbrowser.open('https://fairybread.me/terms.html'))
+        btn_row.addWidget(web_btn)
         btn_row.addStretch(1)
         close_btn = QPushButton('Close', dlg)
         close_btn.setStyleSheet(
@@ -22103,6 +22242,7 @@ class PalaceWindow(QMainWindow):
                 config_path=self.config_path,
                 voice_override=voice_ov,
                 persona_id=persona_id,
+                provider_id=prov,
                 on_speech_meta=_on_tts_meta,
                 on_error=_on_tts_err,
                 on_finished=_wrapped_tts_finished,
@@ -22136,7 +22276,7 @@ class PalaceWindow(QMainWindow):
             try:
                 from memory_service import auto_evolve_user_profile_from_turn, evolve_conversational_signature_from_turns
                 auto_evolve_user_profile_from_turn(user_text, db_path=db_p)
-                if turn_no % 4 == 0 and len(recent_hist) >= 2:
+                if turn_no % 3 == 0 and len(recent_hist) >= 2:
                     evolve_conversational_signature_from_turns(recent_hist, db_path=db_p)
             except Exception:
                 pass
@@ -22164,6 +22304,9 @@ class PalaceWindow(QMainWindow):
                 50,
                 lambda: self._sync_voice_avatar_status(state='listening') if g == int(getattr(self, '_voice_session_gen', 0)) else None,
             )
+        # [VOICE_SPEEDUP_v0.96j] Skip duplicate speak_agent_response() when StreamingSpeechQueue already spoke this beat.
+        # Revert note: set already_streamed = False to always use non-streaming speak_agent_response().
+        already_streamed = bool(getattr(dec, '_stream_tts_handled', False))
         return self._deliver_voice_companion_reply(
             user_disp=item['user_disp'],
             raw_user_for_store=item['raw_user_for_store'],
@@ -22173,7 +22316,7 @@ class PalaceWindow(QMainWindow):
             req_gen=req_gen,
             append_user_msg=bool(item.get('append_user_msg', False)),
             persist_exchange=bool(item.get('persist_exchange', True)),
-            speak_aloud=True,
+            speak_aloud=(not already_streamed),
             on_tts_finished=on_done,
         )
 
@@ -22489,7 +22632,12 @@ class PalaceWindow(QMainWindow):
                 return
             decision = beats[0]
 
-            if (not talk_only) and decision.action == 'delegate' and decision.delegated_task:
+            _is_draw_delegate = bool(
+                decision.action == 'delegate'
+                and decision.delegated_task
+                and ("draw" in decision.delegated_task.lower() or "illustrat" in decision.delegated_task.lower() or "cartoon" in decision.delegated_task.lower())
+            )
+            if ((not talk_only) or _is_draw_delegate) and decision.action == 'delegate' and decision.delegated_task:
                 task_text = decision.delegated_task.strip()
                 active_cnt = sum(1 for v in (getattr(self, 'provider_states', {}) or {}).values() if v is True)
                 if self.worker is None:
@@ -26472,13 +26620,30 @@ class PalaceWindow(QMainWindow):
                         self._update_durable_memory_count()
                     if os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
                         import threading
-                        from memory_service import auto_evolve_user_profile_from_turn
+                        from memory_service import auto_evolve_user_profile_from_turn, evolve_conversational_signature_from_turns
                         q_snap = str(self.last_question or '')
                         db_snap = self._memory_db_path()
-                        threading.Thread(
-                            target=lambda: auto_evolve_user_profile_from_turn(q_snap, db_path=db_snap),
-                            daemon=True,
-                        ).start()
+                        self._text_turn_evolve_counter = int(getattr(self, '_text_turn_evolve_counter', 0)) + 1
+                        _t_no = self._text_turn_evolve_counter
+                        _recent_pairs: list[tuple[str, str]] = []
+                        if _t_no % 3 == 0:
+                            _u_buf = ''
+                            for _ci in (getattr(self, 'chat_items', None) or [])[-8:]:
+                                if _ci.get('role') == 'user':
+                                    _u_buf = str(_ci.get('content') or '')[:300]
+                                elif _u_buf and _ci.get('role') in {'assistant', 'palace'}:
+                                    _recent_pairs.append((_u_buf, str(_ci.get('content') or '')[:300]))
+                                    _u_buf = ''
+
+                        def _evolve_text_bg(_q=q_snap, _db=db_snap, _pairs=_recent_pairs):
+                            try:
+                                auto_evolve_user_profile_from_turn(_q, db_path=_db)
+                                if len(_pairs) >= 2:
+                                    evolve_conversational_signature_from_turns(_pairs, db_path=_db)
+                            except Exception:
+                                pass
+
+                        threading.Thread(target=_evolve_text_bg, daemon=True, name='FairybreadTextProfileEvolve').start()
                 except Exception:
                     pass
             saved = 'Saved locally' if self.pending_history and not result.context_error else 'Not saved (No-History)'

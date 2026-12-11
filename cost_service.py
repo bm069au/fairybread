@@ -220,8 +220,11 @@ def extract_sdk_usage_tokens(
                 "total_token_count",
                 "total_tokens",
             )
-            if total_tok > (in_tok + out_tok) and in_tok > 0:
-                out_tok = max(out_tok, total_tok - in_tok)
+            if total_tok > (in_tok + out_tok):
+                if in_tok == 0 and out_tok > 0:
+                    in_tok = total_tok - out_tok
+                elif in_tok > 0:
+                    out_tok = max(out_tok, total_tok - in_tok)
 
     if in_tok <= 0 and prompt_text:
         in_tok = estimate_tokens_from_text(prompt_text)
@@ -245,7 +248,7 @@ def _lookup_model_rates(provider: str, model: str = "") -> tuple[float, float]:
             sorted_keys = tuple(sorted(raw_keys, key=len, reverse=True))
             _MODEL_RATE_KEYS_CACHE = (raw_keys, sorted_keys)
         for key in sorted_keys:
-            if m_low.startswith(key):
+            if m_low == key or m_low.startswith(key + "-") or m_low.startswith(key + ":") or m_low.startswith(key + "/"):
                 return MODEL_TOKEN_RATES_PER_1M[key]
     p_low = (provider or "").strip().lower()
     return PROVIDER_TOKEN_RATES_PER_1M.get(p_low, (0.25, 1.00))

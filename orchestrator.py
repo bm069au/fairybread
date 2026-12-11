@@ -2130,6 +2130,67 @@ Rules:
 - Be accurate and practical.
 """.strip()
 
+    def _evaluate_round1_agreement_gate(
+        self,
+        question: str,
+        round1_answers: dict[str, str],
+        available_providers: list[str],
+        *,
+        cancel_event: Any = None,
+    ) -> tuple[bool, str]:
+        """[VOICE_SPEEDUP_v0.96j] Fast ~1s judge that decides if Round 2 Peer Deliberation is actually needed.
+        Returns (need_round2: bool, reason: str). Always fails safe to (True, ...) on any error/ambiguity.
+        Revert note: return (True, 'disabled') immediately.
+        """
+        if len(round1_answers) < 2 or self.dispatcher is None:
+            return True, "insufficient_answers"
+        if len(round1_answers) > 4:
+            return True, "many_answers_run_round2"
+        judge_prov = next(
+            (p for p in ("groq", "cerebras", "gemini", "deepseek", "openai", "mistral") if p in available_providers),
+            available_providers[0] if available_providers else "",
+        )
+        if not judge_prov:
+            return True, "no_judge"
+        try:
+            ans_block = "\n\n".join(
+                f"[{str(p).upper()}]:\n{str(txt or '').strip()[:850]}"
+                for p, txt in list(round1_answers.items())
+            )
+            judge_prompt = (
+                "You are a fast deliberation gate. Given the USER QUESTION and ROUND-1 AI ANSWERS below, "
+                "decide whether a Round 2 peer-critique is actually needed.\n"
+                "Set need_round2=false ONLY if the answers substantially agree on the core conclusion/facts, "
+                "neither refused/hedged due to missing evidence, and there is no meaningful contradiction or high-stakes ambiguity.\n"
+                "Set need_round2=true if there is any conflict, disagreement, partial refusal, code/security nuance, or multi-angle tradeoff worth debating.\n"
+                'Respond ONLY with valid JSON: {"need_round2": true|false, "reason": "max 10 words"}\n\n'
+                f"USER QUESTION:\n{str(question or '').strip()[:500]}\n\n"
+                f"ROUND-1 AI ANSWERS:\n{ans_block}"
+            )
+            sig = inspect.signature(self.dispatcher.dispatch)
+            params = dict(sig.parameters)
+            has_vk = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            j_kw: dict[str, Any] = {"provider_names": [judge_prov]}
+            if has_vk or "per_provider_timeout" in params:
+                j_kw["per_provider_timeout"] = 6.0
+            if has_vk or "heartbeat_enabled" in params:
+                j_kw["heartbeat_enabled"] = False
+            if (has_vk or "cancel_event" in params) and cancel_event is not None:
+                j_kw["cancel_event"] = cancel_event
+            j_res = (self.dispatcher.dispatch(judge_prompt, **j_kw) or {}).get(judge_prov)
+            raw_txt = str(getattr(getattr(j_res, "response", None), "text", "") or "").strip()
+            if not raw_txt:
+                return True, "empty_judge"
+            start = raw_txt.find("{")
+            if start == -1:
+                return True, "non_json_judge"
+            parsed, _ = json.JSONDecoder().raw_decode(raw_txt[start:])
+            if isinstance(parsed, dict) and isinstance(parsed.get("need_round2"), bool):
+                return bool(parsed["need_round2"]), str(parsed.get("reason") or "").strip()
+        except Exception:
+            pass
+        return True, "judge_fallback"
+
     def _build_peer_prompt(
         self,
         question: str,
@@ -3274,23 +3335,70 @@ Instructions:
             conversational_scale = "balanced"
 
         effective_detail_directive = (
-            "[RESPONSE STYLE — CASUAL / CONVERSATIONAL]: Reply in 1–4 warm, direct everyday sentences "
-            "(or a punchy comedic riff when appropriate). Skip headings, bullet lists, and essay templates."
+            "[RESPONSE STYLE — CASUAL / CONVERSATIONAL]: React to the user's last point or joke first in 1–4 natural everyday sentences; "
+            "'yes-and' funny ideas and banter so they can snowball naturally. Skip headings, bullet lists, corporate boilerplate, and fake praise."
             if conversational_scale == "casual"
             else detail_directive
         )
         personalization_ctx = ""
         try:
-            from palace_config import format_personalization_prompt_block
+            from palace_config import format_personalization_prompt_block, load_provider_configs, save_provider_attribution
+            from companion_actions import (
+                format_standing_rules_prompt_block,
+                is_pick_name_request,
+                is_referential_draw_request,
+                parse_natural_rename_commands,
+                parse_standing_style_rules,
+            )
+            from memory_service import load_standing_rules, save_standing_rule
+
+            _db_p_act = self.memory_service.index.db_path if (self.memory_service is not None and hasattr(self.memory_service, "index")) else None
+            _known_al: dict[str, str] = {}
+            for _pk, _pv in (load_provider_configs() or {}).items():
+                if isinstance(_pv, dict) and str(_pv.get("given_name") or "").strip():
+                    _known_al[str(_pv["given_name"]).strip().lower()] = str(_pk).strip().lower()
+            _single_active = (effective_providers[0] if (effective_providers and len(effective_providers) == 1) else "")
+            _nl_renames = parse_natural_rename_commands(q_no_att, active_provider=_single_active, known_aliases=_known_al)
+            _saved_nl_names: list[str] = []
+            for _rp, _rn in _nl_renames:
+                try:
+                    save_provider_attribution(_rp, {"given_name": _rn})
+                    _saved_nl_names.append(f"{_rp} -> {_rn}")
+                except Exception:
+                    pass
+            _saved_nl_rules: list[str] = []
+            for _sr in parse_standing_style_rules(q_no_att):
+                if save_standing_rule(_sr, db_path=_db_p_act):
+                    _saved_nl_rules.append(_sr)
             try:
                 p_parts = [format_personalization_prompt_block(conversational_scale=conversational_scale)]
             except TypeError:
                 p_parts = [format_personalization_prompt_block()]
+            _saved_nl_set = {r.lower() for r in _saved_nl_rules}
+            _existing_rules = [r for r in load_standing_rules(db_path=_db_p_act) if r.lower() not in _saved_nl_set]
+            _rules_blk = format_standing_rules_prompt_block(_existing_rules)
+            if _rules_blk:
+                p_parts.insert(0, _rules_blk)
+            if _saved_nl_names:
+                p_parts.append(
+                    f"[SILENTLY SAVED NEW AI NAMES: {', '.join(_saved_nl_names)} — acknowledge naturally like a person, no robotic config messages.]"
+                )
+            if _saved_nl_rules:
+                p_parts.append(
+                    f"[SILENTLY SAVED USER STYLE PREFERENCE: {'; '.join(_saved_nl_rules)} — follow this immediately and acknowledge naturally.]"
+                )
+            if is_pick_name_request(q_no_att):
+                p_parts.append(
+                    "NAME PICKING DIRECTIVE: The user asked you to choose a real human name for yourself. "
+                    "Pick a natural first name (never 'Assistant' or a provider name), introduce yourself with it, "
+                    "and append `[MY_NAME: ChosenName]` at the very end so Fairybread saves it permanently."
+                )
             if self.memory_service is not None and hasattr(self.memory_service, "index"):
                 from memory_service import load_memory_summary
                 ms_txt = str(load_memory_summary(self.memory_service.index.db_path).get("text") or "").strip()
                 if ms_txt:
-                    p_parts.append(f"[USER PROFILE SUMMARY]:\n{ms_txt[:600]}")
+                    # Raised cap from 600 -> 2400 chars so full Living User Profile depth reaches every turn
+                    p_parts.append(f"[USER PROFILE SUMMARY]:\n{ms_txt[:2400]}")
             personalization_ctx = "\n\n".join(p for p in p_parts if p)
         except Exception:
             personalization_ctx = ""
@@ -3304,9 +3412,11 @@ Instructions:
             except Exception:
                 g_cfg = {}
             pipe_mode = str(g_cfg.get("pipeline_mode") or "single_vision").strip().lower()
+            from companion_actions import is_referential_draw_request as _is_ref_draw
             if (
                 pipe_mode == "direct"
                 and drawing_mode == "direct_draw"
+                and not _is_ref_draw(q_no_att)
                 and selected_draft_num is None
                 and not is_draft_mix
                 and not _MULTI_DRAFT_REQUEST_RE.search(q_no_att)
@@ -3487,6 +3597,21 @@ Instructions:
                         _chosen_tier = "single_fast"
                     else:
                         _chosen_tier = "full_council"
+                # [VOICE_SPEEDUP_v0.96j] Enable needs-based 1-round fast-path for 2-3 AI setups (e.g. OpenAI + Gemini)
+                # when intent is clearly casual/quick/weather with zero code/technical/security/deep-analysis signals.
+                # Revert note: remove this `elif not attached_images and len(pool) >= 2:` block.
+                elif not attached_images and len(pool) >= 2:
+                    _is_safe_quick = (
+                        not _CODE_OR_ARCH_EXCLUSION_RE.search(q_no_att)
+                        and not _TECHNICAL_USER_REQUEST_RE.search(q_no_att)
+                        and not _DEEP_ANALYSIS_RE.search(q_no_att)
+                        and not re.search(r"\b(?:sql\s+injection|auth\s+token|security|vulnerab|exploit|audit|prove|proof|theorem|architecture|refactor|bug|patch)\b", q_no_att, re.IGNORECASE)
+                    )
+                    if _is_safe_quick and (
+                        weather_turn
+                        or _ai_task_type in {"casual_chat", "quick_qa"}
+                    ):
+                        _chosen_tier = "single_fast"
 
             if _chosen_tier == "vision_duo" and attached_images:
                 vis_pool = [p for p in ("gemini", "openai", "anthropic", "claude", "xai", "openrouter") if p in pool]
@@ -3560,7 +3685,9 @@ Instructions:
                         on_phase_status({"event": "phase", "text": f"Smart Route → Specialist Squad ({len(effective_providers)} AIs · {effective_max_rounds} rounds)"})
                     except Exception:
                         pass
-            elif _chosen_tier == "single_fast" and len(pool) >= 4 and not attached_images:
+            # [VOICE_SPEEDUP_v0.96j] Allow single_fast for len(pool) >= 2 (previously gated behind len(pool) >= 4).
+            # Revert note: change `len(pool) >= 2` back to `len(pool) >= 4`.
+            elif _chosen_tier == "single_fast" and len(pool) >= 2 and not attached_images:
                 quick_pool = [p for p in ("cerebras", "groq", "deepseek", "gemini", "openai") if p in pool]
                 for p_name in pool:
                     if p_name not in quick_pool:
@@ -4611,8 +4738,45 @@ Instructions:
 
         # Round safety cap: 0='Unlimited' is capped at 6; 1-5 respected as-is; anything else clamps to 6.
         _round_cap = 6 if int(effective_max_rounds) == 0 else min(int(effective_max_rounds), 6)
+        # [VOICE_SPEEDUP_v0.96j] Smart Round-1 Agreement Gate: when Smart Routing is ON and deliberation wasn't
+        # explicitly forced (e.g. autopatch / "full council" / live steering), ask a fast 1-shot judge (~1s)
+        # whether Round 1 answers already substantially agree. Fail-safe: any error/uncertainty runs Round 2.
+        # Revert note: set `_skip_r2_by_agreement = False` unconditionally to always run Round 2.
+        _skip_r2_by_agreement = False
+        if (
+            _round_cap > 1
+            and len(succeeded_initial) >= 2
+            and len(substantive_initial) >= 2
+            and smart_routing_enabled
+            and not is_autopatch
+            and not has_live_steering
+            and not _EXPLICIT_ALL_AGENTS_RE.search(q_no_att)
+            and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+        ):
+            _r1_summaries = {
+                name: (active_results[name].response.text or "")[:900]
+                for name in substantive_initial
+                if name in active_results and active_results[name].response is not None
+            }
+            _need_r2, _gate_why = self._evaluate_round1_agreement_gate(
+                q_no_att,
+                _r1_summaries,
+                list(succeeded_initial),
+                cancel_event=cancel_event,
+            )
+            if not _need_r2:
+                _skip_r2_by_agreement = True
+                if on_phase_status is not None:
+                    try:
+                        on_phase_status({
+                            "event": "phase",
+                            "text": f"⚡ Smart Gate: Round 1 AIs agree — skipping Round 2 ({_gate_why[:65]})" if _gate_why else "⚡ Smart Gate: Round 1 AIs agree — skipping Round 2",
+                        })
+                    except Exception:
+                        pass
+
         # Speed optimization: skip Round 2 if <= 1 substantive answer in Round 1 (unless live steering was injected)
-        if _round_cap > 1 and len(succeeded_initial) >= 2 and (len(substantive_initial) >= 2 or has_live_steering):
+        if (not _skip_r2_by_agreement) and _round_cap > 1 and len(succeeded_initial) >= 2 and (len(substantive_initial) >= 2 or has_live_steering):
             import re as _delib_re
             _delib_seen_patch_sigs: set[str] = set()
             for _init_res in active_results.values():
@@ -5393,6 +5557,22 @@ Instructions:
                 except Exception:
                     pass
                 out_t = set_name_re.sub("", out_t).strip()
+
+            # Handle [MY_NAME: ChosenName] emitted when the user asks an AI to pick its own name
+            try:
+                from companion_actions import extract_picked_name_tag
+                out_t, _picked_nm = extract_picked_name_tag(out_t)
+                if _picked_nm:
+                    from palace_config import save_provider_attribution
+                    _target_p = (
+                        effective_providers[0]
+                        if (effective_providers and len(effective_providers) == 1)
+                        else (getattr(synthesis, "provider_name", "") or "")
+                    ).strip().lower()
+                    if _target_p and _target_p not in {"auto", "local", "direct_image"}:
+                        save_provider_attribution(_target_p, {"given_name": _picked_nm})
+            except Exception:
+                pass
 
             # Execute any trailing voice customization tags emitted directly by synthesis or solo reply
             for _vm in _INTERNAL_SERVICE_TAG_RE.finditer(out_t):

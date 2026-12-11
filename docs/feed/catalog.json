@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-10T11:47:00Z",
-  "latest_app_version": "0.96i",
-  "release_summary": "v0.96i Unified Release: Voice Mode auto-send & mutual-exclusivity fixes (Talk Mode always enters Full Conversation, Voice Mode vs Voice Input Only strictly exclusive, live chunking/UI/TTS-barge-in fixes), plus v0.96h linear 10-section Options redesign, 4-step Setup Wizard, Single-AI profiles, and autonomous stability hardening.",
-  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96i/Fairybread_v0.96i_Win_x64_Setup.exe",
+  "updated_at": "2026-12-11T04:36:00Z",
+  "latest_app_version": "0.96j",
+  "release_summary": "v0.96j Unified Release: Living Companion natural-language layer (multi-AI & single-AI naming, pick-a-name, standing style/behavior rules with contradiction cleanup, session RiffBuffer & context-aware 'draw that for me' in Text + Voice Mode), streaming LLM->TTS voice speedup & stability, per-attempt active model self-awareness, needs-based 2+ AI adaptive rounds + Smart Round-1 Agreement Gate, Beta-Free EULA & Acceptable Use Terms in installer/app/web, and 5-round cross-module bug-audit hardening.",
+  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96j/Fairybread_v0.96j_Win_x64_Setup.exe",
   "release_page_url": "https://github.com/bm069au/fairybread/releases/latest",
-  "installer_sha256": "7970aa9570347c8b297c463fc0d48327d44b0cd29caf919e807088df39e7b7b4",
+  "installer_sha256": "8153a753b6743c357afe4f6e02fbdc36ade2c911410584a31fc2cac6acf6f7bd",
   "model_token_rates_per_1m": {
     "gemini-4-carbon": [
       2.0,

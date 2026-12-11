@@ -153,19 +153,28 @@ def save_email_settings(
     config_path: Path = CONFIG_PATH,
     credential_store: CredentialStore | None = None,
 ) -> dict[str, Any]:
-    raw = _read_raw_config(config_path)
-    merged = load_email_settings(config_path)
-    for k in DEFAULT_EMAIL_NOTIFICATION_SETTINGS:
-        if k in settings:
-            merged[k] = settings[k]
-    raw["email_and_notifications"] = merged
-    _write_raw_config(raw, config_path)
+    from palace_config import atomic_update_raw_config
+
+    merged_box: dict[str, Any] = {}
+
+    def _mutate(raw: dict[str, Any]) -> None:
+        cur = dict(DEFAULT_EMAIL_NOTIFICATION_SETTINGS)
+        existing_e = raw.get("email_and_notifications")
+        if isinstance(existing_e, dict):
+            cur.update(existing_e)
+        for k in DEFAULT_EMAIL_NOTIFICATION_SETTINGS:
+            if k in settings:
+                cur[k] = settings[k]
+        raw["email_and_notifications"] = cur
+        merged_box.update(cur)
+
+    atomic_update_raw_config(_mutate, config_path=config_path)
     if password is not None:
         cs = credential_store or CredentialStore()
         clean_pw = password.strip()
         if clean_pw:
             cs.set_api_key(EMAIL_CREDENTIAL_KEY, clean_pw)
-    return merged
+    return merged_box
 
 
 def get_email_password(credential_store: CredentialStore | None = None) -> str:
@@ -181,7 +190,8 @@ def _resolve_email_credentials(
     cfg = load_email_settings(config_path)
     addr = str(cfg.get("email_address", "")).strip()
     raw_pw = get_email_password(credential_store)
-    pw = raw_pw.replace(" ", "") if str(cfg.get("provider") or "").lower() == "gmail" else raw_pw
+    _prov_l = str(cfg.get("provider") or "").strip().lower()
+    pw = "".join(raw_pw.split()) if _prov_l in {"gmail", "yahoo", "icloud", "fastmail", "aol"} else raw_pw
     if not addr or not pw:
         return cfg, addr, pw, "Email account or App Password is not configured yet. Open Settings -> Memory Palace -> Email & Alerts to connect your email."
     return cfg, addr, pw, ""

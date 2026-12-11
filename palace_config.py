@@ -136,7 +136,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.96i"
+FAIRYBREAD_VERSION = "0.96j"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -743,6 +743,32 @@ def _write_raw_config(data: dict[str, Any], config_path: Path = CONFIG_PATH) -> 
                     tmp_path.unlink()
                 except OSError:
                     pass
+
+
+def atomic_update_raw_config(
+    mutator: Any,
+    config_path: Path = CONFIG_PATH,
+) -> dict[str, Any]:
+    """Thread-safe read-modify-write under _CONFIG_WRITE_LOCK to prevent lost updates across modules."""
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    with _CONFIG_WRITE_LOCK:
+        data = _read_raw_config(config_path)
+        mutator(data)
+        payload = json.dumps(data, indent=2) + "\n"
+        tmp_path = config_path.with_name(f"{config_path.name}.{os.getpid()}.{uuid4().hex[:8]}.tmp")
+        try:
+            with tmp_path.open("w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(str(tmp_path), str(config_path))
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+        return data
 
 
 def load_provider_configs(

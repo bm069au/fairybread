@@ -4763,8 +4763,8 @@ class V093ReleaseFeaturesTests(unittest.TestCase):
 
     def test_7_installer_iss_v093_and_update_only(self):
         iss = (Path(__file__).with_name("fairybread_setup.iss")).read_text(encoding="utf-8")
-        self.assertIn('AppDispVer "0.96i"', iss)
-        self.assertIn('AppWinVer "0.96.9.0"', iss)
+        self.assertIn('AppDispVer "0.96j"', iss)
+        self.assertIn('AppWinVer "0.96.10.0"', iss)
         self.assertIn("1. Update only (Recommended", iss)
         self.assertIn("/UPDATEONLY", iss)
         self.assertIn("ShouldAutoRelaunchUpdateOnly", iss)

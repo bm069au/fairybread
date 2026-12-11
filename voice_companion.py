@@ -736,6 +736,99 @@ def _extract_json_obj(raw_text: str) -> dict | None:
     return None
 
 
+# [VOICE_SPEEDUP_v0.96j] Incremental sentence splitter for streaming LLM -> TTS.
+# Fires on_sentence(sentence) as soon as sentence 1 finishes generating, while holding back
+# any trailing [TAG ...] markers or leading JSON objects so raw syntax is never spoken aloud.
+# Revert note: delete this class and pass on_sentence_ready=None to respond().
+class _IncrementalSentenceBuffer:
+    _SENT_SPLIT_RE = re.compile(r"(.+?[.!?](?:[\"'\)\]]+)?)(?:\s+|$)", re.DOTALL)
+
+    def __init__(self, on_sentence: Callable[[str], None]):
+        self._on_sentence = on_sentence
+        self._buf = ""
+        self._seen_bracket_tag = False
+        self._looks_like_json = False
+        self.emitted_count = 0
+
+    def feed(self, delta: str) -> None:
+        if not delta or self._seen_bracket_tag or self._looks_like_json:
+            return
+        self._buf += delta
+        stripped_lead = self._buf.lstrip()
+        if not stripped_lead:
+            return
+        if stripped_lead.startswith("{") or stripped_lead.startswith("```"):
+            self._looks_like_json = True
+            return
+        # If a bracket tag begins (e.g. [SAVE_MEMORY ...]), emit any clean text before '[' and stop streaming
+        br_idx = self._buf.find("[")
+        if br_idx != -1:
+            prefix = self._buf[:br_idx].strip()
+            self._buf = ""
+            self._seen_bracket_tag = True
+            if prefix:
+                self._emit(prefix)
+            return
+        # Extract complete sentences (at least 10 chars so abbreviations/single words don't stutter)
+        while True:
+            m = self._SENT_SPLIT_RE.match(self._buf)
+            if not m:
+                break
+            end_pos = m.end()
+            # Only flush on whitespace boundary (not end-of-string yet, since next chunk might continue a word/URL)
+            if end_pos >= len(self._buf) and not self._buf[-1].isspace():
+                break
+            cand = m.group(1).strip()
+            if len(cand) < 10:
+                break
+            self._buf = self._buf[end_pos:]
+            self._emit(cand)
+
+    def flush(self) -> None:
+        if self._looks_like_json:
+            return
+        rem = self._buf.strip()
+        self._buf = ""
+        if rem:
+            br_idx = rem.find("[")
+            if br_idx != -1:
+                rem = rem[:br_idx].strip()
+            if rem:
+                self._emit(rem)
+
+    def _emit(self, raw_sentence: str) -> None:
+        cleaned = clean_text_for_speech(raw_sentence)
+        if cleaned:
+            self.emitted_count += 1
+            try:
+                self._on_sentence(cleaned)
+            except Exception:
+                pass
+
+
+# [VOICE_SPEEDUP_v0.96j] Lightweight keyword gates for optional voice-tool prompt rules.
+# Keeps normal voice turns ~1,800 chars leaner (faster TTFT) while still injecting tool instructions
+# whenever the user actually mentions mic/noise/model/tier/name changes.
+# Revert note: have _utterance_needs_voice_tool() always return True to restore full prompt injection.
+_VOICE_SENS_KEYWORDS = (
+    "sensitiv", "microphon", "mic ", "barge", "interrupt", "filler", "noise", "cough", "sniff",
+    "strikethrough", "crossed out", "struck out", "skipped", "ignore", "pause", "silence", "timeout",
+    "submit phrase", "vocal command", "voice command", "keep saying", "don't skip", "dont skip",
+)
+_MODEL_TIER_KEYWORDS = (
+    "model", "tier", "lighter", "faster", "cheaper", "heavier", "deeper", "pro ", "flash",
+    "gpt", "gemini", "openai", "deepseek", "downgrade", "upgrade", "auto tier", "switch to",
+)
+_NAME_CHANGE_KEYWORDS = (
+    "call yourself", "your name", "name you", "rename", "call you ", "go by ",
+)
+
+
+def _utterance_needs_tool(utterance: str, keywords: tuple[str, ...]) -> bool:
+    u = f" {(utterance or '').lower()} "
+    return any(kw in u for kw in keywords)
+
+
 class VoiceCompanion:
     """Fast conversational voice layer that chats naturally and delegates/steers heavy work."""
 
@@ -757,11 +850,15 @@ class VoiceCompanion:
         self._last_requested_provider: str = ""
         self._candidate_skip_reasons: list[str] = []
         self.temp_provider_override: str = ""
+        from companion_actions import RiffBuffer
+        self._riff_buffer = RiffBuffer()
 
     def reset(self) -> None:
         self._history.clear()
         self._compacted_summary = ""
         self._recent_closers.clear()
+        if hasattr(self, "_riff_buffer"):
+            self._riff_buffer.clear()
 
     def _build_provider_candidates(
         self,
@@ -862,11 +959,41 @@ class VoiceCompanion:
                 system_prompt: str = "",
                 history_messages: list[dict[str, str]] | None = None,
                 low_latency: bool = True,
+                on_text_chunk: Callable[[str], None] | None = None,
                 _k=ds_key,
                 _m=ds_model,
             ) -> str:
                 cli = _get_cached_openai_client(_k, base_url="https://api.deepseek.com", timeout=15.0)
-                msgs = _build_chat_messages(prompt_text, system_prompt, history_messages)
+                # [VOICE_SPEEDUP_v0.96j] Per-attempt effective model tag in system_prompt (revert: remove _rt_sys).
+                _rt_sys = (
+                    f"[ACTIVE RUNTIME: provider=deepseek | model={_m} | Fairybread v{FAIRYBREAD_VERSION}]\n{system_prompt}"
+                    if system_prompt
+                    else f"[ACTIVE RUNTIME: provider=deepseek | model={_m} | Fairybread v{FAIRYBREAD_VERSION}]"
+                )
+                msgs = _build_chat_messages(prompt_text, _rt_sys, history_messages)
+                # [VOICE_SPEEDUP_v0.96j] Stream tokens when on_text_chunk is supplied so TTS can start on sentence 1.
+                # Revert note: remove the `if on_text_chunk is not None:` block to return to non-streaming.
+                if on_text_chunk is not None:
+                    pieces: list[str] = []
+                    stream_resp = cli.chat.completions.create(
+                        model=_m,
+                        messages=msgs,
+                        temperature=0.65,
+                        max_tokens=320 if low_latency else 600,
+                        stream=True,
+                    )
+                    for ev in stream_resp:
+                        delta = getattr(getattr(ev.choices[0], "delta", None), "content", None) if getattr(ev, "choices", None) else None
+                        if delta:
+                            pieces.append(delta)
+                            try:
+                                on_text_chunk(delta)
+                            except Exception:
+                                pass
+                    txt = "".join(pieces).strip()
+                    in_t, out_t = extract_sdk_usage_tokens(None, prompt_text=prompt_text, output_text=txt)
+                    emit_llm_cost("deepseek", _m, in_t, out_t, source="voice_companion")
+                    return txt
                 resp = cli.chat.completions.create(
                     model=_m,
                     messages=msgs,
@@ -906,6 +1033,7 @@ class VoiceCompanion:
                 system_prompt: str = "",
                 history_messages: list[dict[str, str]] | None = None,
                 low_latency: bool = True,
+                on_text_chunk: Callable[[str], None] | None = None,
                 _k=gem_key,
                 _models=tuple(gem_models),
             ) -> str:
@@ -923,17 +1051,77 @@ class VoiceCompanion:
                 last_err: Exception | None = None
                 for gm in _models:
                     try:
+                        # [VOICE_SPEEDUP_v0.96j] Per-attempt effective model tag so Gemini knows its exact serving model even on fallback.
+                        # Revert note: use `full_content` directly instead of `attempt_content`.
+                        _gm_rt = f"[ACTIVE RUNTIME: provider=gemini | model={gm} | Fairybread v{FAIRYBREAD_VERSION}]"
+                        attempt_content = f"{_gm_rt}\n\n{full_content}" if full_content else _gm_rt
+                        # [VOICE_SPEEDUP_v0.96j] Fix gemini-4-* empty-reply trap with thinking_budget=0:
+                        # Benchmarked gemini-4-neon returning "" after 3.8s when thinking_budget=0.
+                        # Use thinking_level="low" on gemini-4-* models; keep thinking_budget=0 on gemini-3.x/2.5.
+                        # Revert note: replace _build_gem_cfg with ThinkingConfig(thinking_budget=0).
+                        cfg_g = None
                         if low_latency:
-                            try:
+                            gm_low = gm.lower()
+                            if gm_low.startswith("gemini-4"):
+                                cfg_g = types.GenerateContentConfig(
+                                    thinking_config=types.ThinkingConfig(thinking_level="low"),
+                                    max_output_tokens=360,
+                                )
+                            else:
                                 cfg_g = types.GenerateContentConfig(
                                     thinking_config=types.ThinkingConfig(thinking_budget=0),
                                     max_output_tokens=360,
                                 )
-                                r = cli.models.generate_content(model=gm, contents=full_content, config=cfg_g)
+
+                        # [VOICE_SPEEDUP_v0.96j] Stream Gemini tokens via generate_content_stream when on_text_chunk is set
+                        # so sentence 1 can start TTS synthesis immediately while sentences 2-3 finish generating.
+                        # Revert note: remove `if on_text_chunk is not None:` block to return to non-streaming.
+                        if on_text_chunk is not None:
+                            pieces: list[str] = []
+                            last_chunk_obj = None
+                            try:
+                                stream_it = (
+                                    cli.models.generate_content_stream(model=gm, contents=attempt_content, config=cfg_g)
+                                    if cfg_g is not None
+                                    else cli.models.generate_content_stream(model=gm, contents=attempt_content)
+                                )
+                                for ch in stream_it:
+                                    last_chunk_obj = ch
+                                    c_txt = getattr(ch, "text", "") or ""
+                                    if c_txt:
+                                        pieces.append(c_txt)
+                                        try:
+                                            on_text_chunk(c_txt)
+                                        except Exception:
+                                            pass
                             except Exception:
-                                r = cli.models.generate_content(model=gm, contents=full_content)
+                                if not pieces:
+                                    r = cli.models.generate_content(model=gm, contents=attempt_content)
+                                    last_chunk_obj = r
+                                    c_txt = (getattr(r, "text", "") or "").strip()
+                                    if c_txt:
+                                        pieces.append(c_txt)
+                                        try:
+                                            on_text_chunk(c_txt)
+                                        except Exception:
+                                            pass
+                                else:
+                                    raise
+                            txt = "".join(pieces).strip()
+                            if txt:
+                                self._last_models["gemini"] = gm
+                                in_t, out_t = extract_sdk_usage_tokens(last_chunk_obj, prompt_text=attempt_content, output_text=txt)
+                                emit_llm_cost("gemini", gm, in_t, out_t, source="voice_companion")
+                                return txt
+                            continue
+
+                        if cfg_g is not None:
+                            try:
+                                r = cli.models.generate_content(model=gm, contents=attempt_content, config=cfg_g)
+                            except Exception:
+                                r = cli.models.generate_content(model=gm, contents=attempt_content)
                         else:
-                            r = cli.models.generate_content(model=gm, contents=full_content)
+                            r = cli.models.generate_content(model=gm, contents=attempt_content)
                         txt = (getattr(r, "text", "") or "").strip()
                         if txt:
                             self._last_models["gemini"] = gm
@@ -971,6 +1159,7 @@ class VoiceCompanion:
                 system_prompt: str = "",
                 history_messages: list[dict[str, str]] | None = None,
                 low_latency: bool = True,
+                on_text_chunk: Callable[[str], None] | None = None,
                 _k=oai_key,
                 _models=oai_models_t,
             ) -> str:
@@ -978,8 +1167,9 @@ class VoiceCompanion:
                 last_err: Exception | None = None
                 for om in _models:
                     kw: dict = {"model": om}
-                    if system_prompt:
-                        kw["instructions"] = system_prompt
+                    # [VOICE_SPEEDUP_v0.96j] Per-attempt effective model tag in OpenAI instructions (revert: use `if system_prompt: kw["instructions"] = system_prompt`).
+                    _om_rt = f"[ACTIVE RUNTIME: provider=openai | model={om} | Fairybread v{FAIRYBREAD_VERSION}]"
+                    kw["instructions"] = f"{_om_rt}\n{system_prompt}" if system_prompt else _om_rt
                     if history_messages:
                         msg_list = [{"role": m["role"], "content": m["content"]} for m in history_messages if m.get("content")]
                         msg_list.append({"role": "user", "content": prompt_text})
@@ -987,6 +1177,42 @@ class VoiceCompanion:
                     else:
                         kw["input"] = prompt_text
                     try:
+                        # [VOICE_SPEEDUP_v0.96j] Stream OpenAI Responses API deltas when on_text_chunk is set.
+                        # Revert note: remove `if on_text_chunk is not None:` block to return to non-streaming.
+                        if on_text_chunk is not None:
+                            pieces: list[str] = []
+                            stream_kw = dict(kw)
+                            stream_kw["stream"] = True
+                            if low_latency and not om.lower().startswith("gpt-4o"):
+                                stream_kw["reasoning"] = {"effort": "low"}
+                            try:
+                                stream_ev = cli.responses.create(**stream_kw)
+                            except Exception as reasoning_exc:
+                                if "reasoning" in stream_kw:
+                                    stream_kw.pop("reasoning", None)
+                                    stream_ev = cli.responses.create(**stream_kw)
+                                else:
+                                    raise reasoning_exc
+                            final_resp = None
+                            for ev in stream_ev:
+                                ev_type = str(getattr(ev, "type", "") or "")
+                                if ev_type == "response.output_text.delta":
+                                    delta = str(getattr(ev, "delta", "") or "")
+                                    if delta:
+                                        pieces.append(delta)
+                                        try:
+                                            on_text_chunk(delta)
+                                        except Exception:
+                                            pass
+                                elif ev_type == "response.completed":
+                                    final_resp = getattr(ev, "response", None)
+                            txt = "".join(pieces).strip()
+                            if txt:
+                                self._last_models["openai"] = om
+                                in_t, out_t = extract_sdk_usage_tokens(final_resp, prompt_text=prompt_text, output_text=txt)
+                                emit_llm_cost("openai", om, in_t, out_t, source="voice_companion")
+                                return txt
+                            continue
                         if low_latency and not om.lower().startswith("gpt-4o"):
                             try:
                                 r = cli.responses.create(**kw, reasoning={"effort": "low"})
@@ -1329,6 +1555,7 @@ class VoiceCompanion:
         low_latency: bool = True,
         question: str = "",
         recent_topic_text: str = "",
+        on_text_chunk: Callable[[str], None] | None = None,
     ) -> tuple[str, str, str, str, bool, str]:
         cands = self._build_provider_candidates(
             talk_only=talk_only,
@@ -1353,6 +1580,8 @@ class VoiceCompanion:
                         call_kw["history_messages"] = history_messages
                     if "low_latency" in sig.parameters:
                         call_kw["low_latency"] = low_latency
+                    if "on_text_chunk" in sig.parameters and on_text_chunk is not None:
+                        call_kw["on_text_chunk"] = on_text_chunk
                 except (TypeError, ValueError):
                     pass
                 raw_in = prompt_text if call_kw or not system_prompt else f"{system_prompt}\n\n{prompt_text}"
@@ -1374,6 +1603,9 @@ class VoiceCompanion:
 
     def _remember(self, user_text: str, spoken_reply: str) -> None:
         self._history.append((user_text, spoken_reply))
+        if hasattr(self, "_riff_buffer"):
+            self._riff_buffer.add("user", user_text)
+            self._riff_buffer.add("assistant", spoken_reply)
         if len(self._history) > self._lock_history_limit:
             overflow = self._history[: len(self._history) - self._lock_history_limit]
             self._history = self._history[-self._lock_history_limit :]
@@ -1565,6 +1797,8 @@ class VoiceCompanion:
         extra_quorum_context: str = "",
         include_palace_code: bool = False,
         recent_skipped_words: list[str] | None = None,
+        on_sentence_ready: Callable[[str], None] | None = None,
+        memory_db_path: Path | None = None,
     ) -> VoiceCompanionDecision:
         utterance = (user_utterance or "").strip()
         if not utterance:
@@ -1579,6 +1813,16 @@ class VoiceCompanion:
                 avatar_palette=avatar_palette,
                 slot_index=slot_index,
             )
+
+        from companion_actions import (
+            extract_picked_name_tag,
+            format_standing_rules_prompt_block,
+            is_pick_name_request,
+            is_referential_draw_request,
+            parse_natural_rename_commands,
+            parse_standing_style_rules,
+        )
+        from memory_service import load_standing_rules, save_standing_rule
 
         try:
             v_cfg = load_voice_settings(self.config_path)
@@ -1613,6 +1857,38 @@ class VoiceCompanion:
             prov_attr = {}
 
         custom_given = clean_given_name(str(prov_attr.get("given_name") or ""))
+        # Shared natural-language action layer: pre-apply explicit renames & standing style rules immediately
+        _pre_applied_names: list[dict[str, str]] = []
+        _pre_saved_rules: list[str] = []
+        try:
+            _known_alias_map: dict[str, str] = {}
+            for _pk, _pv in (load_provider_configs(self.config_path) or {}).items():
+                if isinstance(_pv, dict) and str(_pv.get("given_name") or "").strip():
+                    _known_alias_map[str(_pv["given_name"]).strip().lower()] = str(_pk).strip().lower()
+            _parsed_renames = parse_natural_rename_commands(
+                utterance,
+                active_provider=eff_prov,
+                known_aliases=_known_alias_map,
+            )
+            if _parsed_renames:
+                _pre_applied_names = self._persist_agent_name_updates(
+                    [{"provider": _rp, "given_name": _rn} for _rp, _rn in _parsed_renames],
+                    default_provider=eff_prov,
+                )
+                for _ait in _pre_applied_names:
+                    if _ait.get("provider") == eff_prov:
+                        custom_given = _ait["given_name"]
+            for _sr in parse_standing_style_rules(utterance):
+                if save_standing_rule(_sr, db_path=memory_db_path):
+                    _pre_saved_rules.append(_sr)
+        except Exception:
+            pass
+        _is_pick_name_turn = is_pick_name_request(utterance)
+        _pre_saved_set = {r.lower() for r in _pre_saved_rules}
+        _standing_rules_block = format_standing_rules_prompt_block(
+            [r for r in load_standing_rules(db_path=memory_db_path) if r.lower() not in _pre_saved_set]
+        )
+
         eff_pid = (
             persona_id
             or str(v_cfg.get("active_voice_persona") or prov_attr.get("conversational_mode") or "normal_female")
@@ -1628,6 +1904,50 @@ class VoiceCompanion:
         eff_shape = (avatar_shape or str(prov_attr.get("avatar_shape") or p_meta.get("avatar_shape") or "neural_core")).strip()
         eff_palette = (avatar_palette or str(prov_attr.get("avatar_palette") or p_meta.get("avatar_palette") or "tulsa_cyan")).strip()
         eff_evolve = bool(p_meta.get("evolve_user_profile", True))
+
+        # Speak-first async "draw that for me" in Voice Mode (including Talk Mode):
+        # runs AFTER persona/voice/avatar resolution so the active speaker's real voice is always preserved.
+        if is_referential_draw_request(utterance):
+            if not hasattr(self, "_riff_buffer") or not self._riff_buffer.has_context():
+                _clarify = "What would you like me to draw? We haven't started riffing on anything yet."
+                if on_sentence_ready is not None:
+                    try:
+                        on_sentence_ready(_clarify)
+                    except Exception:
+                        pass
+                return VoiceCompanionDecision(
+                    action="chat",
+                    spoken_reply=_clarify,
+                    delegated_task="",
+                    provider_used=eff_prov or "local",
+                    speaker_name=eff_speaker,
+                    persona_id=eff_pid,
+                    voice_name=eff_voice,
+                    avatar_shape=eff_shape,
+                    avatar_palette=eff_palette,
+                    slot_index=slot_index,
+                    updated_attributions=_pre_applied_names,
+                )
+            _draw_task = self._riff_buffer.format_for_draw_expansion(utterance)
+            _fast_reply = "On it — sketching that out for you right now."
+            if on_sentence_ready is not None:
+                try:
+                    on_sentence_ready(_fast_reply)
+                except Exception:
+                    pass
+            return VoiceCompanionDecision(
+                action="delegate",
+                spoken_reply=_fast_reply,
+                delegated_task=_draw_task,
+                provider_used=eff_prov or "local",
+                speaker_name=eff_speaker,
+                persona_id=eff_pid,
+                voice_name=eff_voice,
+                avatar_shape=eff_shape,
+                avatar_palette=eff_palette,
+                slot_index=slot_index,
+                updated_attributions=_pre_applied_names,
+            )
         raw_bp = str(p_meta.get("blueprint") or "").strip()
         preset_sp = str(p_meta.get("speaker_name") or "").strip()
         persona_blueprint = (
@@ -1733,6 +2053,34 @@ class VoiceCompanion:
             "  • Fairybread applies the model tier change immediately and strips the tag before speaking. Confirm the switch naturally out loud.\n"
         )
 
+        # [VOICE_SPEEDUP_v0.96j] Only inject verbose voice-customization / model-tier / name-change tool rules
+        # when the user's utterance (or recent skipped words) actually touches those topics (~1,800 chars saved per turn).
+        # Revert note: set all three `_needs_*` booleans to True to restore unconditional injection.
+        _needs_sens_tool = bool(recent_skip_clean) or _utterance_needs_tool(utterance, _VOICE_SENS_KEYWORDS)
+        _needs_tier_tool = _utterance_needs_tool(utterance, _MODEL_TIER_KEYWORDS)
+        _sens_rule_active = f"{voice_sens_tool_rule}\n" if _needs_sens_tool else ""
+        _tier_rule_active = f"{model_tier_tool_rule}\n" if _needs_tier_tool else ""
+        # Always keep the 2-line NAME CHANGE TOOL active (~180 chars) so natural naming like
+        # "I want to call you John" / "from now on you're John" always works without manual settings edits.
+        _name_rule_active = (
+            f"NAME CHANGE TOOL: If the user gives you (or another AI) a new name to go by (e.g. 'I want to call you John', 'call yourself Ash', or 'from now on you're Max'), "
+            f"emit `[SET_AGENT_NAME provider=\"{eff_prov or 'auto'}\" name=\"NewName\"]` at the very end so Fairybread saves it permanently, and adopt the name naturally out loud.\n"
+        )
+
+        _pick_name_directive = (
+            "NAME PICKING DIRECTIVE: The user just asked you to pick a real human name for yourself. "
+            "Choose a natural, memorable first name (never 'Assistant', never a provider name), introduce yourself warmly with it, "
+            "and append `[MY_NAME: ChosenName]` at the very end so Fairybread saves it permanently.\n"
+            if _is_pick_name_turn
+            else ""
+        )
+        _pre_action_note = ""
+        if _pre_applied_names:
+            _nm_pairs = ", ".join(f"{x['provider']} -> {x['given_name']}" for x in _pre_applied_names)
+            _pre_action_note += f"[SILENTLY SAVED NEW NAMES: {_nm_pairs} — acknowledge naturally like a person, no robotic config messages.]\n"
+        if _pre_saved_rules:
+            _pre_action_note += f"[SILENTLY SAVED USER STYLE PREFERENCE: {'; '.join(_pre_saved_rules)} — adopt this immediately in this reply and acknowledge naturally.]\n"
+
         if talk_only:
             mode_cap_line = (
                 "SOURCE CODE ACCESS IS ACTIVE (`{ } Code` button is ON): You CAN read and inspect Fairybread's live Python source code provided in the prompt below (including full function/class implementations and symbol maps — NOT just headers). Discuss how the actual code works accurately in plain spoken English (summarize logic, line numbers, and module/function behavior clearly without reading raw punctuation aloud).\n\n"
@@ -1743,6 +2091,9 @@ class VoiceCompanion:
                 f"You are {eff_speaker} in Fairybread Live Voice Mode — a deeply natural, attentive conversational partner.\n"
                 f"{mode_cap_line}"
                 f"{identity_rule}\n"
+                f"{_standing_rules_block}"
+                f"{_pick_name_directive}"
+                f"{_pre_action_note}"
                 f"{role_attr_block}"
                 f"{persona_header}"
                 f"{quorum_block}"
@@ -1750,10 +2101,9 @@ class VoiceCompanion:
                 f"{pers_block}"
                 f"{VOICE_ANTI_STALL_RULES}\n"
                 f"{mem_rule_talk}\n"
-                f"{voice_sens_tool_rule}\n"
-                f"{model_tier_tool_rule}\n"
-                f"NAME CHANGE TOOL: If the user gives you (or another AI) a new name to go by (e.g. 'call yourself Ash' or 'I will name you Max'), "
-                f"emit `[SET_AGENT_NAME provider=\"{eff_prov or 'auto'}\" name=\"NewName\"]` at the very end so Fairybread saves it permanently, and adopt the name naturally out loud.\n"
+                f"{_sens_rule_active}"
+                f"{_tier_rule_active}"
+                f"{_name_rule_active}"
             )
             prompt = (
                 f"{mem_block}"
@@ -1765,9 +2115,13 @@ class VoiceCompanion:
                 f"USER JUST SAID: {utterance}\n\n"
                 "SPOKEN STYLE RULES:\n"
                 "- Reply in plain natural conversational sentences only (1-3 crisp spoken sentences, contractions okay).\n"
-                "- Engage directly with the substance of what the user just said; follow genuine topic shifts, jokes, and side tangents naturally while staying locked onto the active subject when the user challenges your style.\n"
-                "- ZERO JSON, ZERO markdown, ZERO asterisks, ZERO bullet lists, ZERO URLs, ZERO code blocks, and ZERO [bracket tags] OTHER than optional trailing `[SAVE_MEMORY ...]`, `[SET_AGENT_NAME ...]`, `[SET_VOICE_SENSITIVITY ...]`, `[SET_MODEL_TIER ...]`, `[ADD_IGNORED_NOISE ...]`, `[ALWAYS_INCLUDE_WORD ...]`, `[REMOVE_IGNORED_NOISE ...]`, or `[ADD_VOICE_SUBMIT_PHRASE ...]`."
+                "- React to the user's last point or joke FIRST, then 'yes-and' / build on funny ideas or tangents naturally instead of giving clinical assistant replies.\n"
+                "- Zero false enthusiasm, zero 'great question', zero over-apologizing, zero customer-service sign-offs; ask at most one natural follow-up only when it genuinely moves the conversation forward.\n"
+                "- ZERO JSON, ZERO markdown, ZERO asterisks, ZERO bullet lists, ZERO URLs, ZERO code blocks, and ZERO [bracket tags] OTHER than optional trailing `[SAVE_MEMORY ...]`, `[SET_AGENT_NAME ...]`, `[MY_NAME: ...]`, `[SET_VOICE_SENSITIVITY ...]`, `[SET_MODEL_TIER ...]`, `[ADD_IGNORED_NOISE ...]`, `[ALWAYS_INCLUDE_WORD ...]`, `[REMOVE_IGNORED_NOISE ...]`, or `[ADD_VOICE_SUBMIT_PHRASE ...]`."
             )
+            # [VOICE_SPEEDUP_v0.96j] Stream LLM chunks through _IncrementalSentenceBuffer when on_sentence_ready is provided.
+            # Revert note: set _sent_buf = None to disable streaming sentence dispatch.
+            _sent_buf = _IncrementalSentenceBuffer(on_sentence_ready) if on_sentence_ready is not None else None
             try:
                 raw_out, pname, m_used, req_p, fell_back, fb_reason = self._invoke_fast_llm_detailed(
                     prompt,
@@ -1780,7 +2134,10 @@ class VoiceCompanion:
                     low_latency=(not bool(code_ctx)),
                     question=utterance,
                     recent_topic_text=topic_lock,
+                    on_text_chunk=(_sent_buf.feed if _sent_buf is not None else None),
                 )
+                if _sent_buf is not None:
+                    _sent_buf.flush()
             except Exception as exc:
                 dec = VoiceCompanionDecision(
                     action="chat",
@@ -1808,9 +2165,12 @@ class VoiceCompanion:
             candidate_txt = str(obj.get("spoken_reply") or raw_out) if (isinstance(obj, dict) and obj.get("spoken_reply")) else raw_out
             stripped_txt, parsed_saves = parse_save_memory_tags(candidate_txt, replace_with_badge=False)
             stripped_txt, name_tags = parse_set_agent_name_tags(stripped_txt)
+            stripped_txt, picked_nm = extract_picked_name_tag(stripped_txt)
+            if picked_nm:
+                name_tags.append({"provider": (pname if pname and pname != "fallback" else eff_prov), "given_name": picked_nm})
             stripped_txt, sens_tags, noise_tags = parse_voice_sensitivity_and_noise_tags(stripped_txt)
             stripped_txt, tier_tags = parse_set_model_tier_tags(stripped_txt)
-            applied_names = self._persist_agent_name_updates(
+            applied_names = list(_pre_applied_names) + self._persist_agent_name_updates(
                 name_tags,
                 default_provider=(pname if pname and pname != "fallback" else eff_prov),
             )
@@ -2200,6 +2560,8 @@ class VoiceCompanion:
         living_profile_text: str = "",
         include_palace_code: bool = False,
         recent_skipped_words: list[str] | None = None,
+        on_sentence_ready: Callable[[str], None] | None = None,
+        memory_db_path: Path | None = None,
     ) -> list[VoiceCompanionDecision]:
         """Run a 1-AI Roleplay turn or a 2-4 AI Table Quorum volley with peer reactions and anti-loop brake."""
         utterance = (user_utterance or "").strip()
@@ -2256,8 +2618,12 @@ class VoiceCompanion:
             p_meta = personas.get(pid) or personas.get("default") or personas.get("normal_female") or {}
             custom_given = clean_given_name(str(p_attr.get("given_name") or ""))
             raw_sp = str(raw_s.get("speaker_name") or "").strip()
+            # Never inherit a stale speaker_name (e.g. Gemini's 'Max') from an 'auto' slot for a different provider
+            _is_auto_slot = (prov == "auto" and cast_slots is None)
             if custom_given and (not raw_sp or raw_sp.lower() in _preset_placeholders or cast_slots is None):
                 sp_name = custom_given
+            elif _is_auto_slot:
+                sp_name = str(p_attr.get("display_name") or p_meta.get("speaker_name") or (eff_prov.title() if eff_prov else f"Seat {idx + 1}")).strip()
             else:
                 sp_name = raw_sp or custom_given or str(p_meta.get("speaker_name") or p_attr.get("display_name") or f"Seat {idx + 1}").strip()
             v_name = str(raw_s.get("voice_name") or p_attr.get("voice_name") or ((p_meta.get("voice_hints") or {}).get("openai")) or "coral").strip()
@@ -2301,6 +2667,8 @@ class VoiceCompanion:
                 living_profile_text=living_profile_text,
                 include_palace_code=include_palace_code,
                 recent_skipped_words=recent_skipped_words,
+                on_sentence_ready=on_sentence_ready,
+                memory_db_path=memory_db_path,
             )
             return [single]
 
@@ -2327,6 +2695,8 @@ class VoiceCompanion:
                 living_profile_text=living_profile_text,
                 include_palace_code=include_palace_code,
                 recent_skipped_words=recent_skipped_words,
+                on_sentence_ready=on_sentence_ready,
+                memory_db_path=memory_db_path,
             )
             return [single]
 

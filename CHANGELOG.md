@@ -1,3 +1,21 @@
+# Fairybread — v0.96j Unified Release (Win_x64) Changelog
+
+**Version:** `0.96j` (`0.96.10.0`)
+
+## Summary of Changes in `v0.96j`
+- **Living Companion Natural-Language Action Layer (`companion_actions.py`, `orchestrator.py`, `voice_companion.py`, `memory_service.py`, `palace_gui.py`):**
+  - Unified natural-language naming across Single/Multi × Text/Voice (`"your name is now Greg"`, `"Claude, I want to call you Bill, and DeepSeek, I'd like to call you Jimmy"`, `"I want you to pick a name"` with `[MY_NAME]` validation & junk/false-positive guards).
+  - Automatic standing style & behavior rules (`"be funnier"`, `"less formal"`, `"never use bullet points"`, etc.) saved atomically to `memory.db` with SQL-level `memory_type` filtering, upsert-before-delete contradiction cleanup, and symmetric Text + Voice learning (`evolve_conversational_signature_from_turns()` in both modes).
+  - Session-scoped `RiffBuffer` and context-aware `"draw that for me"` across Text Mode (never bypassing LLM on referential draws) and Voice/Talk Mode (speak-first immediate confirmation + async image rendering).
+- **Voice Speedup, Stability & Adaptive Rounds (`voice_companion.py`, `voice_service.py`, `orchestrator.py`, `openai_provider.py`, `gemini_provider.py`):**
+  - Fixed Gemini 4 empty-reply trap (`thinking_level="low"`), added streaming LLM → `StreamingSpeechQueue` TTS, per-attempt system-prompt `[ACTIVE RUNTIME: provider=... | model=...]` self-awareness, strict 4-step voice resolution chain + per-chunk TTS diagnostics, ghost-audio cancellation on End Talk, and needs-based 2+ AI fast routing + Smart Round-1 Agreement Gate.
+- **Beta-Free Software License Agreement & Acceptable Use Terms (`LICENSE.txt`, `LICENSE.md`, `docs/terms.html`, `palace_gui.py`):**
+  - Updated EULA clearly stating Beta editions are 100% free during Beta, adding dual-jurisdiction anti-criminal/anti-hacking/anti-fraud/anti-impersonation Acceptable Use + automatic revocation, Agentic Actions disclaimer, AS-IS & consequential-damages exclusion, AUD $0 Beta liability cap, user indemnification, class-action waiver, South Australia venue, and Australian Consumer Law savings clause. Added `Help → License & Terms of Use…` in-app dialog.
+- **5-Round Cross-Module Bug Audit Hardening (`cost_service.py`, `attachment_service.py`, `email_service.py`, `palace_config.py`, `memory_service.py`, `palace_gui.py`):**
+  - Fixed input-token under-counting & delimiter-safe model-rate matching in `cost_service.py`, oversized vision image fallback guard in `attachment_service.py`, atomic config updates (`atomic_update_raw_config`) + multi-provider app-password whitespace stripping in `email_service.py`, verbatim-evidence support gate in `memory_service.py`, and excluding `"jellyfin"` from AI provider count in `palace_gui.py`.
+
+---
+
 # Fairybread — v0.96i Unified Release (Win_x64) Changelog
 
 **Version:** `0.96i` (`0.96.9.0`)

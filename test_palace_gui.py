@@ -1345,7 +1345,7 @@ class WindowTests(unittest.TestCase):
         from palace_config import FAIRYBREAD_VERSION, bump_minor_letter_version
         from search_service import is_terse_patch_confirmation, parse_turn_commands
 
-        self.assertEqual(FAIRYBREAD_VERSION, '0.96i')
+        self.assertEqual(FAIRYBREAD_VERSION, '0.96j')
         gui_src = Path(__file__).with_name('palace_gui.py').read_text(encoding='utf-8')
         self.assertIn('Proprietary Source-Available Donationware (NOT Open Source)', gui_src)
         self.assertNotIn('open-source', gui_src.lower())
@@ -3909,7 +3909,7 @@ class VoiceUpgradeTests(unittest.TestCase):
                 io_c.feed(_tone_pcm(1500))
                 sess_c._poll_audio()
             self.assertTrue(sess_c._speech_detected)
-            sess_c._speech_onset_ts = _t.monotonic() - 14.5
+            sess_c._speech_onset_ts = _t.monotonic() - 30.5
             io_c.feed(_tone_pcm(1500))
             sess_c._poll_audio()
             self.assertEqual(len(flushed_c), 1)

@@ -283,13 +283,30 @@ class GeminiProvider(AIProvider):
         parts: list[Any], events: _AttemptEvents,
     ) -> Iterator[StreamEvent]:
         original_model = model
-        config, thoughts_enabled = self._stream_config(system, thoughts=True)
+        base_system = system or ""
+
+        # [VOICE_SPEEDUP_v0.96j] Inject per-attempt effective model ID into Gemini system_instruction
+        # (never user prompt) and re-tag if retired-model fallback changes `model`.
+        # Revert note: set `_with_rt_model = lambda m: base_system`.
+        def _with_rt_model(m: str) -> str:
+            if not m or "[ACTIVE RUNTIME:" in base_system:
+                return base_system
+            try:
+                from palace_config import FAIRYBREAD_VERSION as _fb_ver
+            except Exception:
+                _fb_ver = ""
+            _ver_part = f" | Fairybread v{_fb_ver}" if _fb_ver else ""
+            _rt = f"[ACTIVE RUNTIME: provider=gemini | model={m}{_ver_part}]"
+            return f"{_rt}\n{base_system}" if base_system else _rt
+
+        eff_system = _with_rt_model(model)
+        config, thoughts_enabled = self._stream_config(eff_system, thoughts=True)
         used_model_fallback = False
         tried_no_thinking = False
         for _attempt in range(3):
             saw_chunk = False
             finish_reason = ""
-            request = self._stream_request(model, system, prompt, parts, config)
+            request = self._stream_request(model, eff_system, prompt, parts, config)
             try:
                 with ExitStack() as stack:
                     events.check()
@@ -340,6 +357,8 @@ class GeminiProvider(AIProvider):
                             pass
                         model = fb_model
                         used_model_fallback = True
+                        eff_system = _with_rt_model(model)
+                        config, thoughts_enabled = self._stream_config(eff_system, thoughts=(not tried_no_thinking))
                         if (self.model or "").strip().lower() == original_model.strip().lower():
                             self.model = fb_model
                         continue
@@ -347,7 +366,7 @@ class GeminiProvider(AIProvider):
                     # These headers belong to the rejected config, not the retry.
                     for _ in events.drain():
                         pass
-                    config, thoughts_enabled = self._stream_config(system, thoughts=False)
+                    config, thoughts_enabled = self._stream_config(eff_system, thoughts=False)
                     tried_no_thinking = True
                     continue
                 if isinstance(exc, TypeError) and config is not None and not events.saw_traffic and not tried_no_thinking:
@@ -357,7 +376,7 @@ class GeminiProvider(AIProvider):
                     if thoughts_enabled and not (
                         "unexpected keyword" in message and "'config'" in message
                     ):
-                        config, thoughts_enabled = self._stream_config(system, thoughts=False)
+                        config, thoughts_enabled = self._stream_config(eff_system, thoughts=False)
                     else:
                         config, thoughts_enabled = None, False
                     tried_no_thinking = True
