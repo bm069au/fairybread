@@ -317,24 +317,36 @@ def _invalidates_search_cache(method):
     return _wrapper
 
 
+_INITIALIZED_DB_PATHS: set[str] = set()
+_INITIALIZED_DB_PATHS_LOCK = threading.Lock()
+
+
 class SQLiteMemoryIndex:
     """In-process SQLite WAL + FTS5 (porter unicode61) durable memory store with hybrid BM25+vector scoring."""
 
     def __init__(self, db_path: Path | None = None):
         self.db_path = Path(db_path) if db_path is not None else get_default_memory_db_path()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.db_path.parent.is_dir():
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._cache_lock = threading.Lock()
         self._init_lock = threading.Lock()
         self._search_cache: OrderedDict[tuple, tuple[float, list[dict[str, Any]]]] = OrderedDict()
         with self._init_lock:
-            self._init_schema()
+            resolved_key = str(self.db_path.resolve()).lower()
+            with _INITIALIZED_DB_PATHS_LOCK:
+                if (
+                    resolved_key not in _INITIALIZED_DB_PATHS
+                    or not self.db_path.exists()
+                    or self.db_path.stat().st_size == 0
+                ):
+                    self._init_schema()
+                    _INITIALIZED_DB_PATHS.add(resolved_key)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
             try:
                 conn.execute("PRAGMA mmap_size=67108864;")
@@ -347,6 +359,7 @@ class SQLiteMemoryIndex:
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS memories (

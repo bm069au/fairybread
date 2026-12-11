@@ -2661,7 +2661,7 @@ class ManageAIsDialog(QDialog):
                 'Guided first-run setup, resumable readiness check, and encrypted backup/restore',
                 [
                     (p_idx('Setup'), None, 'Guided Setup Wizard', 'Step-by-step onboarding, live readiness check & resumable setup', 'setup wizard start welcome onboarding guide first run'),
-                    (p_idx('Backup & Restore'), 0, 'Backup & Restore', 'AES-256 encrypted backups, version-checked restore & factory reset', 'backup restore zip export import password aes reset defaults'),
+                    (p_idx('Backup & Restore'), 0, 'Storage, Backup & Restore', 'Database folders, Quick-Open Folders, Stored Media, AES-256 backups & factory reset', 'backup restore storage folder database limits caps files pictures zip export import password aes reset defaults'),
                 ],
             ),
             (
@@ -2733,10 +2733,9 @@ class ManageAIsDialog(QDialog):
                 ],
             ),
             (
-                'Storage & Advanced',
-                'Database locations, storage caps, stored files, and Experimental Sandbox',
+                'Experimental Sandbox',
+                'Isolated Experimental Memory Palace & idle autonomous workshop settings',
                 [
-                    (p_idx('Backup & Restore'), 1, 'Storage & Limits', 'Database folders, storage caps & stored files browser', 'storage folder database limits caps files pictures disk space'),
                     (p_idx('Experimental Mode'), None, 'Experimental Sandbox', 'Isolated Experimental Sandbox & idle autonomous workshop settings', 'experimental idle autonomous council mirror ethics token cap sandbox'),
                 ],
             ),
@@ -2787,6 +2786,15 @@ class ManageAIsDialog(QDialog):
                 ]
                 if not matched_children:
                     continue
+                if len(children) == 1 and len(matched_children) == 1:
+                    c_pidx, c_sub, _c_lbl, c_tip, _c_kw = matched_children[0]
+                    direct_it = QListWidgetItem(f'  {g_name}')
+                    direct_it.setData(Qt.ItemDataRole.UserRole, (c_pidx, c_sub, g_name, False))
+                    direct_it.setToolTip(c_tip or g_tip)
+                    self.nav_list.addItem(direct_it)
+                    if (c_pidx, c_sub) == target:
+                        selected_row = self.nav_list.count() - 1
+                    continue
                 is_exp = bool(query) or bool(self._tree_expanded_groups.get(g_name, False))
                 prefix = '▾ ' if is_exp else '▸ '
                 first_c = matched_children[0]
@@ -2807,9 +2815,40 @@ class ManageAIsDialog(QDialog):
                     if (c_pidx, c_sub) == target:
                         selected_row = self.nav_list.count() - 1
 
-            self.nav_list.setCurrentRow(selected_row)
+            self.nav_list.clearSelection()
+            if selected_row >= 0:
+                self.nav_list.setCurrentRow(selected_row)
+                sel_it = self.nav_list.item(selected_row)
+                if sel_it is not None:
+                    sel_it.setSelected(True)
+                    self.nav_list.scrollToItem(sel_it)
+                # Re-assert selection after Qt finishes processing mousePress/mouseRelease
+                # using a generation token + try/finally so stale timers or exceptions never steal focus or leak signal blocks.
+                self._nav_rebuild_gen = int(getattr(self, '_nav_rebuild_gen', 0)) + 1
+                _row_snap = selected_row
+                _gen_snap = self._nav_rebuild_gen
+                def _reassert_sel(r=_row_snap, g=_gen_snap):
+                    if int(getattr(self, '_nav_rebuild_gen', 0)) != g or getattr(self, '_nav_rebuilding', False):
+                        return
+                    if not (0 <= r < self.nav_list.count()):
+                        return
+                    self.nav_list.blockSignals(True)
+                    try:
+                        self.nav_list.clearSelection()
+                        self.nav_list.setCurrentRow(r)
+                        it_r = self.nav_list.item(r)
+                        if it_r is not None:
+                            it_r.setSelected(True)
+                    finally:
+                        self.nav_list.blockSignals(False)
+                QTimer.singleShot(0, _reassert_sel)
             self.pages.setCurrentIndex(target_page_idx)
-            self.setWindowTitle(f'Options — Fairybread — {active_group_name} — {active_child_label}')
+            if active_child_label == active_group_name or any(
+                g == active_group_name and len(ch) == 1 for g, _t, ch in tree_groups
+            ):
+                self.setWindowTitle(f'Options — Fairybread — {active_group_name}')
+            else:
+                self.setWindowTitle(f'Options — Fairybread — {active_group_name} — {active_child_label}')
         finally:
             self.nav_list.blockSignals(False)
             self._nav_rebuilding = False
@@ -4709,7 +4748,7 @@ class ManageAIsDialog(QDialog):
         local_img_row = QHBoxLayout()
         local_img_row.addWidget(self.ad_local_img_model_combo, 1)
         local_img_row.addWidget(self.ad_fetch_local_img_btn)
-        form_g.addRow('Local Image Checkpoint / Model:', local_img_row)
+        form_g.addRow('Local Image Model:', local_img_row)
 
         self.ad_local_models_status = QLabel('')
         self.ad_local_models_status.setObjectName('muted')
@@ -4726,6 +4765,8 @@ class ManageAIsDialog(QDialog):
         video_hdr.setTextFormat(Qt.TextFormat.RichText)
         video_lay.addWidget(video_hdr)
         video_form = QFormLayout()
+        video_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+        video_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
         self.ad_video_engine_combo = QComboBox()
         self.ad_video_engine_combo.setMaxVisibleItems(18)
@@ -4768,7 +4809,7 @@ class ManageAIsDialog(QDialog):
         self.ad_fetch_local_vid_btn = QPushButton('↻ Fetch Local Models')
         self.ad_fetch_local_vid_btn.clicked.connect(self._fetch_local_comfy_or_sd_models)
         local_vid_row.addWidget(self.ad_fetch_local_vid_btn)
-        video_form.addRow('Local Video Model / Checkpoint:', local_vid_row)
+        video_form.addRow('Local Video Model:', local_vid_row)
 
         self.ad_local_vid_workflow_edit = QLineEdit(str(g_cfg.get('local_video_workflow_path') or ''))
         self.ad_local_vid_workflow_edit.setPlaceholderText('Optional exported ComfyUI API workflow (.json)')
@@ -5891,9 +5932,10 @@ class ManageAIsDialog(QDialog):
         box1_left = QVBoxLayout()
         box1_left.setSpacing(3)
         self.ignore_vocal_noises_check = QCheckBox(
-            'Ignore physical mic noises\n& non-speech interrupts',
+            'Ignore physical mic noises\n&& non-speech interrupts',
             checked=bool(v_cfg.get('ignore_vocal_noises', True)),
         )
+        self.ignore_vocal_noises_check.setMinimumHeight(34)
         self.ignore_vocal_noises_check.setMinimumWidth(215)
         self.ignore_vocal_noises_check.setToolTip(
             'When checked, physical body/mic noises listed in the box beside this button (coughs, sniffs, throat clears, mic bumps) are silently dropped.'
@@ -7612,11 +7654,22 @@ class ManageAIsDialog(QDialog):
         self.email_setup_hint_label.setStyleSheet('font-size: 11.5px; color: #8b949e;')
         email_form.addRow('', self.email_setup_hint_label)
 
+        email_addr_row = QHBoxLayout()
+        email_addr_row.setContentsMargins(0, 0, 0, 0)
+        email_addr_row.setSpacing(6)
         self.email_address_edit = QLineEdit(str(cfg.get('email_address', '')))
+        self.email_address_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.email_address_edit.setPlaceholderText('your.name@gmail.com or your.name@outlook.com')
-        self.email_address_edit.setToolTip('Your email account address')
-        self.email_address_edit.setMinimumWidth(340)
-        email_form.addRow('Email Address:', self.email_address_edit)
+        self.email_address_edit.setToolTip('Your email account address (hidden by default for privacy — click 👁 to reveal)')
+        self.email_address_edit.setMinimumWidth(300)
+        self.email_reveal_btn = QPushButton('👁')
+        self.email_reveal_btn.setCheckable(True)
+        self.email_reveal_btn.setFixedWidth(34)
+        self.email_reveal_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.email_reveal_btn.setToolTip('Show / hide email address')
+        email_addr_row.addWidget(self.email_address_edit, 1)
+        email_addr_row.addWidget(self.email_reveal_btn)
+        email_form.addRow('Email Address:', email_addr_row)
 
         self.email_password_edit = QLineEdit()
         self.email_password_edit.setEchoMode(QLineEdit.EchoMode.Password)
@@ -7667,6 +7720,15 @@ class ManageAIsDialog(QDialog):
         email_form.addRow('AI Access Level:', self.email_access_mode_combo)
         lay.addLayout(email_form)
 
+        def _mask_email_for_display(raw_addr: str) -> str:
+            if not raw_addr or self.email_reveal_btn.isChecked():
+                return raw_addr
+            if '@' in raw_addr:
+                local, domain = raw_addr.split('@', 1)
+                prefix = local[:2] if len(local) >= 2 else local[:1]
+                return f'{prefix}••••@{domain}'
+            return '••••••'
+
         def _refresh_email_banner():
             addr_now = self.email_address_edit.text().strip()
             has_pw_now = self.credential_store.has_api_key(EMAIL_CREDENTIAL_KEY) or bool(self.email_password_edit.text().strip())
@@ -7679,10 +7741,18 @@ class ManageAIsDialog(QDialog):
             }.get(mode_val, mode_val)
             if addr_now and has_pw_now:
                 self.email_conn_banner.setStyleSheet('font-size: 12px; color: #22c55e; font-weight: 600;')
-                self.email_conn_banner.setText(f'✓ Ready: {addr_now} ({prov_val} — {mode_txt})')
+                self.email_conn_banner.setText(f'✓ Ready: {_mask_email_for_display(addr_now)} ({prov_val} — {mode_txt})')
             else:
                 self.email_conn_banner.setStyleSheet('font-size: 12px; color: #d29922;')
                 self.email_conn_banner.setText('⚠ Not connected yet — enter your email address and App Password below.')
+
+        def _on_email_reveal_toggled(checked: bool):
+            self.email_address_edit.setEchoMode(
+                QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
+            )
+            _refresh_email_banner()
+
+        self.email_reveal_btn.toggled.connect(_on_email_reveal_toggled)
 
         def _on_email_provider_changed():
             pkey = str(self.email_provider_combo.currentData() or 'gmail')
@@ -8435,6 +8505,32 @@ class ManageAIsDialog(QDialog):
             idx = max(0, min(len(self._provider_sub_cards) - 1, int(sub_idx)))
             for i_c, card_w in enumerate(self._provider_sub_cards):
                 card_w.setVisible(i_c == idx)
+            _hdr_map = {
+                0: (
+                    'Direct AI Providers & Ollama (Instant DPAPI Auto-Save)',
+                    'Connect direct API keys (Windows DPAPI vault) or Local & LAN Ollama servers.',
+                ),
+                1: (
+                    'OpenRouter Hub',
+                    'Optional single-key multi-model hub to fill missing seats automatically.',
+                ),
+                2: (
+                    'Service Connectors',
+                    'Connect local and web services such as Jellyfin, Home Assistant, TMDB, or custom APIs.',
+                ),
+                3: (
+                    'AI Identity & Role',
+                    'Customize each AI\'s display name, default speaking voice, 3D avatar, and role attribution.',
+                ),
+            }
+            _h_title, _h_sub = _hdr_map.get(idx, _hdr_map[0])
+            if lay.count() >= 2:
+                _w0 = lay.itemAt(0).widget()
+                _w1 = lay.itemAt(1).widget()
+                if isinstance(_w0, QLabel):
+                    _w0.setText(f'<b>{_h_title}</b>')
+                if isinstance(_w1, QLabel):
+                    _w1.setText(_h_sub)
             if idx == 3:
                 _sync_identity_provider_combo()
 
@@ -8792,6 +8888,13 @@ class ManageAIsDialog(QDialog):
                 self.squad_timing_profile_combo.addItem(tp_lbl, tp_slug)
         form.addRow('Response Timing:', self.squad_timing_profile_combo)
 
+        self.squad_heartbeat_check = QCheckBox('Enable Server Heartbeat Liveness (protects deep thinking & coding)')
+        self.squad_heartbeat_check.setChecked(True)
+        self.squad_heartbeat_check.setToolTip(
+            'Keeps long reasoning/coding runs alive via 15s server liveness pulses while failing fast on dead sockets or HTTP errors'
+        )
+        form.addRow('', self.squad_heartbeat_check)
+
         self.squad_voice_mode_combo = QComboBox(right_card)
         self.squad_voice_mode_combo.addItem('Full Conversation', 'full_conversation')
         self.squad_voice_mode_combo.addItem('Voice Input Only', 'input_only')
@@ -9060,6 +9163,7 @@ class ManageAIsDialog(QDialog):
                 'use_memory_palace': self.squad_use_palace_check.isChecked(),
                 'use_user_profile': self.squad_use_profile_check.isChecked(),
                 'timing_profile': tp_val,
+                'heartbeat_enabled': bool(self.squad_heartbeat_check.isChecked()),
                 'category': cat_val,
                 'show_in_quick_list': show_q_val,
                 'model_overrides': _parse_overrides(self.squad_overrides_edit.text()),
@@ -9213,6 +9317,7 @@ class ManageAIsDialog(QDialog):
 
                 tp_idx = self.squad_timing_profile_combo.findData(str(sq.get('timing_profile') or 'unlimited').strip().lower())
                 self.squad_timing_profile_combo.setCurrentIndex(tp_idx if tp_idx >= 0 else 0)
+                self.squad_heartbeat_check.setChecked(bool(sq.get('heartbeat_enabled', True)))
                 vm_idx = self.squad_voice_mode_combo.findData(sq.get('voice_mode'))
                 self.squad_voice_mode_combo.setCurrentIndex(vm_idx if vm_idx >= 0 else 0)
                 self.squad_auto_voice_check.setChecked(bool(sq.get('auto_start_voice', False)))
@@ -9473,6 +9578,7 @@ class ManageAIsDialog(QDialog):
         self.squad_use_palace_check.toggled.connect(_persist_profile_change)
         self.squad_use_profile_check.toggled.connect(_persist_profile_change)
         self.squad_timing_profile_combo.currentIndexChanged.connect(_persist_profile_change)
+        self.squad_heartbeat_check.toggled.connect(_persist_profile_change)
         self.squad_overrides_edit.textEdited.connect(_persist_profile_change)
         self.squad_code_check.toggled.connect(_persist_profile_change)
         add_sq_btn.clicked.connect(_add_new_squad)
@@ -11072,10 +11178,10 @@ class ManageAIsDialog(QDialog):
         self._refresh_backup_storage_ui = lambda: (_refresh_storage_summary_labels(), _refresh_stored_files_list())
 
         def _select_backup_subpage(sub_idx: int):
-            is_storage = int(sub_idx) == 1
-            space_grp.setVisible(is_storage)
-            files_card.setVisible(is_storage)
-            bak_card.setVisible(not is_storage)
+            # Unified sequential 1 -> 2 -> 3 -> 4 Storage, Backup & Restore page (no duplicate cards or numbering gaps)
+            space_grp.setVisible(True)
+            files_card.setVisible(True)
+            bak_card.setVisible(True)
 
         self._select_backup_subpage = _select_backup_subpage
         _select_backup_subpage(0)
@@ -12436,13 +12542,13 @@ class PalaceWindow(QMainWindow):
         self.sidebar_automations_btn.clicked.connect(lambda: self._toggle_workspace_view('automations'))
         side.addWidget(self.sidebar_automations_btn)
 
-        self.sidebar_plugins_btn = QPushButton(' Plugins')
+        self.sidebar_plugins_btn = QPushButton(' Skills & Plugins')
         self.sidebar_plugins_btn.setObjectName('sidebarPluginsButton')
         self.sidebar_plugins_btn.setIcon(plugins_grey_qicon(False))
         self.sidebar_plugins_btn.setIconSize(QSize(16, 16))
         self.sidebar_plugins_btn.setCheckable(True)
         self.sidebar_plugins_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.sidebar_plugins_btn.setToolTip('Service Connectors & External MCP App Integrations')
+        self.sidebar_plugins_btn.setToolTip('Agent Skills (SKILL.md), Service Connectors & External MCP App Integrations')
         self.sidebar_plugins_btn.setStyleSheet(nav_btn_style)
         self.sidebar_plugins_btn.clicked.connect(lambda: self._toggle_workspace_view('plugins'))
         side.addWidget(self.sidebar_plugins_btn)
@@ -13727,7 +13833,7 @@ class PalaceWindow(QMainWindow):
         plug_hdr_row = QHBoxLayout()
         plug_hdr_col = QVBoxLayout()
         plug_hdr_col.setSpacing(2)
-        plug_title = QLabel('<b>Plugins &amp; Integrations</b>')
+        plug_title = QLabel('<b>Skills, Plugins &amp; Integrations</b>')
         plug_title.setTextFormat(Qt.TextFormat.RichText)
         plug_title.setStyleSheet('font-size: 16px; color: #e6edf3;')
         plug_sub = QLabel(
@@ -13765,7 +13871,7 @@ class PalaceWindow(QMainWindow):
         self.plugins_list_layout.setSpacing(10)
         plug_scroll.setWidget(self.plugins_scroll_host)
         plug_lay.addWidget(plug_scroll, 1)
-        self.workspace_tabs.addTab(plugins_tab, '⊞ Plugins')
+        self.workspace_tabs.addTab(plugins_tab, '⊞ Skills & Plugins')
         self.connectors_config_changed.connect(self._refresh_plugins_view)
 
         # --- DEDICATED INLINE STATUS LABEL (Outside QTextBrowser so scrolling up NEVER locks!) ---
@@ -16884,11 +16990,214 @@ class PalaceWindow(QMainWindow):
         )
         return target_sid
 
+    def _inspect_skill_md_dialog(self, skill_id: str, skill_name: str):
+        from skills_service import get_skill_md_text
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f'Inspect SKILL.md — {skill_name}')
+        dlg.resize(700, 520)
+        vlay = QVBoxLayout(dlg)
+        txt = QPlainTextEdit(dlg)
+        txt.setReadOnly(True)
+        try:
+            txt.setPlainText(get_skill_md_text(skill_id))
+        except Exception as exc:
+            txt.setPlainText(f'Could not read SKILL.md: {exc}')
+        vlay.addWidget(txt, 1)
+        close_btn = QPushButton('Close', dlg)
+        close_btn.clicked.connect(dlg.accept)
+        vlay.addWidget(close_btn, alignment=Qt.AlignmentFlag.AlignRight)
+        dlg.exec()
+
+    def _run_skill_import_async(self, fn, src_path: str):
+        def _worker():
+            try:
+                info = fn(src_path)
+                QTimer.singleShot(
+                    0,
+                    self,
+                    lambda i=info: (
+                        self.show_notice(
+                            f'✓ Imported skill "{i.get("name") or i.get("id")}" (disabled by default — inspect & toggle ON).'
+                        ),
+                        self._refresh_plugins_view(),
+                    ),
+                )
+            except Exception as exc:
+                err_s = str(exc)
+                QTimer.singleShot(
+                    0,
+                    self,
+                    lambda e=err_s: QMessageBox.warning(self, 'Skill Import Failed', e),
+                )
+        threading.Thread(target=_worker, daemon=True, name='FairybreadSkillImport').start()
+
+    def _on_import_skill_folder(self):
+        from skills_service import import_skill_from_folder
+        folder = QFileDialog.getExistingDirectory(self, 'Select Agent Skill Folder (containing SKILL.md)')
+        if folder:
+            self._run_skill_import_async(import_skill_from_folder, folder)
+
+    def _on_import_skill_zip(self):
+        from skills_service import import_skill_from_zip
+        zpath, _ = QFileDialog.getOpenFileName(self, 'Select Agent Skill Archive (.zip)', '', 'Zip Archives (*.zip)')
+        if zpath:
+            self._run_skill_import_async(import_skill_from_zip, zpath)
+
+    def _open_skills_folder(self):
+        from skills_service import get_skills_root
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(get_skills_root())))
+
     def _refresh_plugins_view(self):
         lay = getattr(self, 'plugins_list_layout', None)
         if lay is None:
             return
         self._clear_layout_widgets(lay)
+
+        # 0. Agent Skills (agentskills.io SKILL.md)
+        try:
+            from skills_service import (
+                delete_skill,
+                list_installed_skills,
+                set_skill_enabled,
+            )
+            skills_card = QFrame()
+            skills_card.setStyleSheet(
+                'QFrame { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.09); border-radius: 8px; }'
+            )
+            sk_lay = QVBoxLayout(skills_card)
+            sk_lay.setContentsMargins(12, 10, 12, 10)
+            sk_lay.setSpacing(6)
+
+            sk_hdr = QLabel('<b>🧩 Agent Skills (agentskills.io · SKILL.md)</b>')
+            sk_hdr.setTextFormat(Qt.TextFormat.RichText)
+            sk_hdr.setStyleSheet('font-size: 13.5px; color: #e6edf3; border: none; background: transparent;')
+            sk_lay.addWidget(sk_hdr)
+
+            sk_guide = QLabel(
+                '1. Download or import a skill folder / .zip  →  '
+                '2. Click Inspect SKILL.md & toggle ON  →  '
+                '3. Every AI in Fairybread (Gemini, GPT, DeepSeek, Ollama) uses it automatically when relevant.'
+            )
+            sk_guide.setWordWrap(True)
+            sk_guide.setStyleSheet('font-size: 12px; color: #c9d1d9; border: none; background: transparent;')
+            sk_lay.addWidget(sk_guide)
+
+            sk_disc = QLabel(
+                '⚠ Third-Party Disclaimer: External skills are created by third parties. '
+                'Fairybread does not author, audit, or vouch for community skills — inspect any skill before enabling it, especially skills marked "Contains Scripts".'
+            )
+            sk_disc.setWordWrap(True)
+            sk_disc.setStyleSheet('font-size: 11.5px; color: #d29922; border: none; background: transparent;')
+            sk_lay.addWidget(sk_disc)
+
+            sk_btn_row = QHBoxLayout()
+            sk_btn_row.setSpacing(6)
+            for lbl, url in (
+                ('agentskills.io ↗', 'https://agentskills.io'),
+                ('anthropics/skills ↗', 'https://github.com/anthropics/skills'),
+            ):
+                b_lnk = QPushButton(lbl)
+                b_lnk.setCursor(Qt.CursorShape.PointingHandCursor)
+                b_lnk.clicked.connect(lambda _c=False, u=url: QDesktopServices.openUrl(QUrl(u)))
+                sk_btn_row.addWidget(b_lnk)
+            sk_btn_row.addStretch(1)
+            for lbl, slot in (
+                ('+ Import Folder…', self._on_import_skill_folder),
+                ('+ Import .zip…', self._on_import_skill_zip),
+                ('📂 Skills Folder', self._open_skills_folder),
+            ):
+                b_act = QPushButton(lbl)
+                b_act.setCursor(Qt.CursorShape.PointingHandCursor)
+                b_act.clicked.connect(slot)
+                sk_btn_row.addWidget(b_act)
+            sk_lay.addLayout(sk_btn_row)
+
+            installed = list_installed_skills(include_body=False)
+            if not installed:
+                empty_lbl = QLabel('<i>No Agent Skills installed yet. Import a folder or .zip containing a SKILL.md to get started.</i>')
+                empty_lbl.setTextFormat(Qt.TextFormat.RichText)
+                empty_lbl.setStyleSheet('font-size: 11.5px; color: #8b949e; padding-top: 4px; border: none; background: transparent;')
+                sk_lay.addWidget(empty_lbl)
+            else:
+                for sk in installed:
+                    sid = str(sk.get('id') or '')
+                    sname = str(sk.get('name') or sid)
+                    sdesc = str(sk.get('description') or '')
+                    has_sc = bool(sk.get('contains_scripts', False))
+                    is_en = bool(sk.get('enabled', False))
+
+                    row_fr = QFrame()
+                    row_fr.setStyleSheet(
+                        'QFrame { background: rgba(255,255,255,0.025); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; }'
+                    )
+                    rl = QHBoxLayout(row_fr)
+                    rl.setContentsMargins(10, 6, 10, 6)
+                    rl.setSpacing(8)
+
+                    chk = QCheckBox()
+                    chk.setChecked(is_en)
+                    chk.setToolTip('Enable or disable this skill for all Fairybread AIs')
+                    def _do_toggle(state, _id=sid):
+                        try:
+                            set_skill_enabled(_id, bool(state))
+                        except Exception as exc:
+                            QMessageBox.warning(self, 'Skill Toggle Failed', str(exc))
+                            self._refresh_plugins_view()
+                    chk.toggled.connect(_do_toggle)
+                    rl.addWidget(chk)
+
+                    info_col = QVBoxLayout()
+                    info_col.setSpacing(1)
+                    nm_lbl = QLabel(f'<b>{html.escape(sname)}</b>')
+                    nm_lbl.setTextFormat(Qt.TextFormat.RichText)
+                    nm_lbl.setStyleSheet('font-size: 12.5px; color: #e6edf3; border: none; background: transparent;')
+                    info_col.addWidget(nm_lbl)
+                    if sdesc:
+                        ds_lbl = QLabel(sdesc[:180])
+                        ds_lbl.setTextFormat(Qt.TextFormat.PlainText)
+                        ds_lbl.setWordWrap(True)
+                        ds_lbl.setStyleSheet('font-size: 11.5px; color: #8b949e; border: none; background: transparent;')
+                        info_col.addWidget(ds_lbl)
+                    rl.addLayout(info_col, 1)
+
+                    badge = QLabel('⚠ Contains Scripts' if has_sc else '✓ Text-Only')
+                    badge.setStyleSheet(
+                        'font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 4px; '
+                        + (
+                            'color: #f59e0b; background: rgba(245,158,11,0.14); border: 1px solid rgba(245,158,11,0.35);'
+                            if has_sc
+                            else 'color: #22c55e; background: rgba(34,197,94,0.14); border: 1px solid rgba(34,197,94,0.35);'
+                        )
+                    )
+                    rl.addWidget(badge)
+
+                    insp_btn = QPushButton('Inspect SKILL.md')
+                    insp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                    insp_btn.clicked.connect(lambda _c=False, _id=sid, _nm=sname: self._inspect_skill_md_dialog(_id, _nm))
+                    rl.addWidget(insp_btn)
+
+                    del_btn = QPushButton('Delete')
+                    del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                    def _do_del(_c=False, _id=sid, _nm=sname):
+                        if QMessageBox.question(
+                            self,
+                            'Delete Skill',
+                            f'Permanently remove skill "{_nm}" from your Skills folder?',
+                        ) == QMessageBox.StandardButton.Yes:
+                            try:
+                                delete_skill(_id)
+                            except Exception as exc:
+                                QMessageBox.warning(self, 'Delete Skill Failed', str(exc))
+                            self._refresh_plugins_view()
+                    del_btn.clicked.connect(_do_del)
+                    rl.addWidget(del_btn)
+                    sk_lay.addWidget(row_fr)
+
+            lay.addWidget(skills_card)
+        except Exception as _sk_exc:
+            _sk_err = QLabel(f'Agent Skills unavailable: {html.escape(str(_sk_exc))}')
+            _sk_err.setStyleSheet('font-size: 11.5px; color: #f85149;')
+            lay.addWidget(_sk_err)
 
         # 1. Service Connectors
         svc_hdr = QLabel('<b>Service Connectors (Local DPAPI API Integrations)</b>')
@@ -25986,7 +26295,7 @@ class PalaceWindow(QMainWindow):
             self.status_label.setText('Enter a question or instructions for the attached files.')
             self.composer.setFocus()
             return
-        if (not has_any_configured_ai_agents(config_path=self.config_path)) and (not any(v is True for v in (getattr(self, 'provider_states', {}) or {}).values())):
+        if (not any(v is True for v in (getattr(self, 'provider_states', {}) or {}).values())) and (not has_any_configured_ai_agents(config_path=self.config_path)):
             self.show_notice('No AI providers are configured yet — opening Guided Setup Wizard…')
             self.open_setup_wizard(initial_page=0)
             return

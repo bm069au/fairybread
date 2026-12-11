@@ -239,6 +239,8 @@ def write_pyinstaller_spec(
     hidden = [
         "setup_wizard",
         "service_connectors",
+        "skills_service",
+        "companion_actions",
         "voice_visualizer",
         "cerebras.cloud.sdk",
         "PIL.Image",

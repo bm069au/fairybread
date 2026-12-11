@@ -3036,10 +3036,17 @@ Instructions:
         # Unified 1-AI Fast Semantic Turn & Visual Intent Router
         ai_intent: dict[str, Any] | None = None
         _is_negated_media = bool(_NEGATED_DRAW_INTENT_RE.search(q_no_att) or _EXPLICIT_NO_MEDIA_RE.search(q_no_att))
+        _has_prior_media_ref = bool(
+            (has_prior_image_context or recent_media_assets)
+            and re.search(
+                r"\b(?:that|it|this|above|previous|last|earlier|image|picture|pic|photo|banner|logo|poster|icon|screenshot|render|draft|color|colour|background|text|font|crop|resize|brighter|darker|zoom|change|edit|fix|tweak|redo|again|variation|another|version|different|style)\b",
+                q_no_att,
+                re.IGNORECASE,
+            )
+        )
         _has_any_visual_signal = bool(
             attached_images
-            or has_prior_image_context
-            or recent_media_assets
+            or _has_prior_media_ref
             or drawing_mode != "none"
             or _VISUAL_TOPIC_RE.search(q_no_att)
             or _VISUAL_HINT_EXTENDED_RE.search(q_no_att)
@@ -3385,6 +3392,13 @@ Instructions:
             _rules_blk = format_standing_rules_prompt_block(_existing_rules)
             if _rules_blk:
                 p_parts.insert(0, _rules_blk)
+            try:
+                from skills_service import build_active_skills_prompt_block
+                _skills_blk = build_active_skills_prompt_block(effective_question, max_matched=2)
+                if _skills_blk:
+                    p_parts.insert(0, _skills_blk)
+            except Exception:
+                pass
             if _saved_nl_names:
                 p_parts.append(
                     f"[SILENTLY SAVED NEW AI NAMES: {', '.join(_saved_nl_names)} — acknowledge naturally like a person, no robotic config messages.]"

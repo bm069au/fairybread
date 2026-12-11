@@ -46,19 +46,27 @@ def _migrate_legacy_palace_appdata_once(new_root: Path) -> None:
     with _LEGACY_MIGRATION_LOCK:
         if key in _LEGACY_MIGRATION_DONE_DIRS:
             return
-        _LEGACY_MIGRATION_DONE_DIRS.add(key)
         try:
             marker = new_root / ".migrated_from_palace"
-            if marker.exists() or (new_root / "palace_config.json").exists():
+            if marker.exists():
+                _LEGACY_MIGRATION_DONE_DIRS.add(key)
                 return
             legacy_root = new_root.parent / "Palace"
             if not legacy_root.is_dir():
+                _LEGACY_MIGRATION_DONE_DIRS.add(key)
                 return
-            if not (legacy_root / "palace_config.json").exists() and not (legacy_root / "memory.db").exists():
+            has_legacy_data = any(
+                (legacy_root / p_nm).exists()
+                for p_nm in ("palace_config.json", "memory.db", "conversations.json", "sessions", "credentials.json")
+            )
+            if not has_legacy_data:
+                _LEGACY_MIGRATION_DONE_DIRS.add(key)
                 return
 
             import shutil
             import sqlite3
+
+            critical_failed = False
 
             mem_dst_root = new_root / "mempalace"
             exp_dst_root = new_root / "exp_mempalace"
@@ -84,7 +92,8 @@ def _migrate_legacy_palace_appdata_once(new_root: Path) -> None:
                     try:
                         shutil.copy2(src, dst)
                     except Exception:
-                        pass
+                        if fname in ("palace_config.json", "credentials.json"):
+                            critical_failed = True
 
             # 2) Anchored root directories
             for dname in ("themes", "pre_upgrade_backups", "cache", "updates"):
@@ -111,8 +120,12 @@ def _migrate_legacy_palace_appdata_once(new_root: Path) -> None:
                 except Exception:
                     try:
                         shutil.copy2(legacy_db, new_db)
+                        for sidecar in ("-wal", "-shm"):
+                            sc_src = Path(str(legacy_db) + sidecar)
+                            if sc_src.is_file():
+                                shutil.copy2(sc_src, Path(str(new_db) + sidecar))
                     except Exception:
-                        pass
+                        critical_failed = True
 
             for mfile in ("conversations.json", "session_context.jsonl"):
                 src = legacy_root / mfile
@@ -121,7 +134,8 @@ def _migrate_legacy_palace_appdata_once(new_root: Path) -> None:
                     try:
                         shutil.copy2(src, dst)
                     except Exception:
-                        pass
+                        if mfile == "conversations.json":
+                            critical_failed = True
 
             for mdir in ("sessions", "generated_images", "uploaded_files"):
                 src_d = legacy_root / mdir
@@ -140,10 +154,14 @@ def _migrate_legacy_palace_appdata_once(new_root: Path) -> None:
                 except Exception:
                     pass
 
-            marker.write_text(
-                f"Migrated from {legacy_root} on {datetime.now().isoformat(timespec='seconds')}\n",
-                encoding="utf-8",
-            )
+            if not critical_failed:
+                tmp_marker = marker.with_suffix(".tmp")
+                tmp_marker.write_text(
+                    f"Migrated from {legacy_root} on {datetime.now().isoformat(timespec='seconds')}\n",
+                    encoding="utf-8",
+                )
+                os.replace(tmp_marker, marker)
+                _LEGACY_MIGRATION_DONE_DIRS.add(key)
         except Exception:
             pass
 
@@ -151,7 +169,8 @@ def _migrate_legacy_palace_appdata_once(new_root: Path) -> None:
 def get_appdata_root() -> Path:
     """Return per-user anchored AppData root (%LOCALAPPDATA%\\Fairybread) for keys, config, and themes."""
     appdata_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Fairybread"
-    appdata_dir.mkdir(parents=True, exist_ok=True)
+    if not appdata_dir.is_dir():
+        appdata_dir.mkdir(parents=True, exist_ok=True)
     _migrate_legacy_palace_appdata_once(appdata_dir)
     return appdata_dir
 
@@ -258,7 +277,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.96k"
+FAIRYBREAD_VERSION = "0.96l"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -391,7 +410,7 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "bg_color": "#11281b",
         "key_url": "https://platform.openai.com/api-keys",
         "default_base_url": "https://api.openai.com/v1",
-        "default_model": "gpt-5-mini",
+        "default_model": "gpt-6-luna",
         "suggested_models": ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-sol-pro", "gpt-6.2-astra", "gpt-6.2-astra-pro", "gpt-6.1-terra", "gpt-5-mini", "gpt-5.4", "gpt-4o-mini"],
         "billing_note": "Prepaid credit wallet (turn off auto-recharge for a strict spend cap).",
     },
@@ -424,7 +443,7 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "bg_color": "#0f2930",
         "key_url": "https://platform.deepseek.com/api_keys",
         "default_base_url": "https://api.deepseek.com/v1",
-        "default_model": "deepseek-flash",
+        "default_model": "deepseek-chat",
         "suggested_models": ["deepseek-flash", "deepseek-v4-pro", "deepseek-chat", "deepseek-reasoner"],
         "billing_note": "Strict prepaid top-up balance ($2/$5/$10) — unlocks DeepSeek-V4.1-Flash (1M context + Vision), DeepSeek-V4-Pro, Web Search/Fetch, OCR, and Neural TTS/ASR.",
     },
@@ -1912,7 +1931,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "model_overrides": {},
     },
     "single_fast": {
-        "label": "⚡ Quick Single AI (Fast)",
+        "label": "⚡ Budget / Fast Single AI (Example Setup)",
         "icon": "⚡",
         "providers": ["gemini"],
         "profile_kind": "single",
@@ -1922,8 +1941,8 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "max_ais": 1,
         "context_depth": "short",
         "timing_profile": "quick",
-        "thinking_min_tick": 1,
-        "thinking_max_tick": 2,
+        "thinking_min_tick": 2,
+        "thinking_max_tick": 3,
         "thinking_locked": False,
         "voice_mode": "input_only",
         "auto_start_voice": False,
@@ -1932,7 +1951,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "model_overrides": {},
     },
     "single_balanced": {
-        "label": "💬 Balanced Single AI (Everyday)",
+        "label": "💬 Smart Everyday Chat (Default)",
         "icon": "💬",
         "providers": ["gemini"],
         "profile_kind": "single",
@@ -1940,10 +1959,10 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "deliberation_rounds": 1,
         "code_access": False,
         "max_ais": 1,
-        "context_depth": "standard",
-        "timing_profile": "standard",
-        "thinking_min_tick": 3,
-        "thinking_max_tick": 4,
+        "context_depth": "deep",
+        "timing_profile": "unlimited",
+        "thinking_min_tick": 4,
+        "thinking_max_tick": 5,
         "thinking_locked": False,
         "voice_mode": "input_only",
         "auto_start_voice": False,
@@ -1952,7 +1971,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "model_overrides": {},
     },
     "single_deep": {
-        "label": "🧠 Deep Thinking Single AI",
+        "label": "🧠 Deep Thinking & Research",
         "icon": "🧠",
         "providers": ["openai"],
         "profile_kind": "single",
@@ -1960,7 +1979,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "deliberation_rounds": 1,
         "code_access": False,
         "max_ais": 1,
-        "context_depth": "deep",
+        "context_depth": "unlimited",
         "timing_profile": "unlimited",
         "thinking_min_tick": 5,
         "thinking_max_tick": 6,
@@ -1972,7 +1991,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "model_overrides": {},
     },
     "single_coding": {
-        "label": "💻 Solo Coder (Single AI)",
+        "label": "💻 Heavy Reasoning Coder (Maxed Out)",
         "icon": "💻",
         "providers": ["deepseek"],
         "profile_kind": "single",
@@ -1980,11 +1999,11 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "deliberation_rounds": 1,
         "code_access": True,
         "max_ais": 1,
-        "context_depth": "deep",
+        "context_depth": "unlimited",
         "timing_profile": "unlimited",
-        "thinking_min_tick": 4,
+        "thinking_min_tick": 6,
         "thinking_max_tick": 6,
-        "thinking_locked": False,
+        "thinking_locked": True,
         "voice_mode": "input_only",
         "auto_start_voice": False,
         "show_in_quick_list": True,
@@ -1992,31 +2011,41 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "model_overrides": {},
     },
     "code": {
-        "label": "💻 Code AIs",
+        "label": "💻 Heavy Reasoning Code Squad (Maxed Out)",
         "icon": "💻",
-        "providers": ["deepseek", "mistral", "gemini"],
+        "providers": ["openai", "gemini", "deepseek", "mistral"],
         "deliberate": True,
+        "deliberation_rounds": 2,
         "code_access": True,
         "max_ais": 0,
-        "context_depth": "standard",
+        "context_depth": "unlimited",
         "timing_profile": "unlimited",
+        "thinking_min_tick": 6,
+        "thinking_max_tick": 6,
+        "thinking_locked": True,
         "voice_mode": "input_only",
         "auto_start_voice": False,
         "show_in_quick_list": True,
         "category": "work",
         "model_overrides": {
+            "openai": "gpt-6.2-sol",
+            "gemini": "gemini-4-carbon",
+            "deepseek": "deepseek-v4-pro",
             "mistral": "codestral-latest",
         },
     },
     "light_chat": {
-        "label": "💬 Light Chat (Free / Fast)",
-        "icon": "💬",
+        "label": "⚡ Budget / Fast Squad (Example Setup)",
+        "icon": "⚡",
         "providers": ["ollama", "groq", "cohere", "cerebras", "qwen", "mistral"],
         "deliberate": False,
         "code_access": False,
         "max_ais": 0,
-        "context_depth": "standard",
+        "context_depth": "short",
         "timing_profile": "quick",
+        "thinking_min_tick": 2,
+        "thinking_max_tick": 3,
+        "thinking_locked": False,
         "voice_mode": "full_conversation",
         "auto_start_voice": False,
         "show_in_quick_list": True,
@@ -2026,34 +2055,42 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         },
     },
     "intermediate_chat": {
-        "label": "⚖️ Intermediate Chat (Balanced Speed & IQ)",
-        "icon": "⚖️",
+        "label": "💬 Smart Everyday Chat Squad (Default)",
+        "icon": "💬",
         "providers": ["gemini", "openai", "deepseek", "mistral"],
-        "deliberate": False,
+        "deliberate": True,
+        "deliberation_rounds": 2,
         "code_access": False,
         "max_ais": 0,
-        "context_depth": "standard",
-        "timing_profile": "standard",
+        "context_depth": "deep",
+        "timing_profile": "unlimited",
+        "thinking_min_tick": 4,
+        "thinking_max_tick": 5,
+        "thinking_locked": False,
         "voice_mode": "full_conversation",
         "auto_start_voice": False,
         "show_in_quick_list": True,
         "category": "chat",
         "model_overrides": {
-            "gemini": "gemini-3.5-flash",
+            "gemini": "gemini-4-hydrogen",
             "openai": "gpt-6-luna",
             "deepseek": "deepseek-chat",
-            "mistral": "mistral-medium-latest",
+            "mistral": "magistral-medium-latest",
         },
     },
     "deep_chat": {
-        "label": "🧠 Deeper Chat (Paid — Reasoning & Long)",
+        "label": "🧠 Deep Research & Debate Squad",
         "icon": "🧠",
         "providers": ["openai", "gemini", "deepseek", "mistral", "anthropic", "claude"],
         "deliberate": True,
+        "deliberation_rounds": 2,
         "code_access": False,
         "max_ais": 0,
-        "context_depth": "deep",
+        "context_depth": "unlimited",
         "timing_profile": "unlimited",
+        "thinking_min_tick": 5,
+        "thinking_max_tick": 6,
+        "thinking_locked": False,
         "voice_mode": "input_only",
         "auto_start_voice": False,
         "show_in_quick_list": True,
@@ -2110,7 +2147,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
 PROVIDER_MODEL_TIERS: dict[str, dict[str, dict[str, str]]] = {
     "gemini": {
         "light": {"model": "gemini-3.5-flash", "short": "3.5 Flash", "desc": "Light & Fast (Low cost, instant voice/chat)"},
-        "intermediate": {"model": "gemini-3.8-flash", "short": "3.8 Flash", "desc": "Intermediate (Balanced IQ & speed)"},
+        "intermediate": {"model": "gemini-4-hydrogen", "short": "4 Hydrogen", "desc": "Everyday Smart (Natural, fast, relatable)"},
         "heavy": {"model": "gemini-4-neon", "short": "4 Neon", "desc": "Heavy / Deep Pro (Frontier reasoning)"},
     },
     "openai": {
@@ -2501,8 +2538,8 @@ def resolve_model_for_tier(
 DEFAULT_VOICE_PROFILES: dict[str, dict[str, Any]] = {
     "light_fast": {
         "id": "light_fast",
-        "label": "Light & Fast (Quick Amnesia)",
-        "description": "Starts at Light & Fast (GPT-5 Mini / Gemini 3.5 Flash) with ~15–20 min short memory, plus full Memory Palace & Personal User Profile access.",
+        "label": "Light & Fast (Budget Example)",
+        "description": "Example low-cost setup (Ticks 2–3: GPT-5 Mini / Gemini 3.5 Flash) with ~15–20 min short memory, plus Memory Palace & User Profile access.",
         "provider": "auto",
         "min_thinking_tick": 2,
         "max_thinking_tick": 3,
@@ -2515,11 +2552,11 @@ DEFAULT_VOICE_PROFILES: dict[str, dict[str, Any]] = {
     },
     "moderate_chat": {
         "id": "moderate_chat",
-        "label": "Moderate Conversation (30+ Min Memory)",
-        "description": "Balanced higher reasoning (GPT-5.4 → GPT-6 Luna / Gemini 3.8 Flash → 4 Hydrogen) with 30–45 min conversation memory (no amnesia under 30 mins) + Memory Palace & User Profile.",
+        "label": "Smart Everyday Conversation (Default · 30+ Min Memory)",
+        "description": "Relatable modern everyday floor (Ticks 4–5: GPT-6 Luna → 6.1 Terra / Gemini 4 Hydrogen → 4 Neon) with 30–45 min memory + Memory Palace & User Profile.",
         "provider": "auto",
-        "min_thinking_tick": 3,
-        "max_thinking_tick": 4,
+        "min_thinking_tick": 4,
+        "max_thinking_tick": 5,
         "lock_single_model": False,
         "memory_depth": "moderate",
         "memory_palace_access": True,
@@ -2530,7 +2567,7 @@ DEFAULT_VOICE_PROFILES: dict[str, dict[str, Any]] = {
     "rocket_scientist": {
         "id": "rocket_scientist",
         "label": "Rocket Scientist (Top Tier · Unlimited Context)",
-        "description": "Top-tier flagship reasoning (GPT-6.1/6.2 Sol Pro / Gemini 4 Neon/Carbon) with ChatGPT / Antigravity ∞ Unlimited Context (zero amnesia) + Memory Palace & User Profile.",
+        "description": "Top-tier flagship reasoning (Ticks 5–6: GPT-6.1/6.2 Sol Pro / Gemini 4 Neon/Carbon) with ∞ Unlimited Context + Memory Palace & User Profile.",
         "provider": "auto",
         "min_thinking_tick": 5,
         "max_thinking_tick": 6,
@@ -2543,11 +2580,11 @@ DEFAULT_VOICE_PROFILES: dict[str, dict[str, Any]] = {
     },
     "moderate_unlimited": {
         "id": "moderate_unlimited",
-        "label": "Moderate Reasoning · Unlimited Context (Antigravity Style)",
-        "description": "Moderate reasoning baseline (Ticks 3–4: GPT-5.4/6 Luna · Gemini 3.8 Flash/4 Hydrogen) paired with ∞ Unlimited Context (zero amnesia) and full Memory Palace & User Profile access.",
+        "label": "Smart Reasoning · Unlimited Context",
+        "description": "Everyday smart models (Ticks 4–5: GPT-6 Luna/6.1 Terra · Gemini 4 Hydrogen/4 Neon) paired with ∞ Unlimited Context and full Memory Palace & User Profile access.",
         "provider": "auto",
-        "min_thinking_tick": 3,
-        "max_thinking_tick": 4,
+        "min_thinking_tick": 4,
+        "max_thinking_tick": 5,
         "lock_single_model": False,
         "memory_depth": "unlimited",
         "memory_palace_access": True,
@@ -2837,10 +2874,10 @@ def _normalize_squad_entry(slug: str, val: dict[str, Any]) -> dict[str, Any]:
     else:
         profile_kind = "squad"
 
-    thinking_min_tick = min(6, max(1, _as_int(val.get("thinking_min_tick"), 3)))
+    thinking_min_tick = min(6, max(1, _as_int(val.get("thinking_min_tick"), _as_int(builtin_def.get("thinking_min_tick"), 4))))
     thinking_max_tick = min(6, max(
         thinking_min_tick,
-        _as_int(val.get("thinking_max_tick"), max(thinking_min_tick, 4)),
+        _as_int(val.get("thinking_max_tick"), max(thinking_min_tick, _as_int(builtin_def.get("thinking_max_tick"), 5))),
     ))
     thinking_locked = bool(val.get("thinking_locked", False))
     if thinking_locked:
@@ -2868,6 +2905,7 @@ def _normalize_squad_entry(slug: str, val: dict[str, Any]) -> dict[str, Any]:
         "max_ais": max_ais,
         "context_depth": depth,
         "timing_profile": timing_prof,
+        "heartbeat_enabled": bool(val.get("heartbeat_enabled", bool(builtin_def.get("heartbeat_enabled", True)))),
         "voice_mode": voice_mode,
         "auto_start_voice": auto_start_voice,
         "show_in_quick_list": show_in_quick,
@@ -3800,7 +3838,8 @@ def get_palace_data_root(config_path: Path = CONFIG_PATH) -> Path:
     except Exception:
         pass
     mem_dir = get_appdata_root() / "mempalace"
-    mem_dir.mkdir(parents=True, exist_ok=True)
+    if not mem_dir.is_dir():
+        mem_dir.mkdir(parents=True, exist_ok=True)
     return mem_dir
 
 
@@ -3818,7 +3857,8 @@ def get_experimental_data_root(config_path: Path = CONFIG_PATH) -> Path:
     if IS_DEVELOPER_EDITION and not is_frozen_app() and IDLE_SANDBOX_ROOT.exists():
         return IDLE_SANDBOX_ROOT
     exp_dir = get_appdata_root() / "exp_mempalace"
-    exp_dir.mkdir(parents=True, exist_ok=True)
+    if not exp_dir.is_dir():
+        exp_dir.mkdir(parents=True, exist_ok=True)
     return exp_dir
 
 

@@ -139,13 +139,16 @@ class SessionStore:
 
     def toggle_pin(self, session_id: str) -> bool:
         with self._lock:
+            new_state = None
             for item in self.sessions:
                 if item['id'] == session_id:
                     new_state = not bool(item.get('pinned', False))
                     item['pinned'] = new_state
-                    self.save()
-                    return new_state
-            raise ValueError('Unknown conversation.')
+                    break
+            if new_state is None:
+                raise ValueError('Unknown conversation.')
+        self.save()
+        return new_state
 
     def create_project(self, name: str, folder: str | None = None) -> str:
         clean_name = ' '.join((name or '').split())[:65]
@@ -159,8 +162,8 @@ class SessionStore:
             self.projects.insert(0, proj_entry)
             self.data['selected_project'] = project_id
             self._add(project_id=project_id)
-            self.save()
-            return project_id
+        self.save()
+        return project_id
 
     @staticmethod
     def _validate_folder_path(folder_path: str) -> str:

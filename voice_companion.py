@@ -2295,9 +2295,9 @@ class VoiceCompanion:
                 f"{recent_skip_block}"
                 f"USER JUST SAID: {utterance}\n\n"
                 "SPOKEN STYLE RULES:\n"
-                "- Reply in plain natural conversational sentences only (1-3 crisp spoken sentences, contractions okay).\n"
-                "- React to the user's last point or joke FIRST, then 'yes-and' / build on funny ideas or tangents naturally instead of giving clinical assistant replies.\n"
-                "- Zero false enthusiasm, zero 'great question', zero over-apologizing, zero customer-service sign-offs; ask at most one natural follow-up only when it genuinely moves the conversation forward.\n"
+                "- Reply in plain, warm, natural conversational sentences (1-3 spoken sentences; contractions natural).\n"
+                "- React to the user's last point or joke FIRST. When they share an idea, effort, win, or frustration, briefly reflect what you heard with genuine warmth or encouragement (never fake buttery flattery), then answer or build on it naturally.\n"
+                "- Avoid cold clinical phrasing and canned customer-service fluff (no 'great question', no over-apologizing, no scripted sign-offs); ask at most one natural follow-up only when it genuinely moves the conversation forward.\n"
                 "- ZERO JSON, ZERO markdown, ZERO asterisks, ZERO bullet lists, ZERO URLs, ZERO code blocks, and ZERO [bracket tags] OTHER than optional trailing `[SAVE_MEMORY ...]`, `[SET_AGENT_NAME ...]`, `[MY_NAME: ...]`, `[SET_VOICE_SOUND ...]`, `[SET_VOICE_SENSITIVITY ...]`, `[SET_MODEL_TIER ...]`, `[ADD_IGNORED_NOISE ...]`, `[ALWAYS_INCLUDE_WORD ...]`, `[REMOVE_IGNORED_NOISE ...]`, or `[ADD_VOICE_SUBMIT_PHRASE ...]`."
             )
             # [VOICE_SPEEDUP_v0.96j] Stream LLM chunks through _IncrementalSentenceBuffer when on_sentence_ready is provided.
@@ -2478,8 +2478,8 @@ class VoiceCompanion:
             "3. 'steer': ONLY when BACKGROUND CREW STATUS is BUSY and the user is adjusting, redirecting, or adding constraints to the currently running background task. Put the instruction in 'steer_note' and confirm warmly in 'spoken_reply'.\n"
             "4. 'status': ONLY when BACKGROUND CREW STATUS is BUSY and the user asks how the background work is going. Summarize the live phase naturally in 'spoken_reply'.\n"
             "SPOKEN STYLE RULES:\n"
-            "- Keep 'spoken_reply' to 1-3 natural conversational sentences (warm everyday phrasing, contractions okay).\n"
-            "- Engage directly with the active subject and follow genuine topic shifts, jokes, and side tangents naturally; never reply with robotic customer-service stall phrases.\n"
+            "- Keep 'spoken_reply' to 1-3 warm, natural conversational sentences (everyday phrasing, contractions natural).\n"
+            "- Engage directly with the active subject, reflect what the user shared with brief genuine encouragement or validation when warranted (never fake buttery flattery), and follow jokes or tangents naturally — never robotic or clinical.\n"
             "- ZERO markdown, ZERO asterisks, ZERO bullet lists, ZERO URLs, ZERO code blocks, and ZERO [bracket tags] in 'spoken_reply'."
         )
 

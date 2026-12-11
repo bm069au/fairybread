@@ -4645,23 +4645,30 @@ def speak_agent_response(
                             errors.append("gemini: missing API key")
                         continue
                     try:
+                        # Gemini TTS is non-streaming: split sentence 1 early when > 95 chars so
+                        # first audio plays fast while sentence 2+ prefetches in parallel.
+                        gem_chunks = (
+                            split_text_for_streaming_tts(spoken, first_chunk_max=110)
+                            if len(spoken) > 95
+                            else chunks
+                        ) or chunks
                         with ThreadPoolExecutor(max_workers=1) as pool:
                             fut = pool.submit(
                                 _synthesize_gemini_pcm,
-                                chunks[0],
+                                gem_chunks[0],
                                 api_key=gem_key,
                                 voice=gemini_voice,
                                 instructions=style_instr,
                             )
-                            for idx in range(len(chunks)):
+                            for idx in range(len(gem_chunks)):
                                 if cancel_ev.is_set():
                                     break
                                 pcm, sr, gm = fut.result()
                                 next_fut = None
-                                if idx + 1 < len(chunks) and not cancel_ev.is_set():
+                                if idx + 1 < len(gem_chunks) and not cancel_ev.is_set():
                                     next_fut = pool.submit(
                                         _synthesize_gemini_pcm,
-                                        chunks[idx + 1],
+                                        gem_chunks[idx + 1],
                                         api_key=gem_key,
                                         voice=gemini_voice,
                                         instructions=style_instr,
