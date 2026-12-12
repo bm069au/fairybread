@@ -2665,6 +2665,14 @@ class ManageAIsDialog(QDialog):
                 ],
             ),
             (
+                'Appearance & Startup',
+                'Visual theme, layout, startup behavior, Enter key rule, and Home Location',
+                [
+                    (p_idx('Appearance'), None, 'Appearance & Layout', 'Color theme, agent chip style & reply card contributor badges', 'appearance theme dark light cyberpunk chip badge icon'),
+                    (p_idx('General'), None, 'Startup & Behavior', 'Startup behavior, tray, Enter key rule, spellcheck & Home Location', 'general startup tray catalog spellcheck enter weather location radar home'),
+                ],
+            ),
+            (
                 'AI Providers & API Keys',
                 'Connect Direct API keys, Local/LAN Ollama servers, or OpenRouter Hub',
                 [
@@ -2673,25 +2681,23 @@ class ManageAIsDialog(QDialog):
                 ],
             ),
             (
-                'Text Mode',
-                'Text profiles, multi-AI squads, routing, and response timing',
+                'Profiles & Squads',
+                'Single-AI profiles (with optional Voice Customize overrides), multi-AI squads, AI identity & routing',
                 [
-                    (p_idx('Profiles'), 0, 'Single-AI Profiles', 'Custom single-AI profiles, model depth & memory depth for text mode', 'text single ai profiles model depth memory preset'),
-                    (p_idx('Profiles'), 1, 'Multi-AI Squads', 'Custom multi-AI squads, thinking tiers & deliberation rounds', 'text profiles squad preset deliberation code multi ai'),
-                    (p_idx('Agent Defaults'), 0, 'Routing & Defaults', 'Web search depth, output detail, reasoning style & Multi-AI Final Answer Writer', 'council routing agent defaults web search output detail reasoning synthesizer final answer writer'),
-                    (p_idx('Agent Defaults'), 1, 'Response Timing & Heartbeat', 'Round 1, Round 2, Synthesis maximum waits & per-provider ceilings', 'council response timing heartbeat timeout straggler quick standard deep round 1 round 2 synthesis'),
+                    (p_idx('Profiles'), 0, 'Single-AI Profiles', 'Single-AI profiles, model depth, memory depth, role/persona & optional Voice Customize override', 'text single ai profiles model depth memory preset role persona voice customize'),
+                    (p_idx('Profiles'), 1, 'Multi-AI Squads', 'Multi-AI squads for text chat and work, thinking tiers & deliberation rounds', 'text profiles squad preset deliberation code multi ai'),
+                    (p_idx('AI Providers'), 3, 'AI Identity & Role', 'Per-AI Display Name, Default Voice, 3D Avatar & Role Attribution', 'identity display name given name avatar 3d hologram voice role style attribution'),
+                    (p_idx('Agent Defaults'), 0, 'Routing & Defaults', 'Web search depth, output detail, reasoning style & Multi-AI Final Answer Writer', 'routing agent defaults web search output detail reasoning synthesizer final answer writer'),
                 ],
             ),
             (
                 'Voice Mode',
-                'Optional voice profiles, squads, AI identity, personas, audio hardware, and filters',
+                'Optional voice audio hardware, microphone filters, vocal commands, and voice squads',
                 [
-                    (p_idx('Voice & Audio'), 0, 'Voice — Single-AI Profiles', 'Thinking AI and speaking voice for single-AI voice conversations', 'voice single ai profiles tts deepgram cartesia elevenlabs'),
-                    (p_idx('Voice & Audio'), 1, 'Voice — Multi-AI Squads', '1–4 AI voice slots, distinct voices, Table Quorum & Mode presets', 'voice cast multi ai table quorum slots preset'),
-                    (p_idx('AI Providers'), 3, 'AI Identity & Role', 'Per-AI Display Name, Default Voice, 3D Avatar & Role Attribution', 'identity display name given name avatar 3d hologram voice role style attribution'),
-                    (p_idx('Voice & Audio'), 2, 'Roleplay Personas', 'Editable roleplay blueprints & profile learning', 'roleplay persona character blueprint speaker'),
-                    (p_idx('Voice & Audio'), 3, 'Audio & Microphone', 'Microphone levels, audio devices & optional auto read-aloud toggles', 'audio voice mic microphone input output level read aloud auto speak'),
+                    (p_idx('Voice & Audio'), 3, 'Audio & Microphone', 'Microphone levels, audio devices, TTS engine & optional auto read-aloud toggles', 'audio voice mic microphone input output level read aloud auto speak tts'),
                     (p_idx('Voice & Audio'), 4, 'Voice Filters & Commands', 'Physical mic noises, spoken filler words, never-filtered words & vocal SUBMIT commands', 'advanced voice input filters commands physical noises cough sniff filler um ahh submit query undo clear newline'),
+                    (p_idx('Voice & Audio'), 1, 'Multi-AI Voice Squads', 'Optional 2–4 AI voice table slots, distinct voices & Table Quorum', 'voice cast multi ai table quorum slots preset'),
+                    (p_idx('Voice & Audio'), 2, 'Roleplay Personas', 'Editable roleplay blueprints attached to Single-AI Profiles', 'roleplay persona character blueprint speaker'),
                 ],
             ),
             (
@@ -2709,20 +2715,11 @@ class ManageAIsDialog(QDialog):
                 ],
             ),
             (
-                'Appearance & Startup',
-                'Visual theme, layout, startup behavior, Enter key rule, and Home Location',
-                [
-                    (p_idx('Appearance'), None, 'Appearance & Layout', 'Color theme, agent chip style & reply card contributor badges', 'appearance theme dark light cyberpunk chip badge icon'),
-                    (p_idx('General'), None, 'Startup & Behavior', 'Startup behavior, tray, Enter key rule, spellcheck & Home Location', 'general startup tray catalog spellcheck enter weather location radar home'),
-                ],
-            ),
-            (
                 'Email & Connected Apps',
-                'Email connector, notifications, local service connectors, and external MCP apps',
+                'Email connector, notifications, and local service connectors',
                 [
                     (p_idx('Email & Notifications'), None, 'Email & Notifications', 'Gmail/Outlook/IMAP email search connector & completion notifications', 'email notifications gmail outlook imap smtp toast alert'),
                     (p_idx('AI Providers'), 2, 'Service Connectors', 'Jellyfin, Home Assistant, TMDB & custom local/web service API keys', 'service connectors integrations apps jellyfin home assistant tmdb plex'),
-                    (p_idx('External Agent Bridge (MCP)'), None, 'External Apps (MCP)', 'Let ChatGPT Desktop, Google Antigravity, Grok, or Claude drive Fairybread', 'external agent bridge mcp claude codex antigravity grok foreman'),
                 ],
             ),
             (
@@ -2733,10 +2730,12 @@ class ManageAIsDialog(QDialog):
                 ],
             ),
             (
-                'Experimental Sandbox',
-                'Isolated Experimental Memory Palace & idle autonomous workshop settings',
+                'Advanced',
+                'Response timing ceilings, external MCP bridge, and isolated Experimental Sandbox',
                 [
-                    (p_idx('Experimental Mode'), None, 'Experimental Sandbox', 'Isolated Experimental Sandbox & idle autonomous workshop settings', 'experimental idle autonomous council mirror ethics token cap sandbox'),
+                    (p_idx('Agent Defaults'), 1, 'Response Timing & Heartbeat', 'Round 1, Round 2, Synthesis maximum waits & per-provider ceilings', 'response timing heartbeat timeout straggler quick standard deep round 1 round 2 synthesis'),
+                    (p_idx('External Agent Bridge (MCP)'), None, 'External Apps (MCP)', 'Let ChatGPT Desktop, Google Antigravity, Grok, or Claude drive Fairybread', 'external agent bridge mcp claude codex antigravity grok'),
+                    (p_idx('Experimental Mode'), None, 'Experimental Sandbox', 'Isolated Experimental Sandbox & idle autonomous workshop settings', 'experimental idle autonomous mirror ethics token cap sandbox'),
                 ],
             ),
         ]
@@ -2747,7 +2746,7 @@ class ManageAIsDialog(QDialog):
         query = self.nav_search_edit.text().strip().lower() if hasattr(self, 'nav_search_edit') else ''
         tree_groups = self._get_libreoffice_tree_groups()
         if not hasattr(self, '_tree_expanded_groups'):
-            self._tree_expanded_groups = dict.fromkeys(('Setup & Restore', 'AI Providers & API Keys', 'Text Mode'), True)
+            self._tree_expanded_groups = dict.fromkeys(('Setup & Restore', 'Appearance & Startup', 'AI Providers & API Keys', 'Profiles & Squads'), True)
 
         p_idx = self.SETTINGS_PAGES.index
         target_sub = None
@@ -5059,9 +5058,9 @@ class ManageAIsDialog(QDialog):
         bc_lay.addWidget(self.voice_profile_access_check)
 
         self._voice_profiles_data = load_voice_profiles(self.config_path)
-        self._active_voice_profile_id = str(v_cfg.get('active_voice_profile') or 'moderate_chat')
+        self._active_voice_profile_id = str(v_cfg.get('active_voice_profile') or 'single_standard_gemini')
         if self._active_voice_profile_id not in self._voice_profiles_data:
-            self._active_voice_profile_id = 'moderate_chat'
+            self._active_voice_profile_id = 'single_standard_gemini'
         self._loading_voice_profile_ui = False
 
         def _populate_voice_profile_combo(select_id: str | None = None):
@@ -5113,8 +5112,8 @@ class ManageAIsDialog(QDialog):
         def _sync_active_voice_profile_from_controls(*_args):
             if getattr(self, '_loading_voice_profile_ui', False):
                 return
-            pid_k = str(self.voice_profile_combo.currentData() or self._active_voice_profile_id or 'moderate_chat')
-            p_entry = dict(self._voice_profiles_data.get(pid_k) or DEFAULT_VOICE_PROFILES.get('moderate_chat') or {})
+            pid_k = str(self.voice_profile_combo.currentData() or self._active_voice_profile_id or 'single_standard_gemini')
+            p_entry = dict(self._voice_profiles_data.get(pid_k) or DEFAULT_VOICE_PROFILES.get('single_standard_gemini') or {})
             p_prov = str(self.voice_llm_combo.currentData() or 'auto').strip().lower()
             self.voice_thinking_range_widget.set_provider_ladder(p_prov)
             lo_t, hi_t, locked_t = self.voice_thinking_range_widget.values()
@@ -5132,7 +5131,7 @@ class ManageAIsDialog(QDialog):
         def _on_voice_profile_combo_changed(_idx: int = 0):
             if getattr(self, '_loading_voice_profile_ui', False):
                 return
-            pid_k = str(self.voice_profile_combo.currentData() or 'moderate_chat')
+            pid_k = str(self.voice_profile_combo.currentData() or 'single_standard_gemini')
             _load_voice_profile_into_controls(pid_k)
             self._schedule_autosave()
 
@@ -5175,9 +5174,9 @@ class ManageAIsDialog(QDialog):
                 return
             self._voice_profiles_data.pop(pid_k, None)
             save_voice_profiles(self._voice_profiles_data, config_path=self.config_path)
-            self._active_voice_profile_id = 'moderate_chat'
-            _populate_voice_profile_combo(select_id='moderate_chat')
-            _load_voice_profile_into_controls('moderate_chat')
+            self._active_voice_profile_id = 'single_standard_gemini'
+            _populate_voice_profile_combo(select_id='single_standard_gemini')
+            _load_voice_profile_into_controls('single_standard_gemini')
             self._schedule_autosave()
 
         _populate_voice_profile_combo(select_id=self._active_voice_profile_id)
@@ -5706,11 +5705,18 @@ class ManageAIsDialog(QDialog):
         self.tts_check_balance_btn = QPushButton('↻ Balance', spk_card)
         self.tts_check_balance_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.tts_check_balance_btn.setToolTip('Query provider account credits / balance when supported (ElevenLabs, Deepgram)')
+        self.tts_open_spend_btn = QPushButton('Spend Ledger…', spk_card)
+        self.tts_open_spend_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.tts_open_spend_btn.setToolTip('Open Fairybread Spend & Billing Dashboard (cumulative tracked spend, per-provider totals & reset)')
+        self.tts_open_spend_btn.clicked.connect(
+            lambda: self.parent().open_spend_billing_dialog() if hasattr(self.parent(), 'open_spend_billing_dialog') else None
+        )
         self.tts_open_billing_btn = QPushButton('Billing ↗', spk_card)
         self.tts_open_billing_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.tts_open_billing_btn.setToolTip('Open this voice provider\'s billing and credit balance page in your browser')
         bal_row.addWidget(self.tts_balance_label, 1)
         bal_row.addWidget(self.tts_check_balance_btn)
+        bal_row.addWidget(self.tts_open_spend_btn)
         bal_row.addWidget(self.tts_open_billing_btn)
         sb_lay.addLayout(bal_row)
         sc_lay.addWidget(status_bal_frame)
@@ -6173,7 +6179,7 @@ class ManageAIsDialog(QDialog):
                 'tts_fallback_engine': str(self.tts_fallback_combo.currentData() or 'auto'),
                 'voice_llm_provider': str(self.voice_llm_combo.currentData() or 'auto'),
                 'voice_llm_fallback': str(self.voice_llm_fallback_combo.currentData() or 'auto'),
-                'active_voice_profile': str(self.voice_profile_combo.currentData() or 'moderate_chat') if hasattr(self, 'voice_profile_combo') else 'moderate_chat',
+                'active_voice_profile': str(self.voice_profile_combo.currentData() or 'single_standard_gemini') if hasattr(self, 'voice_profile_combo') else 'single_standard_gemini',
                 'voice_min_thinking_tick': lo_tk,
                 'voice_max_thinking_tick': hi_tk,
                 'voice_lock_single_model': lock_tk,
@@ -6871,7 +6877,7 @@ class ManageAIsDialog(QDialog):
             sq_cont_lay.addWidget(slot_box)
 
         def _insert_selected_profile_into_squad_seat():
-            prof_id = str(self.squad_insert_profile_combo.currentData() or 'moderate_chat')
+            prof_id = str(self.squad_insert_profile_combo.currentData() or 'single_standard_gemini')
             seat_idx = int(self.squad_insert_seat_combo.currentData() or 0)
             p_obj = self._voice_profiles_data.get(prof_id) or {}
             if not (0 <= seat_idx < len(self._voice_cast_slot_widgets)):
@@ -8946,6 +8952,66 @@ class ManageAIsDialog(QDialog):
         right_lay.addWidget(self.squad_use_palace_check)
         right_lay.addWidget(self.squad_use_profile_check)
 
+        # Role / Persona attached directly to Single-AI Profiles + compact Voice "Customize" toggle
+        self.squad_role_section = QWidget(right_card)
+        role_sec_lay = QVBoxLayout(self.squad_role_section)
+        role_sec_lay.setContentsMargins(0, 4, 0, 4)
+        role_sec_lay.setSpacing(6)
+        role_form = QFormLayout()
+        role_form.setContentsMargins(0, 0, 0, 0)
+        self.squad_persona_combo = QComboBox()
+        self.squad_persona_combo.setToolTip('Optional Role / Persona attached to this Single-AI Profile (applies to Text and carries into Voice by default)')
+        try:
+            from voice_service import load_voice_personas
+            _all_personas_p = load_voice_personas(self.config_path)
+        except Exception:
+            _all_personas_p = {'default': {'label': 'Default — Balanced, Direct & Natural'}}
+        for _pid, _pmeta in _all_personas_p.items():
+            self.squad_persona_combo.addItem(str(_pmeta.get('label') or _pid), _pid)
+        role_form.addRow('Role / Persona:', self.squad_persona_combo)
+        role_sec_lay.addLayout(role_form)
+
+        vc_toggle_row = QHBoxLayout()
+        vc_toggle_row.setContentsMargins(0, 2, 0, 0)
+        vc_toggle_row.setSpacing(8)
+        self.squad_voice_custom_check = QCheckBox('Customize')
+        self.squad_voice_custom_check.setToolTip(
+            'Customize a separate profile for Voice Mode only (thinking range, memory depth, persona/role & voice)'
+        )
+        vc_toggle_row.addWidget(self.squad_voice_custom_check, 0)
+        vc_hint = QLabel('Voice Mode override (collapsed unless customized)')
+        vc_hint.setObjectName('muted')
+        vc_hint.setStyleSheet('font-size: 11px; color: #8b949e;')
+        vc_toggle_row.addWidget(vc_hint, 1)
+        role_sec_lay.addLayout(vc_toggle_row)
+
+        self.squad_voice_custom_panel = QFrame(self.squad_role_section)
+        self.squad_voice_custom_panel.setObjectName('voiceCustomOverridePanel')
+        vcp_lay = QVBoxLayout(self.squad_voice_custom_panel)
+        _style_settings_card(self.squad_voice_custom_panel, 'voiceCustomOverridePanel', vcp_lay, pad_h=10, pad_v=8)
+        vcp_lay.setSpacing(8)
+        self.squad_voice_thinking_slider = ThinkingRangeSliderWidget()
+        self.squad_voice_thinking_slider.set_values(4, 5, False)
+        vcp_lay.addWidget(self.squad_voice_thinking_slider)
+        self.squad_voice_memory_slider = MemoryDepthSliderWidget()
+        self.squad_voice_memory_slider.set_slug('moderate')
+        vcp_lay.addWidget(self.squad_voice_memory_slider)
+        vcp_form = QFormLayout()
+        vcp_form.setContentsMargins(0, 0, 0, 0)
+        self.squad_voice_persona_combo = QComboBox()
+        self.squad_voice_persona_combo.setToolTip('Voice-only Persona / Identity & Role (overrides Text role only when speaking)')
+        for _pid, _pmeta in _all_personas_p.items():
+            self.squad_voice_persona_combo.addItem(str(_pmeta.get('label') or _pid), _pid)
+        vcp_form.addRow('Voice Persona / Role:', self.squad_voice_persona_combo)
+        self.squad_voice_tts_edit = QLineEdit()
+        self.squad_voice_tts_edit.setPlaceholderText('Auto / Default (e.g. Aoede, Kore, Puck, ash, coral)')
+        self.squad_voice_tts_edit.setToolTip('Optional specific TTS speaking voice for this profile when in Voice Mode')
+        vcp_form.addRow('Voice / TTS Speaker:', self.squad_voice_tts_edit)
+        vcp_lay.addLayout(vcp_form)
+        self.squad_voice_custom_panel.hide()
+        role_sec_lay.addWidget(self.squad_voice_custom_panel)
+        right_lay.addWidget(self.squad_role_section)
+
         self.squad_code_check = QCheckBox('Share Fairybread Source Code ({} Code)')
         self.squad_code_check.setToolTip('Automatically enable read-only source code sharing in this Profile')
         right_lay.addWidget(self.squad_code_check)
@@ -9146,6 +9212,8 @@ class ManageAIsDialog(QDialog):
             rounds = 1 if kind == 'single' else (2 if rounds_data is None else int(rounds_data))
             _set_legacy_deliberation(rounds)
             lo, hi, locked = self.squad_thinking_slider.values()
+            v_lo, v_hi, v_locked = self.squad_voice_thinking_slider.values()
+            v_custom_on = bool(self.squad_voice_custom_check.isChecked()) if kind == 'single' else False
             saved_entry = {
                 **entry,
                 'label': lbl,
@@ -9167,6 +9235,14 @@ class ManageAIsDialog(QDialog):
                 'category': cat_val,
                 'show_in_quick_list': show_q_val,
                 'model_overrides': _parse_overrides(self.squad_overrides_edit.text()),
+                'persona_id': str(self.squad_persona_combo.currentData() or 'default'),
+                'voice_custom_enabled': v_custom_on,
+                'voice_min_thinking_tick': v_lo,
+                'voice_max_thinking_tick': v_lo if v_locked else v_hi,
+                'voice_lock_single_model': v_locked,
+                'voice_memory_depth': str(self.squad_voice_memory_slider.current_slug() or 'moderate'),
+                'voice_persona_id': str(self.squad_voice_persona_combo.currentData() or 'default'),
+                'voice_tts_voice': self.squad_voice_tts_edit.text().strip(),
             }
             self._squads_data[key] = saved_entry
             _update_missing_ai_banner(key, saved_entry)
@@ -9178,6 +9254,9 @@ class ManageAIsDialog(QDialog):
                     if rd['is_missing_required']:
                         cur_item.setText(f'{lbl} (⚠ 0 ready)')
                         cur_item.setForeground(QColor('#f59e0b'))
+                    elif bool(saved_entry.get('use_all_configured', False)):
+                        cur_item.setText(f'{lbl} (All)')
+                        cur_item.setData(Qt.ItemDataRole.ForegroundRole, None)
                     else:
                         cnt_disp = len(rd['ready']) if saved_entry.get('providers') else 0
                         cur_item.setText(f'{lbl} ({cnt_disp} AIs)')
@@ -9198,6 +9277,8 @@ class ManageAIsDialog(QDialog):
                 rd = _profile_readiness(k, v)
                 if rd['is_missing_required']:
                     item_txt = f'{disp_lbl} (⚠ 0 ready)'
+                elif bool(v.get('use_all_configured', False)):
+                    item_txt = f'{disp_lbl} (All)'
                 else:
                     cnt = len(rd['ready']) if self.squad_provider_checks else len(v.get('providers') or [])
                     item_txt = f'{disp_lbl} ({cnt} AIs)'
@@ -9323,6 +9404,20 @@ class ManageAIsDialog(QDialog):
                 self.squad_auto_voice_check.setChecked(bool(sq.get('auto_start_voice', False)))
                 self.squad_overrides_edit.setText(_format_overrides(sq.get('model_overrides')))
                 self.squad_code_check.setChecked(bool(sq.get('code_access', False)))
+                self.squad_role_section.setVisible(single)
+                p_idx_pers = self.squad_persona_combo.findData(str(sq.get('persona_id') or 'default'))
+                self.squad_persona_combo.setCurrentIndex(p_idx_pers if p_idx_pers >= 0 else 0)
+                vc_on = bool(sq.get('voice_custom_enabled', False)) and single
+                self.squad_voice_custom_check.setChecked(vc_on)
+                self.squad_voice_custom_panel.setVisible(vc_on)
+                v_lo = int(sq.get('voice_min_thinking_tick', lo))
+                v_hi = int(sq.get('voice_max_thinking_tick', max(v_lo, hi)))
+                self.squad_voice_thinking_slider.set_values(v_lo, v_hi, bool(sq.get('voice_lock_single_model', False)))
+                v_md = str(sq.get('voice_memory_depth') or ('moderate' if depth == 'standard' else depth)).strip().lower()
+                self.squad_voice_memory_slider.set_slug(v_md if v_md in {'short', 'moderate', 'deep', 'unlimited'} else 'moderate')
+                vp_idx = self.squad_voice_persona_combo.findData(str(sq.get('voice_persona_id') or sq.get('persona_id') or 'default'))
+                self.squad_voice_persona_combo.setCurrentIndex(vp_idx if vp_idx >= 0 else 0)
+                self.squad_voice_tts_edit.setText(str(sq.get('voice_tts_voice') or ''))
                 inc = set(sq.get('providers') or [])
                 for p, c in self.squad_provider_checks.items():
                     c.setChecked(p in inc)
@@ -9581,6 +9676,15 @@ class ManageAIsDialog(QDialog):
         self.squad_heartbeat_check.toggled.connect(_persist_profile_change)
         self.squad_overrides_edit.textEdited.connect(_persist_profile_change)
         self.squad_code_check.toggled.connect(_persist_profile_change)
+        self.squad_persona_combo.currentIndexChanged.connect(_persist_profile_change)
+        def _on_voice_custom_toggled(checked: bool):
+            self.squad_voice_custom_panel.setVisible(bool(checked))
+            _persist_profile_change()
+        self.squad_voice_custom_check.toggled.connect(_on_voice_custom_toggled)
+        self.squad_voice_thinking_slider.range_changed.connect(_persist_profile_change)
+        self.squad_voice_memory_slider.depth_changed.connect(_persist_profile_change)
+        self.squad_voice_persona_combo.currentIndexChanged.connect(_persist_profile_change)
+        self.squad_voice_tts_edit.textEdited.connect(_persist_profile_change)
         add_sq_btn.clicked.connect(_add_new_squad)
         del_sq_btn.clicked.connect(_del_selected_squad)
         reset_sq_btn.clicked.connect(_restore_default_squads)
@@ -14519,11 +14623,15 @@ class PalaceWindow(QMainWindow):
         # 6. Help menu
         help_menu = menubar.addMenu('Help')
         help_menu.setToolTipsVisible(True)
-        guide_act = QAction('Fairybread Help & Guide…\tF1', self)
+        guide_act = QAction('Fairybread Help && Guide…\tF1', self)
         guide_act.setToolTip('Open the built-in Fairybread User Guide & Drawing Instructions (F1)')
         guide_act.setShortcut(QKeySequence('F1'))
         guide_act.triggered.connect(self.show_user_guide_dialog)
         help_menu.addAction(guide_act)
+        slash_help_act = QAction('Slash Commands && Voice Commands…', self)
+        slash_help_act.setToolTip('Browse all /slash commands and learn how to use them in both Text Mode and Voice Mode')
+        slash_help_act.triggered.connect(self.show_slash_commands_help_dialog)
+        help_menu.addAction(slash_help_act)
         privacy_act = QAction('Privacy Policy…', self)
         privacy_act.setToolTip('Read the Fairybread local-first Privacy Policy and BYOK disclosures')
         privacy_act.triggered.connect(self.show_privacy_policy_dialog)
@@ -14629,7 +14737,12 @@ class PalaceWindow(QMainWindow):
         talk_toggle_act = QAction(toggle_label, self.audio_menu)
         talk_toggle_act.setCheckable(True)
         talk_toggle_act.setChecked(full_voice_active)
-        talk_toggle_act.setToolTip('Start or stop live two-way voice conversation mode')
+        talk_toggle_act.setText(
+            '⏹  Stop Full Conversation (Currently ON)'
+            if full_voice_active
+            else '🎙️  Full Conversation (Speak && Voice Reply)'
+        )
+        talk_toggle_act.setToolTip('Auto-sends on pause and speaks the AI reply out loud using your current profile')
         talk_toggle_act.triggered.connect(
             lambda checked=False, _was_on=full_voice_active: self.stop_all_voice_modes(
                 notice='Voice Mode stopped.'
@@ -14639,22 +14752,41 @@ class PalaceWindow(QMainWindow):
         )
         self.audio_menu.addAction(talk_toggle_act)
 
+        auto_silent_active = live_active and (str(getattr(self, 'active_voice_mode', '') or '').strip().lower() == 'auto_send_silent')
+        auto_silent_act = QAction(
+            '⏹  Stop Speak && Auto-Send (Currently ON)'
+            if auto_silent_active
+            else '💬  Speak && Auto-Send (No Voice Reply)',
+            self.audio_menu,
+        )
+        auto_silent_act.setCheckable(True)
+        auto_silent_act.setChecked(auto_silent_active)
+        auto_silent_act.setToolTip('Sends your spoken words automatically on pause — silent screen reply only, zero spoken audio')
+        auto_silent_act.triggered.connect(
+            lambda checked=False, _was_on=auto_silent_active: (
+                self.stop_all_voice_modes(exit_talk_only=True, notice='Speak & Auto-Send stopped.')
+                if (_was_on or not checked)
+                else self._start_speech_mode_direct('auto_send_silent')
+            )
+        )
+        self.audio_menu.addAction(auto_silent_act)
+
         input_only_label = (
-            '⏹  Stop Voice Input Only (Currently ON)'
+            '⏹  Stop Dictate to Box (Currently ON)'
             if input_only_active
-            else '🎤  Voice Input Only (Current Profile)'
+            else '🎤  Dictate to Box (Manual Send)'
         )
         input_only_act = QAction(input_only_label, self.audio_menu)
         input_only_act.setCheckable(True)
         input_only_act.setChecked(input_only_active)
         input_only_act.setToolTip(
             'Stream spoken words live into the input box using your current profile without switching profiles '
-            '(say a 2+ word vocal command like "Submit Query" to send)'
+            '(press Enter or say a 2+ word vocal command like "Submit Query" to send)'
         )
         input_only_act.triggered.connect(
             lambda checked=False, _was_on=input_only_active: self.stop_all_voice_modes(
                 exit_talk_only=True,
-                notice='Voice Input Only stopped.',
+                notice='Dictate to Box stopped.',
             )
             if (_was_on or not checked)
             else self._activate_voice_input_only_mode(auto_start_live_voice=True)
@@ -14668,17 +14800,16 @@ class PalaceWindow(QMainWindow):
         self.audio_menu.addSeparator()
 
         from palace_config import load_voice_profiles, load_voice_squads
-        from voice_service import load_voice_personas, load_voice_settings, stop_speaking as stop_active_speech
+        from voice_service import load_voice_settings, stop_speaking as stop_active_speech
 
         v_cfg = load_voice_settings(self.config_path)
         v_profiles = load_voice_profiles(self.config_path)
         v_squads = load_voice_squads(self.config_path)
-        cur_v_prof = str(v_cfg.get('active_voice_profile') or 'moderate_chat')
+        cur_v_prof = str(v_cfg.get('active_voice_profile') or 'single_standard_gemini')
         cur_v_squad = str(v_cfg.get('active_voice_squad') or 'openrouter_demo')
-        cur_persona = str(v_cfg.get('active_voice_persona') or 'normal_female')
         multi_on = bool(v_cfg.get('multi_ai_voice_enabled', False))
 
-        prof_hdr = QAction('🎙️ Single-Agent Voice Profiles (Default)', self.audio_menu)
+        prof_hdr = QAction('🎙️ Single-AI Profiles (Fast Voice Default)', self.audio_menu)
         prof_hdr.setEnabled(False)
         self.audio_menu.addAction(prof_hdr)
 
@@ -14694,12 +14825,12 @@ class PalaceWindow(QMainWindow):
             self.audio_menu.addAction(p_act)
 
         self.audio_menu.addSeparator()
-        sq_menu = self.audio_menu.addMenu('👥 Multi-Agent Voice Squads (2+ AIs Simultaneously)')
+        sq_menu = self.audio_menu.addMenu('👥 Multi-Agent Voice Squads (Optional)')
         sq_menu.setToolTipsVisible(True)
-        solo_only_act = QAction('✓ Single-Agent Profile Only (Multi-Agent OFF — Default)', sq_menu)
+        solo_only_act = QAction('✓ Single-AI Profile Only (Multi-Agent OFF — Default)', sq_menu)
         solo_only_act.setCheckable(True)
         solo_only_act.setChecked(not multi_on)
-        solo_only_act.setToolTip('Talk to one Single-Agent Voice Profile at a time (default)')
+        solo_only_act.setToolTip('Talk to one Single-AI Profile at a time for <2–3s replies (default)')
         solo_only_act.triggered.connect(lambda: self._activate_voice_profile(cur_v_prof, auto_start_live_voice=talk_active or live_active))
         sq_menu.addAction(solo_only_act)
         sq_menu.addSeparator()
@@ -14718,18 +14849,13 @@ class PalaceWindow(QMainWindow):
         cfg_sq_act.triggered.connect(lambda: self.open_manage_ais('Voice & Audio'))
         sq_menu.addAction(cfg_sq_act)
 
-        personas = load_voice_personas(self.config_path)
-        pers_menu = self.audio_menu.addMenu('🎭 Roleplay Persona')
-        pers_menu.setToolTipsVisible(True)
-        for pers_id, pers_meta in personas.items():
-            p_name = str(pers_meta.get('label') or pers_id).replace('&', '&&')
-            pa = QAction(p_name, pers_menu)
-            pa.setCheckable(True)
-            pa.setChecked(pers_id == cur_persona)
-            pa.triggered.connect(lambda _c=False, pid=pers_id: self._set_quick_voice_persona(pid))
-            pers_menu.addAction(pa)
-
         self.audio_menu.addMenu(self.voice_avatar_menu)
+        show_skipped_act = QAction('Show Skipped Words (Red Strikethrough)\tCtrl+Alt+F', self.audio_menu)
+        show_skipped_act.setCheckable(True)
+        show_skipped_act.setChecked(bool(v_cfg.get('show_skipped_fillers', True)))
+        show_skipped_act.setToolTip('Show skipped fillers & noises in muted red strikethrough (always stripped from AI prompt)')
+        show_skipped_act.triggered.connect(lambda checked=False: self._toggle_show_skipped_fillers(bool(checked)))
+        self.audio_menu.addAction(show_skipped_act)
         self.audio_menu.addSeparator()
 
         mute_act = QAction('🔇 Stop Speaking / Silence Audio', self.audio_menu)
@@ -14738,8 +14864,8 @@ class PalaceWindow(QMainWindow):
         self.audio_menu.addAction(mute_act)
         self.audio_menu.addSeparator()
 
-        audio_opts_act = QAction('⚙ Voice Profiles, Thinking Slider && Squad Settings…', self.audio_menu)
-        audio_opts_act.setToolTip('Open Settings directly on Voice & Audio (Single-Agent Voice Profiles, Min–Max Thinking Slider, Conversation Memory Depth, and Multi-Agent Squads)')
+        audio_opts_act = QAction('⚙ Voice Settings && Vocal Commands…', self.audio_menu)
+        audio_opts_act.setToolTip('Open Settings directly on Voice & Audio (Audio hardware, Microphone filters & Vocal Commands)')
         audio_opts_act.triggered.connect(lambda: self.open_manage_ais('Voice & Audio'))
         self.audio_menu.addAction(audio_opts_act)
 
@@ -15155,6 +15281,65 @@ class PalaceWindow(QMainWindow):
         btn_row.addWidget(close_btn)
         v.addLayout(btn_row)
         dlg.exec()
+
+    def show_slash_commands_help_dialog(self):
+        """Show a concise reference of /slash commands and how to use them in both Text Mode and Voice Mode."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle('Slash Commands & Voice Commands — Fairybread')
+        dlg.setMinimumSize(620, 480)
+        v = QVBoxLayout(dlg)
+        v.setContentsMargins(16, 16, 16, 14)
+        v.setSpacing(10)
+        hdr = QLabel('<b>Slash Commands (/commands) & Voice Mode Usage</b>')
+        hdr.setStyleSheet('font-size: 14px; color: #f0f6fc;')
+        v.addWidget(hdr)
+        browser = QTextBrowser(dlg)
+        browser.setOpenExternalLinks(True)
+        browser.setHtml(
+            '<style>body { color:#c9d1d9; font-size:12.5px; line-height:1.5; } '
+            'h3 { color:#79c0ff; margin-top:12px; margin-bottom:4px; } '
+            'code { background:#1f2937; color:#fde68a; padding:1px 5px; border-radius:4px; }</style>'
+            '<p>Type <code>/</code> in the chat box (or click the <b>Browse Slash Commands</b> button) to insert commands directly in Text Mode. '
+            'In <b>Voice Mode</b>, you can simply speak naturally — Fairybread understands plain English as well as spoken commands.</p>'
+            '<h3>Everyday Commands (Text & Voice)</h3>'
+            '<ul>'
+            '<li><code>/draw &lt;prompt&gt;</code> — Generate a high-res image (or say <i>"draw me a..."</i> in Voice).</li>'
+            '<li><code>/search &lt;topic&gt;</code> — Run a live web search (or ask <i>"search the web for..."</i>).</li>'
+            '<li><code>/memory &lt;query&gt;</code> — Search your local Memory Palace (or ask <i>"what do you remember about..."</i>).</li>'
+            '<li><code>/email &lt;query&gt;</code> — Search connected email accounts.</li>'
+            '<li><code>/clear</code> / <code>/new</code> — Start a fresh conversation.</li>'
+            '</ul>'
+            '<h3>Live Voice Mode Controls (Speak Naturally)</h3>'
+            '<ul>'
+            '<li><b>Switch Model / Brain Depth:</b> Say <i>"switch up to the highest model"</i>, <i>"use a lighter/faster model"</i>, or <i>"switch to Auto tiering"</i>.</li>'
+            '<li><b>Change Voice / Speed / Style:</b> Say <i>"speak faster"</i>, <i>"use a male voice"</i>, or <i>"be more concise"</i>.</li>'
+            '<li><b>Dictate to Box Submit Phrases:</b> In <i>Dictate to Box</i> mode, say <i>"submit query"</i> or <i>"send this now"</i> (editable in Settings → Voice Mode → Voice Filters &amp; Commands).</li>'
+            '</ul>'
+        )
+        v.addWidget(browser, 1)
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        close_btn = QPushButton('Close', dlg)
+        close_btn.clicked.connect(dlg.accept)
+        btn_row.addWidget(close_btn)
+        v.addLayout(btn_row)
+        dlg.exec()
+
+    def _start_speech_mode_direct(self, mode_slug: str):
+        """Activate a speech mode ('full_conversation', 'auto_send_silent', or 'input_only') from the top Voice Modes menu."""
+        from voice_service import save_voice_settings
+        self.active_voice_mode = str(mode_slug or 'full_conversation').strip().lower()
+        if self.active_voice_mode in {'input_only', 'auto_send_silent'}:
+            self._talk_only_mode = False
+        save_voice_settings({'speech_button_mode': self.active_voice_mode}, config_path=self.config_path)
+        self._update_ai_pill_text()
+        if hasattr(self, 'live_voice_button'):
+            if not self.live_voice_button.isChecked():
+                self.live_voice_button.setChecked(True)
+            else:
+                self._refresh_voice_bar_pills()
+                self._sync_composer_live_bar_visibility()
+                self._sync_voice_footer_state()
 
     def show_integrity_check_dialog(self):
         from integrity_service import verify_installation_integrity
@@ -15760,7 +15945,7 @@ class PalaceWindow(QMainWindow):
         for _sq_key, sq_val in shown_squads:
             squad_title = combine_squad_icon_and_name(str(sq_val.get('icon') or ''), str(sq_val.get('label') or _sq_key))
             squad_title_menu = _esc_amp(squad_title)
-            members = list(sq_val.get('providers') or [])
+            members = list(all_names) if bool(sq_val.get('use_all_configured', False)) else list(sq_val.get('providers') or [])
             default_delib = bool(sq_val.get('deliberate', True))
             default_code = bool(sq_val.get('code_access', False))
             max_cap = int(sq_val.get('max_ais') or 0)
@@ -15773,13 +15958,16 @@ class PalaceWindow(QMainWindow):
             if 'anthropic' in avail_members and 'claude' in avail_members:
                 avail_members = [m for m in avail_members if m != 'claude']
             use_vid_comfy = (_sq_key == 'video_studio') or ('video' in squad_title.lower())
-            rd = assess_squad_readiness(
-                sq_val,
-                configured_menu_set,
-                openrouter_enabled=or_menu_enabled,
-                local_comfyui_configured=(vid_comfy_ok if use_vid_comfy else img_comfy_ok),
-                slug=_sq_key,
-            )
+            if bool(sq_val.get('use_all_configured', False)) and all_names:
+                rd = {'is_missing_required': False, 'ready': list(all_names), 'missing': [], 'hint': ''}
+            else:
+                rd = assess_squad_readiness(
+                    sq_val,
+                    configured_menu_set,
+                    openrouter_enabled=or_menu_enabled,
+                    local_comfyui_configured=(vid_comfy_ok if use_vid_comfy else img_comfy_ok),
+                    slug=_sq_key,
+                )
             ready_members = [m for m in avail_members if m in rd['ready']] or avail_members
             cap_note = f' [Max {max_cap}]' if max_cap > 0 else ''
             depth_note = ' [Deep 64K]' if sq_depth == 'deep' else (' [Extended]' if sq_depth == 'extended' else '')
@@ -15814,23 +16002,25 @@ class PalaceWindow(QMainWindow):
         menu.addAction(council_hdr)
 
         active_names_now = [n for n in all_names if prov_states.get(n) is True]
-        all_selected_now = (not talk_active) and len(all_names) > 1 and len(active_names_now) == len(all_names)
+        has_all_configured_squad = any(bool(sv.get('use_all_configured', False)) or sk == 'squad_all_configured' for sk, sv in shown_squads)
+        if not has_all_configured_squad:
+            all_selected_now = (not talk_active) and len(all_names) > 1 and len(active_names_now) == len(all_names)
 
-        all_en_act = QAction('🌐  All Configured AIs', menu)
-        all_en_act.setCheckable(True)
-        all_en_act.setChecked(all_selected_now)
-        all_en_act.triggered.connect(
-            lambda: self._apply_squad_preset(
-                '🌐 All AIs',
-                all_names,
-                deliberate=True,
-                palace_code=bool(getattr(self, 'palace_code_btn', None) and self.palace_code_btn.isChecked()),
-                max_ais=0,
-                model_overrides={},
-                context_depth='standard',
+            all_en_act = QAction('🌐  All Configured AIs', menu)
+            all_en_act.setCheckable(True)
+            all_en_act.setChecked(all_selected_now)
+            all_en_act.triggered.connect(
+                lambda: self._apply_squad_preset(
+                    '🌐 All AIs',
+                    all_names,
+                    deliberate=True,
+                    palace_code=bool(getattr(self, 'palace_code_btn', None) and self.palace_code_btn.isChecked()),
+                    max_ais=0,
+                    model_overrides={},
+                    context_depth='standard',
+                )
             )
-        )
-        menu.addAction(all_en_act)
+            menu.addAction(all_en_act)
 
         custom_act = QAction('✋  Custom Selection && How Many AIs…', menu)
         custom_act.triggered.connect(self._open_custom_ai_picker)
@@ -15885,11 +16075,15 @@ class PalaceWindow(QMainWindow):
         menu.exec(pos)
 
     def _activate_voice_profile(self, profile_id: str, auto_start_live_voice: bool = True):
-        from palace_config import load_voice_profiles
+        from palace_config import get_effective_voice_settings_for_profile, load_ai_squads, load_voice_profiles
         from voice_service import load_voice_settings, normalize_voice_cast_slots, save_voice_settings
 
         profiles = load_voice_profiles(self.config_path)
+        all_squads = load_ai_squads(self.config_path)
+        sq_prof = all_squads.get(profile_id) if isinstance(all_squads, dict) else None
         prof = profiles.get(profile_id)
+        if not isinstance(prof, dict) and isinstance(sq_prof, dict):
+            prof = dict(sq_prof)
         if not isinstance(prof, dict):
             self._activate_talk_only_mode(auto_start_live_voice=auto_start_live_voice)
             return
@@ -15897,22 +16091,42 @@ class PalaceWindow(QMainWindow):
         if getattr(self, '_voice_companion', None) is not None:
             self._voice_companion.temp_provider_override = ''
         v_cfg = load_voice_settings(self.config_path)
-        min_t = max(1, min(6, int(prof.get('min_thinking_tick', 3) or 3)))
-        max_t = max(min_t, min(6, int(prof.get('max_thinking_tick', max(min_t, 4)) or max(min_t, 4))))
-        lock_m = bool(prof.get('lock_single_model', False))
-        if lock_m:
-            max_t = min_t
-        mem_d = str(prof.get('memory_depth') or 'moderate').strip().lower()
-        prov = str(prof.get('provider') or 'auto').strip().lower() or 'auto'
+
+        # If this profile exists in Single-AI Profiles, respect its Text settings OR Voice-only Customize overrides
+        if isinstance(sq_prof, dict):
+            eff_v = get_effective_voice_settings_for_profile(sq_prof)
+            min_t = max(1, min(6, int(eff_v.get('min_thinking_tick', 4) or 4)))
+            max_t = max(min_t, min(6, int(eff_v.get('max_thinking_tick', max(min_t, 5)) or max(min_t, 5))))
+            lock_m = bool(eff_v.get('lock_single_model', False))
+            if lock_m:
+                max_t = min_t
+            mem_d = str(eff_v.get('memory_depth') or 'moderate').strip().lower()
+            provs_sq = list(sq_prof.get('providers') or [])
+            prov = str(provs_sq[0] if provs_sq else (prof.get('provider') or 'auto')).strip().lower() or 'auto'
+            pers_id = str(eff_v.get('persona_id') or 'default').strip() or 'default'
+            custom_tts_voice = str(eff_v.get('tts_voice') or '').strip()
+            mem_palace_ok = bool(sq_prof.get('use_memory_palace', True))
+            user_prof_ok = bool(sq_prof.get('use_user_profile', True))
+        else:
+            min_t = max(1, min(6, int(prof.get('min_thinking_tick', 3) or 3)))
+            max_t = max(min_t, min(6, int(prof.get('max_thinking_tick', max(min_t, 4)) or max(min_t, 4))))
+            lock_m = bool(prof.get('lock_single_model', False))
+            if lock_m:
+                max_t = min_t
+            mem_d = str(prof.get('memory_depth') or 'moderate').strip().lower()
+            prov = str(prof.get('provider') or 'auto').strip().lower() or 'auto'
+            pers_id = str(prof.get('persona_id') or 'default').strip() or 'default'
+            custom_tts_voice = str(prof.get('voice_name') or '').strip()
+            mem_palace_ok = bool(prof.get('memory_palace_access', True))
+            user_prof_ok = bool(prof.get('user_profile_access', True))
         fb = str(prof.get('fallback_provider') or 'auto').strip().lower() or 'auto'
-        pers_id = str(prof.get('persona_id') or 'normal_female').strip() or 'normal_female'
         tier_slug = 'light' if max_t <= 2 else ('heavy' if min_t >= 5 else 'intermediate')
         slots = normalize_voice_cast_slots(v_cfg.get('voice_cast_slots'))
         if slots:
             slots[0]['provider'] = prov
             slots[0]['persona_id'] = pers_id
-            if prof.get('voice_name'):
-                slots[0]['voice_name'] = str(prof['voice_name'])
+            if custom_tts_voice:
+                slots[0]['voice_name'] = custom_tts_voice
             if prof.get('avatar_shape'):
                 slots[0]['avatar_shape'] = str(prof['avatar_shape'])
             if prof.get('avatar_palette'):
@@ -15926,14 +16140,22 @@ class PalaceWindow(QMainWindow):
             'voice_max_thinking_tick': max_t,
             'voice_lock_single_model': lock_m,
             'voice_memory_depth': mem_d,
-            'voice_memory_palace_access': bool(prof.get('memory_palace_access', True)),
-            'voice_user_profile_access': bool(prof.get('user_profile_access', True)),
+            'voice_memory_palace_access': mem_palace_ok,
+            'voice_user_profile_access': user_prof_ok,
             'voice_model_tier': tier_slug,
             'voice_model_override': '',
             'auto_model_tiering': (not lock_m and min_t < max_t),
             'active_voice_persona': pers_id,
             'voice_cast_slots': slots,
         }
+        if custom_tts_voice:
+            cur_tts_eng = str(v_cfg.get('tts_engine') or 'auto').strip().lower()
+            if cur_tts_eng == 'gemini':
+                updates['gemini_voice_name'] = custom_tts_voice
+            elif cur_tts_eng == 'groq':
+                updates['groq_voice_name'] = custom_tts_voice
+            else:
+                updates['voice_name'] = custom_tts_voice
         if prof.get('avatar_shape'):
             updates['voice_avatar_shape'] = str(prof['avatar_shape'])
         if prof.get('avatar_palette'):
@@ -16016,7 +16238,7 @@ class PalaceWindow(QMainWindow):
         v_cfg = load_voice_settings(self.config_path)
         v_profiles = load_voice_profiles(self.config_path)
         v_squads = load_voice_squads(self.config_path)
-        cur_prof = str(v_cfg.get('active_voice_profile') or 'moderate_chat')
+        cur_prof = str(v_cfg.get('active_voice_profile') or 'single_standard_gemini')
         cur_squad = str(v_cfg.get('active_voice_squad') or 'openrouter_demo')
         multi_on = bool(v_cfg.get('multi_ai_voice_enabled', False))
         depth_labels = {s['slug']: s.get('short_label', s['slug'].title()) for s in VOICE_MEMORY_DEPTH_STOPS}
@@ -21803,7 +22025,7 @@ class PalaceWindow(QMainWindow):
                 sq_short = str(sq_meta.get('label') or sq_id).split('(')[0].strip()
                 prof_pill = f'👥 Squad: {sq_short} ▾'
             else:
-                pr_id = str(v_cfg.get('active_voice_profile') or 'moderate_chat')
+                pr_id = str(v_cfg.get('active_voice_profile') or 'single_standard_gemini')
                 pr_meta = v_profiles.get(pr_id) or {}
                 pr_short = str(pr_meta.get('label') or pr_id).split('(')[0].strip()
                 prof_pill = f'🎙 Profile: {pr_short} ▾'
@@ -21999,6 +22221,13 @@ class PalaceWindow(QMainWindow):
                 self.end_talk_btn.hide()
         self._sync_composer_live_bar_visibility()
         self._sync_voice_footer_state()
+        # Harden against stuck busy/Stop state if a Voice turn errored or was cancelled mid-flight
+        has_text_run = bool(getattr(self, 'worker', None) is not None and getattr(self.worker, 'isRunning', lambda: False)())
+        if (not has_text_run) and (not self._has_running_parallel_jobs()):
+            try:
+                self._set_busy(False)
+            except Exception:
+                pass
         if notice:
             self.show_notice(notice)
 
@@ -22086,7 +22315,7 @@ class PalaceWindow(QMainWindow):
             'QMenu::item { padding: 6px 14px; border-radius: 5px; font-size: 12.5px; } '
             'QMenu::item:selected { background: #232938; }'
         )
-        prof_lbl = self.current_squad_label or 'Active Profile'
+        prof_lbl = (self.current_squad_label or 'Active Profile').replace('&', '&&')
         hdr = menu.addAction(f'🎙️ Speech Mode ({prof_lbl} — Never Changes Your Profile)')
         hdr.setEnabled(False)
         menu.addSeparator()
@@ -22115,7 +22344,7 @@ class PalaceWindow(QMainWindow):
                         self._refresh_voice_bar_pills()
                         is_silent = mode_slug in {'input_only', 'auto_send_silent'}
                         if hasattr(self, 'voice_brain_btn'):
-                            self.voice_brain_btn.setVisible((not is_silent) and (not bool(getattr(self, '_talk_only_mode', False))))
+                            self.voice_brain_btn.setVisible(not is_silent)
                         for btn_attr in ('voice_tts_btn', 'voice_avatar_btn'):
                             if hasattr(self, btn_attr):
                                 getattr(self, btn_attr).setVisible(not is_silent)
@@ -22137,14 +22366,14 @@ class PalaceWindow(QMainWindow):
                             mode_banner = '🎙️ Full Conversation active — two-way spoken audio.'
                         self.show_notice(mode_banner)
 
-        act_full = QAction('🎙️ Full Conversation (Speak & Voice Reply)', menu)
+        act_full = QAction('🎙️ Full Conversation (Speak && Voice Reply)', menu)
         act_full.setCheckable(True)
         act_full.setChecked(cur_mode == 'full_conversation')
         act_full.setToolTip('Auto-sends on pause and speaks the AI reply out loud')
         act_full.triggered.connect(lambda: _pick_speech_mode('full_conversation', start_now=True))
         menu.addAction(act_full)
 
-        act_auto_silent = QAction('💬 Speak & Auto-Send (No Voice Reply)', menu)
+        act_auto_silent = QAction('💬 Speak && Auto-Send (No Voice Reply)', menu)
         act_auto_silent.setCheckable(True)
         act_auto_silent.setChecked(cur_mode == 'auto_send_silent')
         act_auto_silent.setToolTip('Shows your words in chat and sends automatically after a pause — silent screen reply only, zero spoken audio')
@@ -22177,7 +22406,7 @@ class PalaceWindow(QMainWindow):
             menu.addAction(stop_act)
 
         menu.addSeparator()
-        cfg_cmd_act = QAction('⚙ Voice Settings & Vocal Commands…', menu)
+        cfg_cmd_act = QAction('⚙ Voice Settings && Vocal Commands…', menu)
         cfg_cmd_act.triggered.connect(lambda: self.open_manage_ais('Voice & Audio'))
         menu.addAction(cfg_cmd_act)
 
@@ -23300,12 +23529,12 @@ class PalaceWindow(QMainWindow):
                     if not self.chat_items and path.stat().st_size > 0:
                         self.refresh_sessions()
                         self.load_history()
-                        self.status_label.setText('Live update received from Foreman / Council.')
+                        self.status_label.setText('Live update received from AI Squad.')
                 elif mtime > self._last_session_mtime:
                     self._last_session_mtime = mtime
                     self.refresh_sessions()
                     self.load_history()
-                    self.status_label.setText('Live update received from Foreman / Council.')
+                    self.status_label.setText('Live update received from AI Squad.')
         except Exception:
             pass
 

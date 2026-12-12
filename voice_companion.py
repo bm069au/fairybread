@@ -438,10 +438,15 @@ def parse_set_model_tier_tags(text: str) -> tuple[str, list[dict[str, Any]]]:
             upd["voice_model_tier"] = "auto"
             upd["auto_model_tiering"] = True
         p_val = (parsed.get("provider") or "").strip().lower()
-        if p_val:
+        _valid_provs = {
+            "auto", "openai", "gemini", "deepseek", "anthropic", "claude",
+            "mistral", "groq", "qwen", "cohere", "cerebras", "xai", "grok",
+            "ollama", "openrouter",
+        }
+        if p_val in _valid_provs:
             upd["voice_llm_provider"] = p_val
         m_val = (parsed.get("model") or "").strip()
-        if m_val is not None and "model" in parsed:
+        if m_val:
             upd["voice_model_override"] = m_val
         if upd:
             tier_updates.append(upd)
@@ -2217,9 +2222,10 @@ class VoiceCompanion:
         # when the user's utterance (or recent skipped words) actually touches those topics (~1,800 chars saved per turn).
         # Revert note: set all three `_needs_*` booleans to True to restore unconditional injection.
         _needs_sens_tool = bool(recent_skip_clean) or _utterance_needs_tool(utterance, _VOICE_SENS_KEYWORDS)
-        _needs_tier_tool = _utterance_needs_tool(utterance, _MODEL_TIER_KEYWORDS)
         _sens_rule_active = f"{voice_sens_tool_rule}\n" if _needs_sens_tool else ""
-        _tier_rule_active = f"{model_tier_tool_rule}\n" if _needs_tier_tool else ""
+        # Always keep the compact 2-line MODEL TIER SWITCH TOOL active (~60 tokens) so natural
+        # follow-ups like "Yep, switch up to the highest" never fail a keyword/regex check.
+        _tier_rule_active = f"{model_tier_tool_rule}\n"
         # Always keep the 2-line NAME CHANGE TOOL active (~180 chars) so natural naming like
         # "I want to call you John" / "from now on you're John" always works without manual settings edits.
         _name_rule_active = (

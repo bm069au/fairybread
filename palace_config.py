@@ -277,7 +277,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.96l"
+FAIRYBREAD_VERSION = "0.96m"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -1804,175 +1804,33 @@ def assess_squad_readiness(
 
 
 DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
-    "voice_1": {
-        "label": "🎙️ Voice 1 — Light & Fast",
-        "icon": "🎙️",
-        "providers": ["groq", "gemini", "openai", "deepseek"],
-        "deliberate": False,
-        "code_access": False,
-        "max_ais": 0,
-        "context_depth": "standard",
-        "timing_profile": "quick",
-        "voice_mode": "full_conversation",
-        "auto_start_voice": True,
-        "show_in_quick_list": True,
-        "category": "voice",
-        "model_overrides": {
-            "gemini": "gemini-3.5-flash",
-            "openai": "gpt-5-mini",
-            "deepseek": "deepseek-flash",
-        },
-    },
-    "voice_intermediate": {
-        "label": "🎙️ Voice 2 — Intermediate (Balanced)",
-        "icon": "🎙️",
-        "providers": ["gemini", "openai", "deepseek", "mistral"],
-        "deliberate": False,
-        "code_access": False,
-        "max_ais": 0,
-        "context_depth": "standard",
-        "timing_profile": "unlimited",
-        "voice_mode": "full_conversation",
-        "auto_start_voice": True,
-        "show_in_quick_list": True,
-        "category": "voice",
-        "model_overrides": {
-            "gemini": "gemini-3.8-flash",
-            "openai": "gpt-6-luna",
-            "deepseek": "deepseek-chat",
-            "mistral": "mistral-medium-latest",
-        },
-    },
-    "voice_2": {
-        "label": "🎙️ Voice 3 — Smart Conversation (Deep Pro)",
-        "icon": "🎙️",
-        "providers": ["openai", "gemini", "deepseek", "mistral", "anthropic"],
-        "deliberate": False,
-        "code_access": False,
-        "max_ais": 0,
-        "context_depth": "standard",
-        "timing_profile": "unlimited",
-        "voice_mode": "full_conversation",
-        "auto_start_voice": True,
-        "show_in_quick_list": True,
-        "category": "voice",
-        "model_overrides": {
-            "openai": "gpt-6.1-terra",
-            "gemini": "gemini-4-hydrogen",
-            "deepseek": "deepseek-v4-pro",
-            "mistral": "mistral-large-latest",
-            "anthropic": "claude-3-7-sonnet-latest",
-        },
-    },
-    "chat_reasoning": {
-        "label": "💬 Chat & Reasoning",
-        "icon": "💬",
-        "providers": ["gemini", "openai", "deepseek", "mistral", "anthropic", "groq", "ollama"],
-        "deliberate": True,
-        "deliberation_rounds": 2,
-        "code_access": False,
-        "max_ais": 0,
-        "context_depth": "standard",
-        "timing_profile": "unlimited",
-        "voice_mode": "full_conversation",
-        "auto_start_voice": False,
-        "show_in_quick_list": True,
-        "category": "chat",
-        "model_overrides": {},
-    },
-    "coding_work": {
-        "label": "💻 Coding & Work",
-        "icon": "💻",
-        "providers": ["deepseek", "openai", "gemini", "mistral", "anthropic", "qwen"],
-        "deliberate": True,
-        "deliberation_rounds": 2,
-        "code_access": True,
-        "max_ais": 0,
-        "context_depth": "standard",
-        "timing_profile": "unlimited",
-        "voice_mode": "input_only",
-        "auto_start_voice": False,
-        "show_in_quick_list": True,
-        "category": "work",
-        "model_overrides": {
-            "mistral": "codestral-latest",
-        },
-    },
-    "graphics": {
-        "label": "🎨 Images & Graphics",
-        "icon": "🎨",
-        "providers": ["openai", "gemini"],
-        "deliberate": False,
-        "deliberation_rounds": 1,
-        "code_access": False,
-        "max_ais": 0,
-        "context_depth": "standard",
-        "timing_profile": "unlimited",
-        "voice_mode": "input_only",
-        "auto_start_voice": False,
-        "show_in_quick_list": True,
-        "category": "work",
-        "model_overrides": {},
-    },
-    "video_studio": {
-        "label": "🎬 Video & Movie Maker",
-        "icon": "🎬",
-        "providers": ["gemini", "openai"],
-        "deliberate": False,
-        "deliberation_rounds": 1,
-        "code_access": False,
-        "max_ais": 0,
-        "context_depth": "standard",
-        "timing_profile": "unlimited",
-        "voice_mode": "input_only",
-        "auto_start_voice": False,
-        "show_in_quick_list": True,
-        "category": "work",
-        "model_overrides": {},
-    },
-    "single_fast": {
-        "label": "⚡ Budget / Fast Single AI (Example Setup)",
+    "single_budget_gpt55": {
+        "label": "⚡ Budget Demo — OpenAI GPT-5.5 (Fast · Standard Memory)",
         "icon": "⚡",
-        "providers": ["gemini"],
+        "providers": ["openai"],
         "profile_kind": "single",
         "deliberate": False,
         "deliberation_rounds": 1,
         "code_access": False,
         "max_ais": 1,
-        "context_depth": "short",
+        "context_depth": "standard",
         "timing_profile": "quick",
-        "thinking_min_tick": 2,
+        "thinking_min_tick": 3,
         "thinking_max_tick": 3,
-        "thinking_locked": False,
-        "voice_mode": "input_only",
+        "thinking_locked": True,
+        "voice_mode": "full_conversation",
         "auto_start_voice": False,
         "show_in_quick_list": True,
         "category": "chat",
-        "model_overrides": {},
+        "persona_id": "default",
+        "voice_custom_enabled": False,
+        "model_overrides": {
+            "openai": "gpt-5.5",
+        },
     },
-    "single_balanced": {
-        "label": "💬 Smart Everyday Chat (Default)",
+    "single_standard_gpt": {
+        "label": "💬 Standard — OpenAI GPT-6.0–6.2 (Unlimited Memory)",
         "icon": "💬",
-        "providers": ["gemini"],
-        "profile_kind": "single",
-        "deliberate": False,
-        "deliberation_rounds": 1,
-        "code_access": False,
-        "max_ais": 1,
-        "context_depth": "deep",
-        "timing_profile": "unlimited",
-        "thinking_min_tick": 4,
-        "thinking_max_tick": 5,
-        "thinking_locked": False,
-        "voice_mode": "input_only",
-        "auto_start_voice": False,
-        "show_in_quick_list": True,
-        "category": "chat",
-        "model_overrides": {},
-    },
-    "single_deep": {
-        "label": "🧠 Deep Thinking & Research",
-        "icon": "🧠",
         "providers": ["openai"],
         "profile_kind": "single",
         "deliberate": False,
@@ -1981,88 +1839,27 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "max_ais": 1,
         "context_depth": "unlimited",
         "timing_profile": "unlimited",
-        "thinking_min_tick": 5,
+        "thinking_min_tick": 4,
         "thinking_max_tick": 6,
-        "thinking_locked": False,
-        "voice_mode": "input_only",
-        "auto_start_voice": False,
-        "show_in_quick_list": True,
-        "category": "chat",
-        "model_overrides": {},
-    },
-    "single_coding": {
-        "label": "💻 Heavy Reasoning Coder (Maxed Out)",
-        "icon": "💻",
-        "providers": ["deepseek"],
-        "profile_kind": "single",
-        "deliberate": False,
-        "deliberation_rounds": 1,
-        "code_access": True,
-        "max_ais": 1,
-        "context_depth": "unlimited",
-        "timing_profile": "unlimited",
-        "thinking_min_tick": 6,
-        "thinking_max_tick": 6,
-        "thinking_locked": True,
-        "voice_mode": "input_only",
-        "auto_start_voice": False,
-        "show_in_quick_list": True,
-        "category": "work",
-        "model_overrides": {},
-    },
-    "code": {
-        "label": "💻 Heavy Reasoning Code Squad (Maxed Out)",
-        "icon": "💻",
-        "providers": ["openai", "gemini", "deepseek", "mistral"],
-        "deliberate": True,
-        "deliberation_rounds": 2,
-        "code_access": True,
-        "max_ais": 0,
-        "context_depth": "unlimited",
-        "timing_profile": "unlimited",
-        "thinking_min_tick": 6,
-        "thinking_max_tick": 6,
-        "thinking_locked": True,
-        "voice_mode": "input_only",
-        "auto_start_voice": False,
-        "show_in_quick_list": True,
-        "category": "work",
-        "model_overrides": {
-            "openai": "gpt-6.2-sol",
-            "gemini": "gemini-4-carbon",
-            "deepseek": "deepseek-v4-pro",
-            "mistral": "codestral-latest",
-        },
-    },
-    "light_chat": {
-        "label": "⚡ Budget / Fast Squad (Example Setup)",
-        "icon": "⚡",
-        "providers": ["ollama", "groq", "cohere", "cerebras", "qwen", "mistral"],
-        "deliberate": False,
-        "code_access": False,
-        "max_ais": 0,
-        "context_depth": "short",
-        "timing_profile": "quick",
-        "thinking_min_tick": 2,
-        "thinking_max_tick": 3,
         "thinking_locked": False,
         "voice_mode": "full_conversation",
         "auto_start_voice": False,
         "show_in_quick_list": True,
         "category": "chat",
-        "model_overrides": {
-            "mistral": "mistral-medium-3.5",
-        },
+        "persona_id": "default",
+        "voice_custom_enabled": False,
+        "model_overrides": {},
     },
-    "intermediate_chat": {
-        "label": "💬 Smart Everyday Chat Squad (Default)",
+    "single_standard_gemini": {
+        "label": "💬 Standard — Google Gemini 4 (Unlimited Memory)",
         "icon": "💬",
-        "providers": ["gemini", "openai", "deepseek", "mistral"],
-        "deliberate": True,
-        "deliberation_rounds": 2,
+        "providers": ["gemini"],
+        "profile_kind": "single",
+        "deliberate": False,
+        "deliberation_rounds": 1,
         "code_access": False,
-        "max_ais": 0,
-        "context_depth": "deep",
+        "max_ais": 1,
+        "context_depth": "unlimited",
         "timing_profile": "unlimited",
         "thinking_min_tick": 4,
         "thinking_max_tick": 5,
@@ -2071,21 +1868,42 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "auto_start_voice": False,
         "show_in_quick_list": True,
         "category": "chat",
-        "model_overrides": {
-            "gemini": "gemini-4-hydrogen",
-            "openai": "gpt-6-luna",
-            "deepseek": "deepseek-chat",
-            "mistral": "magistral-medium-latest",
-        },
+        "persona_id": "default",
+        "voice_custom_enabled": False,
+        "model_overrides": {},
     },
-    "deep_chat": {
-        "label": "🧠 Deep Research & Debate Squad",
-        "icon": "🧠",
-        "providers": ["openai", "gemini", "deepseek", "mistral", "anthropic", "claude"],
+    "squad_two_ai": {
+        "label": "🤝 2-AI Squad — GPT-6.1 + Gemini 4",
+        "icon": "🤝",
+        "providers": ["openai", "gemini"],
+        "profile_kind": "squad",
         "deliberate": True,
         "deliberation_rounds": 2,
         "code_access": False,
-        "max_ais": 0,
+        "max_ais": 2,
+        "context_depth": "unlimited",
+        "timing_profile": "unlimited",
+        "thinking_min_tick": 5,
+        "thinking_max_tick": 5,
+        "thinking_locked": False,
+        "voice_mode": "input_only",
+        "auto_start_voice": False,
+        "show_in_quick_list": True,
+        "category": "chat",
+        "model_overrides": {
+            "openai": "gpt-6.1-terra",
+            "gemini": "gemini-4-neon",
+        },
+    },
+    "squad_three_ai": {
+        "label": "🧠 3-AI Squad — GPT-6.1 + Gemini 4 + DeepSeek V4 Pro",
+        "icon": "🧠",
+        "providers": ["openai", "gemini", "deepseek"],
+        "profile_kind": "squad",
+        "deliberate": True,
+        "deliberation_rounds": 2,
+        "code_access": False,
+        "max_ais": 3,
         "context_depth": "unlimited",
         "timing_profile": "unlimited",
         "thinking_min_tick": 5,
@@ -2096,53 +1914,62 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "show_in_quick_list": True,
         "category": "chat",
         "model_overrides": {
-            "openai": "gpt-6.2-sol",
-            "gemini": "gemini-4-carbon",
+            "openai": "gpt-6.1-terra",
+            "gemini": "gemini-4-neon",
             "deepseek": "deepseek-v4-pro",
-            "mistral": "mistral-large-latest",
-            "anthropic": "claude-3-7-sonnet-latest",
-            "claude": "anthropic/claude-sonnet-5.5",
         },
     },
-    "generalist": {
-        "label": "🧠 Generalist",
-        "icon": "🧠",
-        "providers": ["gemini", "openai", "deepseek", "cohere", "mistral"],
+    "squad_all_configured": {
+        "label": "🌐 All Configured AIs",
+        "icon": "🌐",
+        "providers": [],
+        "use_all_configured": True,
+        "profile_kind": "squad",
         "deliberate": True,
+        "deliberation_rounds": 2,
         "code_access": False,
         "max_ais": 0,
-        "context_depth": "standard",
+        "context_depth": "unlimited",
         "timing_profile": "unlimited",
-        "voice_mode": "full_conversation",
-        "auto_start_voice": False,
-        "show_in_quick_list": True,
-        "category": "chat",
-        "model_overrides": {
-            "gemini": "gemini-3.5-flash",
-            "openai": "gpt-6-luna",
-            "deepseek": "deepseek-flash",
-            "mistral": "mistral-large-latest",
-            "cohere": "command-a-03-2025",
-        },
-    },
-    "work_mode": {
-        "label": "🛠 Work Mode",
-        "icon": "🛠️",
-        "providers": ["deepseek", "mistral", "gemini", "openai"],
-        "deliberate": True,
-        "code_access": True,
-        "max_ais": 0,
-        "context_depth": "standard",
-        "timing_profile": "unlimited",
+        "thinking_min_tick": 4,
+        "thinking_max_tick": 5,
+        "thinking_locked": False,
         "voice_mode": "input_only",
         "auto_start_voice": False,
         "show_in_quick_list": True,
-        "category": "work",
-        "model_overrides": {
-            "mistral": "mistral-large-latest",
-        },
+        "category": "chat",
+        "model_overrides": {},
     },
 }
+
+LEGACY_RETIRED_BUILTIN_SQUAD_SLUGS: frozenset[str] = frozenset({
+    "voice_1",
+    "voice_2",
+    "voice_intermediate",
+    "chat_reasoning",
+    "coding_work",
+    "graphics",
+    "video_studio",
+    "single_fast",
+    "single_balanced",
+    "single_deep",
+    "single_coding",
+    "code",
+    "light_chat",
+    "intermediate_chat",
+    "deep_chat",
+    "generalist",
+    "work_mode",
+})
+
+LEGACY_RETIRED_VOICE_PROFILE_SLUGS: frozenset[str] = frozenset({
+    "light_fast",
+    "moderate_chat",
+    "rocket_scientist",
+    "moderate_unlimited",
+})
+
+PROFILES_SCHEMA_VERSION = 2
 
 PROVIDER_MODEL_TIERS: dict[str, dict[str, dict[str, str]]] = {
     "gemini": {
@@ -2202,7 +2029,7 @@ PROVIDER_MODEL_LADDER: dict[str, list[dict[str, Any]]] = {
     "openai": [
         {"tick": 1, "model": "gpt-4o-mini", "short": "GPT-4o Mini", "tier_label": "Entry Fast"},
         {"tick": 2, "model": "gpt-5-mini", "short": "GPT-5 Mini", "tier_label": "Light & Fast"},
-        {"tick": 3, "model": "gpt-5.4", "short": "GPT-5.4", "tier_label": "Moderate"},
+        {"tick": 3, "model": "gpt-5.5", "short": "GPT-5.5", "tier_label": "Budget Demo"},
         {"tick": 4, "model": "gpt-6-luna", "short": "GPT-6 Luna", "tier_label": "High Balanced"},
         {"tick": 5, "model": "gpt-6.1-terra", "short": "GPT-6.1 Terra", "tier_label": "Deep Pro"},
         {"tick": 6, "model": "gpt-6.2-sol", "short": "GPT-6.2 Sol Pro", "tier_label": "Rocket Scientist"},
@@ -2534,42 +2361,28 @@ def resolve_model_for_tier(
     return str((PROVIDER_CATALOG.get(p_clean) or {}).get("default_model") or "")
 
 
-# Built-in Single-Agent Voice Profiles (Strictly 1 AI at a time — NEVER called Squads)
+# Built-in Single-Agent Voice Profiles (Aligned 1:1 with the 3 clean Single-AI defaults)
 DEFAULT_VOICE_PROFILES: dict[str, dict[str, Any]] = {
-    "light_fast": {
-        "id": "light_fast",
-        "label": "Light & Fast (Budget Example)",
-        "description": "Example low-cost setup (Ticks 2–3: GPT-5 Mini / Gemini 3.5 Flash) with ~15–20 min short memory, plus Memory Palace & User Profile access.",
-        "provider": "auto",
-        "min_thinking_tick": 2,
+    "single_budget_gpt55": {
+        "id": "single_budget_gpt55",
+        "label": "⚡ Budget Demo — OpenAI GPT-5.5 (Fast · Standard Memory)",
+        "description": "Budget demo setup using OpenAI GPT-5.5 with standard memory, plus Memory Palace & User Profile access.",
+        "provider": "openai",
+        "min_thinking_tick": 3,
         "max_thinking_tick": 3,
-        "lock_single_model": False,
+        "lock_single_model": True,
         "memory_depth": "short",
         "memory_palace_access": True,
         "user_profile_access": True,
         "persona_id": "default",
         "is_builtin": True,
     },
-    "moderate_chat": {
-        "id": "moderate_chat",
-        "label": "Smart Everyday Conversation (Default · 30+ Min Memory)",
-        "description": "Relatable modern everyday floor (Ticks 4–5: GPT-6 Luna → 6.1 Terra / Gemini 4 Hydrogen → 4 Neon) with 30–45 min memory + Memory Palace & User Profile.",
-        "provider": "auto",
+    "single_standard_gpt": {
+        "id": "single_standard_gpt",
+        "label": "💬 Standard — OpenAI GPT-6.0–6.2 (Unlimited Memory)",
+        "description": "Everyday OpenAI flagship chat (GPT-6 Luna → 6.2 Sol) with ∞ Unlimited Context + Memory Palace & User Profile.",
+        "provider": "openai",
         "min_thinking_tick": 4,
-        "max_thinking_tick": 5,
-        "lock_single_model": False,
-        "memory_depth": "moderate",
-        "memory_palace_access": True,
-        "user_profile_access": True,
-        "persona_id": "default",
-        "is_builtin": True,
-    },
-    "rocket_scientist": {
-        "id": "rocket_scientist",
-        "label": "Rocket Scientist (Top Tier · Unlimited Context)",
-        "description": "Top-tier flagship reasoning (Ticks 5–6: GPT-6.1/6.2 Sol Pro / Gemini 4 Neon/Carbon) with ∞ Unlimited Context + Memory Palace & User Profile.",
-        "provider": "auto",
-        "min_thinking_tick": 5,
         "max_thinking_tick": 6,
         "lock_single_model": False,
         "memory_depth": "unlimited",
@@ -2578,11 +2391,11 @@ DEFAULT_VOICE_PROFILES: dict[str, dict[str, Any]] = {
         "persona_id": "default",
         "is_builtin": True,
     },
-    "moderate_unlimited": {
-        "id": "moderate_unlimited",
-        "label": "Smart Reasoning · Unlimited Context",
-        "description": "Everyday smart models (Ticks 4–5: GPT-6 Luna/6.1 Terra · Gemini 4 Hydrogen/4 Neon) paired with ∞ Unlimited Context and full Memory Palace & User Profile access.",
-        "provider": "auto",
+    "single_standard_gemini": {
+        "id": "single_standard_gemini",
+        "label": "💬 Standard — Google Gemini 4 (Unlimited Memory)",
+        "description": "Everyday Google Gemini 4 chat (Gemini 4 Hydrogen → 4 Neon) with ∞ Unlimited Context + Memory Palace & User Profile.",
+        "provider": "gemini",
         "min_thinking_tick": 4,
         "max_thinking_tick": 5,
         "lock_single_model": False,
@@ -2594,16 +2407,16 @@ DEFAULT_VOICE_PROFILES: dict[str, dict[str, Any]] = {
     },
 }
 
-# Built-in Multi-Agent Voice Squads (2+ AIs talking together; off by default unless Multi-Agent checkbox is ticked)
+# Built-in Multi-Agent Voice Squads (Optional; Voice Mode defaults to fast Single-AI)
 DEFAULT_VOICE_SQUADS: dict[str, dict[str, Any]] = {
     "openrouter_demo": {
         "id": "openrouter_demo",
-        "label": "OpenRouter Multi-AI Demo Squad (3 AIs)",
-        "description": "Demonstration 3-agent voice table assuming OpenRouter or common paid APIs (OpenAI GPT + Google Gemini + DeepSeek).",
+        "label": "Multi-AI Voice Demo (GPT-6.1 + Gemini 4 + DeepSeek)",
+        "description": "Optional 3-agent voice table demo (OpenAI GPT-6.1 + Google Gemini 4 + DeepSeek V4 Pro).",
         "members": [
-            {"slot": 1, "profile_id": "moderate_chat", "provider": "openai", "persona_id": "default"},
-            {"slot": 2, "profile_id": "moderate_chat", "provider": "gemini", "persona_id": "debate_partner"},
-            {"slot": 3, "profile_id": "moderate_chat", "provider": "deepseek", "persona_id": "the_friend"},
+            {"slot": 1, "profile_id": "single_standard_gpt", "provider": "openai", "persona_id": "default"},
+            {"slot": 2, "profile_id": "single_standard_gemini", "provider": "gemini", "persona_id": "debate_partner"},
+            {"slot": 3, "profile_id": "single_standard_gpt", "provider": "deepseek", "persona_id": "the_friend"},
         ],
         "memory_depth": "moderate",
         "memory_palace_access": True,
@@ -2665,10 +2478,20 @@ def _normalize_voice_profile_entry(slug: str, raw: dict[str, Any]) -> dict[str, 
     return base
 
 
+def _safe_schema_version(raw_val: Any, default: int = 1) -> int:
+    if isinstance(raw_val, bool) or raw_val is None:
+        return default
+    try:
+        return int(float(str(raw_val).strip().lstrip("vV")))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 def load_voice_profiles(config_path: Path = CONFIG_PATH) -> dict[str, dict[str, Any]]:
     """Load Single-Agent Voice Profiles (built-in defaults merged with user-customized and custom profiles)."""
     data = _read_raw_config(config_path)
     raw = data.get("voice_profiles")
+    schema_ver = _safe_schema_version(data.get("profiles_schema_version"), 1)
     out: dict[str, dict[str, Any]] = {
         k: _normalize_voice_profile_entry(k, v)
         for k, v in DEFAULT_VOICE_PROFILES.items()
@@ -2680,7 +2503,14 @@ def load_voice_profiles(config_path: Path = CONFIG_PATH) -> dict[str, dict[str, 
             slug = str(k).strip()
             if not slug:
                 continue
+            if slug in LEGACY_RETIRED_VOICE_PROFILE_SLUGS:
+                continue
             out[slug] = _normalize_voice_profile_entry(slug, val)
+    if schema_ver < PROFILES_SCHEMA_VERSION and data:
+        if isinstance(raw, dict) and any(k in LEGACY_RETIRED_VOICE_PROFILE_SLUGS for k in raw.keys()):
+            data["voice_profiles"] = out
+        data["profiles_schema_version"] = PROFILES_SCHEMA_VERSION
+        _write_raw_config(data, config_path)
     return out
 
 
@@ -2711,8 +2541,8 @@ def _normalize_voice_squad_entry(slug: str, raw: dict[str, Any]) -> dict[str, An
         "label": slug.replace("_", " ").title(),
         "description": "",
         "members": [
-            {"slot": 1, "profile_id": "moderate_chat", "provider": "openai", "persona_id": "default"},
-            {"slot": 2, "profile_id": "moderate_chat", "provider": "gemini", "persona_id": "debate_partner"},
+            {"slot": 1, "profile_id": "single_standard_gpt", "provider": "openai", "persona_id": "default"},
+            {"slot": 2, "profile_id": "single_standard_gemini", "provider": "gemini", "persona_id": "debate_partner"},
         ],
         "memory_depth": "moderate",
         "memory_palace_access": True,
@@ -2735,7 +2565,11 @@ def _normalize_voice_squad_entry(slug: str, raw: dict[str, Any]) -> dict[str, An
                 continue
             members.append({
                 "slot": len(members) + 1,
-                "profile_id": str(m.get("profile_id") or "moderate_chat").strip() or "moderate_chat",
+                "profile_id": (
+                    "single_standard_gemini"
+                    if str(m.get("profile_id") or "").strip() in {"", "moderate_chat", "moderate_unlimited", "rocket_scientist", "light_fast"}
+                    else str(m.get("profile_id")).strip()
+                ),
                 "provider": prov,
                 "persona_id": str(m.get("persona_id") or ("default" if idx == 0 else "the_friend")).strip() or "default",
             })
@@ -2896,10 +2730,25 @@ def _normalize_squad_entry(slug: str, val: dict[str, Any]) -> dict[str, Any]:
         str(val.get("label") or slug).strip(),
         str(val.get("icon") or builtin_def.get("icon") or "").strip(),
     )
+    persona_id = str(val.get("persona_id") or builtin_def.get("persona_id") or "default").strip() or "default"
+    use_all_configured = bool(val.get("use_all_configured", builtin_def.get("use_all_configured", False)))
+    voice_custom_enabled = bool(val.get("voice_custom_enabled", builtin_def.get("voice_custom_enabled", False)))
+    v_min_tick = min(6, max(1, _as_int(val.get("voice_min_thinking_tick"), thinking_min_tick)))
+    v_max_tick = min(6, max(v_min_tick, _as_int(val.get("voice_max_thinking_tick"), max(v_min_tick, thinking_max_tick))))
+    v_lock = bool(val.get("voice_lock_single_model", thinking_locked))
+    if v_lock:
+        v_max_tick = v_min_tick
+    default_v_depth = "moderate" if depth == "standard" else depth
+    v_depth = str(val.get("voice_memory_depth") or default_v_depth).strip().lower()
+    if v_depth not in {"short", "moderate", "deep", "unlimited"}:
+        v_depth = "moderate"
+    v_persona_id = str(val.get("voice_persona_id") or persona_id).strip() or "default"
+    v_tts_voice = str(val.get("voice_tts_voice") or "").strip()
     return {
         "label": str(val.get("label") or slug).strip(),
         "icon": norm_icon,
         "providers": providers,
+        "use_all_configured": use_all_configured,
         "deliberate": (deliberation_rounds != 1),
         "code_access": bool(val.get("code_access", False)),
         "max_ais": max_ais,
@@ -2918,6 +2767,79 @@ def _normalize_squad_entry(slug: str, val: dict[str, Any]) -> dict[str, Any]:
         "deliberation_rounds": deliberation_rounds,
         "use_memory_palace": bool(val.get("use_memory_palace", bool(builtin_def.get("use_memory_palace", True)))),
         "use_user_profile": bool(val.get("use_user_profile", bool(builtin_def.get("use_user_profile", True)))),
+        "persona_id": persona_id,
+        "voice_custom_enabled": voice_custom_enabled,
+        "voice_min_thinking_tick": v_min_tick,
+        "voice_max_thinking_tick": v_max_tick,
+        "voice_lock_single_model": v_lock,
+        "voice_memory_depth": v_depth,
+        "voice_persona_id": v_persona_id,
+        "voice_tts_voice": v_tts_voice,
+    }
+
+
+def get_effective_voice_settings_for_profile(profile: dict[str, Any]) -> dict[str, Any]:
+    """Return effective Voice Mode settings for a Single-AI Profile (inheriting Text settings unless Customize is ticked)."""
+    p = profile if isinstance(profile, dict) else {}
+
+    def _safe_bool(val: Any, default: bool = False) -> bool:
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, (int, float)):
+            return bool(val)
+        if isinstance(val, str):
+            low = val.strip().lower()
+            if low in {"1", "true", "yes", "on"}:
+                return True
+            if low in {"0", "false", "no", "off", ""}:
+                return False
+        return default
+
+    def _safe_tick(val: Any, fallback: int) -> int:
+        if isinstance(val, bool):
+            return fallback
+        try:
+            parsed = int(float(val))
+        except (TypeError, ValueError, OverflowError):
+            return fallback
+        return max(1, min(6, parsed))
+
+    custom = _safe_bool(p.get("voice_custom_enabled"), False)
+    if custom:
+        base_lo = _safe_tick(p.get("thinking_min_tick"), 4)
+        base_hi = max(base_lo, _safe_tick(p.get("thinking_max_tick"), 5))
+        lo = _safe_tick(p.get("voice_min_thinking_tick"), base_lo)
+        hi = max(lo, _safe_tick(p.get("voice_max_thinking_tick"), max(lo, base_hi)))
+        locked = _safe_bool(p.get("voice_lock_single_model"), False)
+        if locked:
+            hi = lo
+        v_md = str(p.get("voice_memory_depth") or "moderate").strip().lower()
+        if v_md not in {"short", "moderate", "deep", "unlimited"}:
+            v_md = "moderate"
+        return {
+            "min_thinking_tick": lo,
+            "max_thinking_tick": hi,
+            "lock_single_model": locked,
+            "memory_depth": v_md,
+            "persona_id": str(p.get("voice_persona_id") or p.get("persona_id") or "default").strip() or "default",
+            "tts_voice": str(p.get("voice_tts_voice") or "").strip(),
+            "customized": True,
+        }
+    c_depth = str(p.get("context_depth") or "deep").strip().lower()
+    v_depth = "moderate" if c_depth == "standard" else (c_depth if c_depth in {"short", "moderate", "deep", "unlimited"} else "deep")
+    lo = _safe_tick(p.get("thinking_min_tick"), 4)
+    hi = max(lo, _safe_tick(p.get("thinking_max_tick"), max(lo, 5)))
+    locked = _safe_bool(p.get("thinking_locked"), False)
+    if locked:
+        hi = lo
+    return {
+        "min_thinking_tick": lo,
+        "max_thinking_tick": hi,
+        "lock_single_model": locked,
+        "memory_depth": v_depth,
+        "persona_id": str(p.get("persona_id") or "default").strip() or "default",
+        "tts_voice": "",
+        "customized": False,
     }
 
 
@@ -2979,42 +2901,64 @@ def migrate_legacy_text_sliders_from_voice(config_path: Path = CONFIG_PATH) -> b
 def load_ai_squads(config_path: Path = CONFIG_PATH) -> dict[str, dict[str, Any]]:
     data = _read_raw_config(config_path)
     raw = data.get("ai_squads")
+    schema_ver = _safe_schema_version(data.get("profiles_schema_version"), 1)
     if not isinstance(raw, dict) or not raw:
-        return _copy_default_squads()
-    out: dict[str, dict[str, Any]] = {}
-    for k, val in raw.items():
-        if not isinstance(val, dict):
-            continue
-        slug = str(k).strip()
-        if not slug:
-            continue
-        out[slug] = _normalize_squad_entry(slug, val)
-    if not out:
-        return _copy_default_squads()
+        defaults_copy = _copy_default_squads()
+        if schema_ver < PROFILES_SCHEMA_VERSION and data:
+            data["ai_squads"] = defaults_copy
+            data["profiles_schema_version"] = PROFILES_SCHEMA_VERSION
+            _write_raw_config(data, config_path)
+        return defaults_copy
     deleted_builtins = {
         str(x).strip().lower()
         for x in (data.get("deleted_builtin_squads") or [])
         if str(x).strip()
     } if isinstance(data.get("deleted_builtin_squads"), list) else set()
-    for v_slug in ("voice_2", "voice_1"):
-        if v_slug not in out and v_slug not in deleted_builtins:
-            v_entry = _normalize_squad_entry(v_slug, DEFAULT_AI_SQUADS[v_slug])
-            out = {v_slug: v_entry, **out}
-    if "deep_chat" not in out and "deep_chat" not in deleted_builtins:
-        dc_entry = _normalize_squad_entry("deep_chat", DEFAULT_AI_SQUADS["deep_chat"])
-        ordered: dict[str, dict[str, Any]] = {}
-        inserted = False
-        for k, v in out.items():
-            ordered[k] = v
-            if k == "light_chat" and not inserted:
-                ordered["deep_chat"] = dc_entry
-                inserted = True
-        if not inserted:
-            ordered["deep_chat"] = dc_entry
-        out = ordered
-    for s_slug in ("single_fast", "single_balanced", "single_deep", "single_coding"):
-        if s_slug not in out and s_slug not in deleted_builtins and s_slug in DEFAULT_AI_SQUADS:
-            out[s_slug] = _normalize_squad_entry(s_slug, DEFAULT_AI_SQUADS[s_slug])
+
+    migrated = False
+    out: dict[str, dict[str, Any]] = {}
+    if schema_ver < PROFILES_SCHEMA_VERSION:
+        # One-time migration to clean 3 Single-AI Profiles + 3 Text Squads (preserves custom user entries)
+        for slug, def_val in DEFAULT_AI_SQUADS.items():
+            if slug not in deleted_builtins:
+                out[slug] = _normalize_squad_entry(slug, def_val)
+        for k, val in raw.items():
+            if not isinstance(val, dict):
+                continue
+            slug = str(k).strip()
+            if not slug or slug in LEGACY_RETIRED_BUILTIN_SQUAD_SLUGS or slug in out:
+                continue
+            out[slug] = _normalize_squad_entry(slug, val)
+        migrated = True
+    else:
+        for k, val in raw.items():
+            if not isinstance(val, dict):
+                continue
+            slug = str(k).strip()
+            if not slug or slug in LEGACY_RETIRED_BUILTIN_SQUAD_SLUGS:
+                continue
+            out[slug] = _normalize_squad_entry(slug, val)
+        if not out:
+            return _copy_default_squads()
+        for s_slug in DEFAULT_AI_SQUADS:
+            if s_slug not in out and s_slug not in deleted_builtins:
+                out[s_slug] = _normalize_squad_entry(s_slug, DEFAULT_AI_SQUADS[s_slug])
+
+    if migrated:
+        data["ai_squads"] = out
+        data["profiles_schema_version"] = PROFILES_SCHEMA_VERSION
+        # Also clean retired voice_profiles snapshots in the same pass
+        raw_vp = data.get("voice_profiles")
+        if isinstance(raw_vp, dict):
+            cleaned_vp = {
+                k: _normalize_voice_profile_entry(k, v)
+                for k, v in DEFAULT_VOICE_PROFILES.items()
+            }
+            for vk, vv in raw_vp.items():
+                if isinstance(vv, dict) and vk not in LEGACY_RETIRED_VOICE_PROFILE_SLUGS and vk not in cleaned_vp:
+                    cleaned_vp[vk] = _normalize_voice_profile_entry(vk, vv)
+            data["voice_profiles"] = cleaned_vp
+        _write_raw_config(data, config_path)
     return out
 
 

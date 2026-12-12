@@ -1,7 +1,9 @@
+from copy import copy as _copy_obj
 from dataclasses import dataclass, field
 import hashlib
 import inspect
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any, Callable, Optional
@@ -26,6 +28,56 @@ from synthesizer import (
     has_executable_image_tag,
     is_pass_or_defer_text,
 )
+
+
+_KV_SPAM_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{1,40}=[^\s\]\)]{1,80}")
+_INTERNAL_TOOL_RESULT_BLOCK_RE = re.compile(
+    r"\n*\[(?:ON-DEMAND SOURCE CODE TOOL RESULT|WORKSPACE READ TOOL RESULT)[^\]]*\]:[\s\S]*?(?=\n\n\[(?:Round \d+ Post-Tool Hop|ON-DEMAND SOURCE CODE TOOL RESULT|WORKSPACE READ TOOL RESULT)|\Z)",
+    re.IGNORECASE,
+)
+_POST_TOOL_HOP_HDR_RE = re.compile(r"(?m)^\s*\[Round \d+ Post-Tool Hop \d+ Implementation\]:\s*$")
+_BARE_TOOL_CALL_LINE_RE = re.compile(r"(?m)^\s*\[TOOL:\s*[^\]]+\][^\n]*$")
+
+
+def _sanitize_degenerate_hop_output(text: str) -> tuple[str, bool]:
+    """Detect and truncate parameter-repetition / token-spam loops in Post-Tool Hop output."""
+    raw = str(text or "")
+    if not raw:
+        return raw, False
+    out_lines: list[str] = []
+    in_fence = False
+    detected = False
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            out_lines.append(line)
+            continue
+        if not in_fence:
+            kv_matches = list(_KV_SPAM_RE.finditer(line))
+            if len(kv_matches) >= 14:
+                # Keep only any valid prefix before the runaway key=value wall (e.g. a leading [TOOL: ...] tag)
+                prefix = line[: kv_matches[0].start()].rstrip()
+                if prefix:
+                    out_lines.append(prefix)
+                detected = True
+                continue
+        out_lines.append(line)
+    cleaned = "\n".join(out_lines).strip()
+    return cleaned, detected
+
+
+def _strip_internal_tool_scaffolding(text: str) -> str:
+    """Strip leaked internal [TOOL: ...], [Round N Post-Tool Hop ...], and [ON-DEMAND SOURCE CODE TOOL RESULT] dumps from final_answer."""
+    raw = str(text or "")
+    if not raw:
+        return raw
+    cleaned = _INTERNAL_TOOL_RESULT_BLOCK_RE.sub("", raw)
+    cleaned = _POST_TOOL_HOP_HDR_RE.sub("", cleaned)
+    cleaned = _BARE_TOOL_CALL_LINE_RE.sub("", cleaned)
+    cleaned, _ = _sanitize_degenerate_hop_output(cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned if cleaned else raw.strip()
 
 
 _DIRECT_DRAW_VERB_RE = re.compile(
@@ -1380,7 +1432,7 @@ class PalaceRunResult:
             self.synthesis
             and self.synthesis.succeeded
         ):
-            return self.synthesis.text
+            return _strip_internal_tool_scaffolding(self.synthesis.text or "")
 
         for rnd in reversed(self.peer_rounds):
             if not isinstance(rnd, dict):
@@ -4307,6 +4359,17 @@ Instructions:
             include_palace_code=bool(include_palace_code or palace_src),
         )
 
+        import threading as _orch_thr
+        _hop_pool_cancel_ev = _orch_thr.Event()
+
+        class _CompositeCancelEvent:
+            def is_set(self) -> bool:
+                return _hop_pool_cancel_ev.is_set() or (
+                    cancel_event is not None and hasattr(cancel_event, "is_set") and bool(cancel_event.is_set())
+                )
+
+        _effective_hop_cancel = _CompositeCancelEvent()
+
         def _dispatch_internal_followup(target_p: str, fu_prompt: str) -> ProviderResult | None:
             try:
                 fn = self.dispatcher.dispatch
@@ -4321,8 +4384,8 @@ Instructions:
                     f_kw["heartbeat_enabled"] = hb_enabled
                 if f_vk or "heartbeat_interval_sec" in f_params:
                     f_kw["heartbeat_interval_sec"] = hb_interval
-                if (f_vk or "cancel_event" in f_params) and cancel_event is not None:
-                    f_kw["cancel_event"] = cancel_event
+                if f_vk or "cancel_event" in f_params:
+                    f_kw["cancel_event"] = _effective_hop_cancel
                 res_m = fn(fu_prompt, **f_kw)
             except TypeError:
                 try:
@@ -4502,7 +4565,7 @@ Instructions:
                     _slice_cap = 22_000 if _is_tight else 80_000
                     latest_txt = _p_txt
                     latest_up = _p_upper
-                    max_extra_hops = 2 if _is_tight else 6
+                    max_extra_hops = 2 if (_is_tight or not is_autopatch) else 6
                     force_finalize_next = False
 
                     def _check_hop_progress(hop_i: int, req_text: str, added_sigs: set[str]) -> bool:
@@ -4537,22 +4600,39 @@ Instructions:
                             break
                         evidence_ctx = _format_shared_evidence_locker(locker_additions, max_chars=_slice_cap)
                         allow_more_reads = (_hop_idx < max_extra_hops) and (not force_finalize_next)
-                        hop_prompt = (
-                            f"USER /AUTOPATCH REQUEST:\n{effective_question}\n\n"
-                            f"YOUR PRIOR TOOL CALLS & RETRIEVED VERBATIM SOURCE CODE:\n{latest_txt}\n\n{evidence_ctx}\n\n"
-                            "If you now have all exact lines you need, emit your complete, syntax-verified "
-                            "`[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]` block(s) with exact `<<<TARGET`, `===REPLACE`, and `>>>` markers "
-                            "(do NOT include line-number prefixes like '1234: ' inside `<<<TARGET`, and define any new helper methods you call)."
-                            + (
-                                " If you still need another specific method/range before patching, emit targeted `[TOOL: read_symbol ...]` / `[TOOL: read_source_file ...]` calls now."
-                                if allow_more_reads
-                                else " Do NOT request more file reads now — emit your `[IDLE_PATCH ...]` block(s) with the verified code above."
+                        if is_autopatch:
+                            hop_prompt = (
+                                f"USER /AUTOPATCH REQUEST:\n{effective_question}\n\n"
+                                f"YOUR PRIOR TOOL CALLS & RETRIEVED VERBATIM SOURCE CODE:\n{latest_txt}\n\n{evidence_ctx}\n\n"
+                                "If you now have all exact lines you need, emit your complete, syntax-verified "
+                                "`[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]` block(s) with exact `<<<TARGET`, `===REPLACE`, and `>>>` markers "
+                                "(do NOT include line-number prefixes like '1234: ' inside `<<<TARGET`, and define any new helper methods you call)."
+                                + (
+                                    " If you still need another specific method/range before patching, emit targeted `[TOOL: read_symbol ...]` / `[TOOL: read_source_file ...]` calls now."
+                                    if allow_more_reads
+                                    else " Do NOT request more file reads now — emit your `[IDLE_PATCH ...]` block(s) with the verified code above."
+                                )
                             )
-                        )
+                        else:
+                            hop_prompt = (
+                                f"USER QUESTION / READ-ONLY AUDIT REQUEST:\n{effective_question}\n\n"
+                                f"YOUR PRIOR TOOL CALLS & RETRIEVED VERBATIM SOURCE CODE:\n{latest_txt}\n\n{evidence_ctx}\n\n"
+                                "Now write your clear, grounded answer directly based on the verified source code above. "
+                                "Do NOT emit `[IDLE_PATCH]` blocks."
+                                + (
+                                    " Only emit a targeted `[TOOL: read_source_file ...]` or `[TOOL: search_source_code ...]` call if a critical line is still missing."
+                                    if allow_more_reads
+                                    else " Do NOT request more file reads now — write your final answer immediately."
+                                )
+                            )
                         hop_res = _dispatch_internal_followup(_p_name, hop_prompt)
                         if hop_res is None or not hop_res.succeeded or hop_res.response is None or not (hop_res.response.text or "").strip():
                             break
-                        hop_txt = hop_res.response.text or ""
+                        hop_txt, _hop_was_degenerate = _sanitize_degenerate_hop_output(hop_res.response.text or "")
+                        if _hop_was_degenerate:
+                            force_finalize_next = True
+                        if not hop_txt:
+                            break
                         hop_unquoted = _strip_fenced_code_blocks(hop_txt)
                         new_sigs = _collect_tool_sigs(hop_unquoted) - seen_tool_sigs
                         seen_tool_sigs.update(new_sigs)
@@ -4580,8 +4660,26 @@ Instructions:
                     return _p_name, _new_res, locker_additions
 
                 _ap_items = list(active_results.items())
-                with _ToolFollowupPool(max_workers=max(1, len(_ap_items))) as _pool:
-                    _ap_outcomes = list(_pool.map(_run_r1_autopatch_tools, _ap_items))
+                _hop_pool_timeout = 180.0 if is_autopatch else 90.0
+                _ap_outcomes = []
+                _pool = _ToolFollowupPool(max_workers=max(1, len(_ap_items)))
+                try:
+                    from concurrent.futures import wait as _wait_futures
+                    _fut_map = {_pool.submit(_run_r1_autopatch_tools, it): it[0] for it in _ap_items}
+                    _done_futs, _pending_futs = _wait_futures(_fut_map.keys(), timeout=_hop_pool_timeout)
+                    for _df in _done_futs:
+                        try:
+                            _ap_outcomes.append(_df.result(timeout=0.1))
+                        except Exception:
+                            pass
+                    for _pf in _pending_futs:
+                        _pf.cancel()
+                    if _pending_futs:
+                        _hop_pool_cancel_ev.set()
+                        _wait_futures(_pending_futs, timeout=2.5)
+                finally:
+                    _pool.shutdown(wait=False, cancel_futures=True)
+                    _hop_pool_cancel_ev.clear()
                 for _p_name, _new_res, _l_adds in _ap_outcomes:
                     for _la in _l_adds:
                         if _la and _la not in shared_evidence_locker:
@@ -4676,7 +4774,7 @@ Instructions:
                                             "Provide your complete findings using only the verified code above (no further `[TOOL: ...]`, `[FILE_*]`, or `[REPO_*]` tags).",
                                         )
                                         if _hop2_res is not None and _hop2_res.succeeded and _hop2_res.response is not None:
-                                            _fu_txt = _hop2_res.response.text or ""
+                                            _fu_txt, _ = _sanitize_degenerate_hop_output(_hop2_res.response.text or "")
                                 _clean_txt = _strip_internal_tool_plumbing(_fu_txt, keep_code_tools=False)
                     if not _clean_txt:
                         _stripped = _strip_internal_tool_plumbing(_p_txt, keep_code_tools=False)
@@ -4686,8 +4784,25 @@ Instructions:
                             _clean_txt = _stripped
                     return _p_name, _p_res, _clean_txt, locker_additions
 
-                with _ToolFollowupPool(max_workers=max(1, len(_r1_tool_candidates))) as _pool:
-                    _r1_outcomes = list(_pool.map(_run_r1_normal_tools, _r1_tool_candidates))
+                _r1_outcomes = []
+                _pool = _ToolFollowupPool(max_workers=max(1, len(_r1_tool_candidates)))
+                try:
+                    from concurrent.futures import wait as _wait_futures
+                    _fut_map = {_pool.submit(_run_r1_normal_tools, it): it[0] for it in _r1_tool_candidates}
+                    _done_futs, _pending_futs = _wait_futures(_fut_map.keys(), timeout=90.0)
+                    for _df in _done_futs:
+                        try:
+                            _r1_outcomes.append(_df.result(timeout=0.1))
+                        except Exception:
+                            pass
+                    for _pf in _pending_futs:
+                        _pf.cancel()
+                    if _pending_futs:
+                        _hop_pool_cancel_ev.set()
+                        _wait_futures(_pending_futs, timeout=2.5)
+                finally:
+                    _pool.shutdown(wait=False, cancel_futures=True)
+                    _hop_pool_cancel_ev.clear()
                 for _p_name, _p_res, _clean_txt, _l_adds in _r1_outcomes:
                     for _la in _l_adds:
                         if _la and _la not in shared_evidence_locker:
@@ -7024,6 +7139,8 @@ Instructions:
                     }
             except Exception:
                 turn_metadata = None
+            if getattr(result, "synthesis", None) is not None and getattr(result.synthesis, "text", None):
+                result.synthesis.text = _strip_internal_tool_scaffolding(result.synthesis.text)
             saved_question = question
             if (
                 direct_user_refs

@@ -742,7 +742,7 @@ DEFAULT_VOICE_SETTINGS: dict[str, Any] = {
     "voice_model_tier": "intermediate",  # "light" | "intermediate" | "heavy" | "auto"
     "voice_model_override": "",
     "auto_model_tiering": False,
-    "active_voice_profile": "moderate_chat",
+    "active_voice_profile": "single_standard_gemini",
     "active_voice_squad": "openrouter_demo",
     "voice_min_thinking_tick": 3,
     "voice_max_thinking_tick": 4,
@@ -1162,7 +1162,14 @@ def load_voice_settings(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
     merged["voice_model_tier"] = v_tier if v_tier in {"light", "intermediate", "heavy", "auto"} else "intermediate"
     merged["voice_model_override"] = str(raw.get("voice_model_override") or "").strip()
     merged["auto_model_tiering"] = bool(raw.get("auto_model_tiering", v_tier == "auto"))
-    merged["active_voice_profile"] = str(raw.get("active_voice_profile") or "moderate_chat").strip() or "moderate_chat"
+    _raw_avp = str(raw.get("active_voice_profile") or "single_standard_gemini").strip() or "single_standard_gemini"
+    _legacy_vp_map = {
+        "light_fast": "single_budget_gpt55",
+        "moderate_chat": "single_standard_gemini",
+        "rocket_scientist": "single_standard_gpt",
+        "moderate_unlimited": "single_standard_gemini",
+    }
+    merged["active_voice_profile"] = _legacy_vp_map.get(_raw_avp, _raw_avp)
     merged["active_voice_squad"] = str(raw.get("active_voice_squad") or "openrouter_demo").strip() or "openrouter_demo"
     try:
         min_t = max(1, min(6, int(raw.get("voice_min_thinking_tick", 3))))
@@ -1516,7 +1523,10 @@ def save_voice_settings(
     current["voice_avatar_palette"] = av_pal if av_pal in VOICE_AVATAR_PALETTES else "tulsa_cyan"
     current["voice_avatar_always_on_top"] = bool(current.get("voice_avatar_always_on_top", False))
     current["voice_avatar_show_activity"] = bool(current.get("voice_avatar_show_activity", True))
-    current["active_voice_profile"] = str(current.get("active_voice_profile") or "moderate_chat").strip() or "moderate_chat"
+    _cur_avp = str(current.get("active_voice_profile") or "single_standard_gemini").strip() or "single_standard_gemini"
+    if _cur_avp in {"light_fast", "moderate_chat", "rocket_scientist", "moderate_unlimited"}:
+        _cur_avp = "single_budget_gpt55" if _cur_avp == "light_fast" else ("single_standard_gpt" if _cur_avp == "rocket_scientist" else "single_standard_gemini")
+    current["active_voice_profile"] = _cur_avp
     current["active_voice_squad"] = str(current.get("active_voice_squad") or "openrouter_demo").strip() or "openrouter_demo"
     try:
         min_t = max(1, min(6, int(current.get("voice_min_thinking_tick", 3))))
@@ -1785,6 +1795,7 @@ WHISPER_SHORT_NOISE_HALLUCINATIONS: tuple[str, ...] = (
     "thanks for watching.", "thank you for watching", "thank you for watching.",
     "you", "you.", "bye", "bye.", "subtitles by", "amara.org", "...", ".",
     "mbc", "sbs", "so", "well", "yeah", "okay", "ok", "right",
+    "all right", "all right.", "alright", "alright.",
 )
 
 _SOUND_TAG_BRACKET_RE = re.compile(
@@ -2971,11 +2982,20 @@ def fetch_tts_account_balance(
             "billing_url": b_url,
         }
     if eng in {"openai", "gemini", "groq"}:
+        tracked_str = ""
+        try:
+            from cost_service import format_usd_compact, load_cost_ledger
+            ledger = load_cost_ledger()
+            p_entry = (ledger.get("providers") or {}).get(eng) or {}
+            cyc_usd = float(p_entry.get("cycle_usd") or 0.0)
+            tracked_str = f"Tracked Fairybread spend this cycle: ~{format_usd_compact(cyc_usd)}"
+        except Exception:
+            tracked_str = "Tracked locally in Fairybread's Spend & Billing Dashboard"
         return {
             "engine": eng,
             "supported": False,
             "ok": True,
-            "summary": f"{TTS_ENGINE_SHORT_LABELS.get(eng, eng.title())} standard API keys cannot read wallet balance — check your provider Billing portal",
+            "summary": f"{TTS_ENGINE_SHORT_LABELS.get(eng, eng.title())} — {tracked_str} (live wallet balance on Billing portal)",
             "detail": "",
             "billing_url": b_url,
         }
@@ -3674,16 +3694,25 @@ def _synthesize_gemini_pcm(
     api_key: str,
     voice: str = "Kore",
     instructions: str = "",
+    cancel_event: threading.Event | None = None,
 ) -> tuple[bytes, int, str]:
     """Synthesize a single chunk using Gemini Neural TTS and return (pcm16_mono_bytes, sample_rate, model_name)."""
     from google import genai
     from google.genai import types
 
+    if cancel_event is not None and cancel_event.is_set():
+        return b"", 24000, ""
     client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30000))
     gv = _GEMINI_VOICE_IDS.get((voice or "Kore").strip().lower(), "Kore")
-    prompt = f"{instructions.strip()}\nRead aloud naturally:\n{chunk_text}".strip() if instructions else chunk_text
+    # Pass ONLY the clean spoken text in `contents` — prepending instructions or
+    # "Read aloud naturally:" causes Gemini TTS to read the prompt instructions out loud.
+    prompt = str(chunk_text or "").strip()
+    if not prompt or not any(ch.isalnum() for ch in prompt):
+        return b"", 24000, ""
     last_exc: Exception | None = None
     for gm in ("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-2.5-flash-preview-tts"):
+        if cancel_event is not None and cancel_event.is_set():
+            return b"", 24000, ""
         try:
             resp = client.models.generate_content(
                 model=gm,

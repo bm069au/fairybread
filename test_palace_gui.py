@@ -1345,7 +1345,7 @@ class WindowTests(unittest.TestCase):
         from palace_config import FAIRYBREAD_VERSION, bump_minor_letter_version
         from search_service import is_terse_patch_confirmation, parse_turn_commands
 
-        self.assertEqual(FAIRYBREAD_VERSION, '0.96j')
+        self.assertEqual(FAIRYBREAD_VERSION, '0.96m')
         gui_src = Path(__file__).with_name('palace_gui.py').read_text(encoding='utf-8')
         self.assertIn('Proprietary Source-Available Donationware (NOT Open Source)', gui_src)
         self.assertNotIn('open-source', gui_src.lower())
@@ -2875,29 +2875,21 @@ class VoiceUpgradeTests(unittest.TestCase):
         from palace_gui import PalaceWindow
         from voice_service import TTS_ENGINES, synthesize_speech_pcm, transcribe_audio_file
 
-        # 1. Tight profiles (including Voice 1 & Voice 2), Mistral default = mistral-large-latest, proper tier routing & OpenRouter mapping
+        # 1. Clean 3 Single-AI Profiles + 3 Text Squads defaults
         self.assertEqual(PROVIDER_CATALOG['mistral']['default_model'], 'mistral-large-latest')
         self.assertEqual(
             set(DEFAULT_AI_SQUADS.keys()),
-            {'voice_1', 'voice_intermediate', 'voice_2', 'code', 'light_chat', 'intermediate_chat', 'deep_chat', 'generalist', 'graphics', 'work_mode'},
+            {
+                'single_budget_gpt55', 'single_standard_gpt', 'single_standard_gemini',
+                'squad_two_ai', 'squad_three_ai', 'squad_all_configured',
+            },
         )
-        self.assertEqual(DEFAULT_AI_SQUADS['voice_1']['timing_profile'], 'quick')
-        self.assertEqual(DEFAULT_AI_SQUADS['voice_1']['voice_mode'], 'full_conversation')
-        self.assertTrue(DEFAULT_AI_SQUADS['voice_1']['auto_start_voice'])
-        self.assertEqual(DEFAULT_AI_SQUADS['voice_2']['timing_profile'], 'unlimited')
-        self.assertEqual(DEFAULT_AI_SQUADS['voice_2']['voice_mode'], 'full_conversation')
-        self.assertTrue(DEFAULT_AI_SQUADS['voice_2']['auto_start_voice'])
-        self.assertEqual(DEFAULT_AI_SQUADS['voice_2']['model_overrides']['openai'], 'gpt-6.1-terra')
-        self.assertEqual(DEFAULT_AI_SQUADS['voice_2']['model_overrides']['gemini'], 'gemini-4-hydrogen')
-        self.assertEqual(DEFAULT_AI_SQUADS['code']['voice_mode'], 'input_only')
-        self.assertEqual(DEFAULT_AI_SQUADS['deep_chat']['voice_mode'], 'input_only')
-        self.assertEqual(DEFAULT_AI_SQUADS['work_mode']['voice_mode'], 'input_only')
-        self.assertEqual(DEFAULT_AI_SQUADS['graphics']['voice_mode'], 'input_only')
-        self.assertEqual(DEFAULT_AI_SQUADS['light_chat']['voice_mode'], 'full_conversation')
-        self.assertEqual(DEFAULT_AI_SQUADS['generalist']['voice_mode'], 'full_conversation')
-        self.assertIn('mistral', DEFAULT_AI_SQUADS['light_chat']['providers'])
-        self.assertEqual(DEFAULT_AI_SQUADS['light_chat']['model_overrides']['mistral'], 'mistral-medium-3.5')
-        self.assertEqual(DEFAULT_AI_SQUADS['generalist']['model_overrides']['mistral'], 'mistral-large-latest')
+        self.assertEqual(DEFAULT_AI_SQUADS['single_budget_gpt55']['timing_profile'], 'quick')
+        self.assertEqual(DEFAULT_AI_SQUADS['single_budget_gpt55']['model_overrides']['openai'], 'gpt-5.5')
+        self.assertEqual(DEFAULT_AI_SQUADS['squad_two_ai']['model_overrides']['openai'], 'gpt-6.1-terra')
+        self.assertEqual(DEFAULT_AI_SQUADS['squad_two_ai']['model_overrides']['gemini'], 'gemini-4-neon')
+        self.assertEqual(DEFAULT_AI_SQUADS['squad_three_ai']['model_overrides']['deepseek'], 'deepseek-v4-pro')
+        self.assertTrue(DEFAULT_AI_SQUADS['squad_all_configured']['use_all_configured'])
         self.assertEqual(DEFAULT_AI_SQUADS['deep_chat']['model_overrides']['mistral'], 'mistral-large-latest')
         self.assertEqual(DEFAULT_AI_SQUADS['code']['model_overrides']['mistral'], 'codestral-latest')
         self.assertEqual(resolve_profile_model_override('mistral', 'mistral-medium-latest', is_openrouter=True), 'mistralai/mistral-medium-3.1')
@@ -3450,7 +3442,7 @@ class VoiceUpgradeTests(unittest.TestCase):
             self.assertEqual([s['slug'] for s in VOICE_MEMORY_DEPTH_STOPS], ['short', 'moderate', 'deep', 'unlimited'])
             self.assertEqual(
                 set(DEFAULT_VOICE_PROFILES.keys()),
-                {'light_fast', 'moderate_chat', 'rocket_scientist', 'moderate_unlimited'},
+                {'single_budget_gpt55', 'single_standard_gpt', 'single_standard_gemini'},
             )
             for vp in DEFAULT_VOICE_PROFILES.values():
                 self.assertTrue(vp['memory_palace_access'])
