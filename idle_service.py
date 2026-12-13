@@ -107,9 +107,12 @@ _IDLE_TOOL_PATTERN = re.compile(
 def _extract_tool_call_fields(match: re.Match, *, default_span: int = 220) -> tuple[str, str, str, int, int]:
     """Parse `[TOOL: name ...]` attributes cleanly regardless of attribute ordering."""
     t_name = (match.group("name") or "").strip().lower()
-    attrs = _parse_idle_tag_attrs(match.group("attrs") or "")
-    t_file = (attrs.get("file") or attrs.get("path") or "").strip()
-    t_query = (attrs.get("query") or attrs.get("symbol") or attrs.get("version") or attrs.get("notes") or "").strip()
+    raw_attrs_str = (match.group("attrs") or "").strip()
+    attrs = _parse_idle_tag_attrs(raw_attrs_str)
+    t_file = (attrs.get("file") or attrs.get("path") or attrs.get("key") or "").strip()
+    t_query = (attrs.get("query") or attrs.get("symbol") or attrs.get("version") or attrs.get("notes") or attrs.get("value") or "").strip()
+    if not t_query and raw_attrs_str and ("{" in raw_attrs_str or "}" in raw_attrs_str):
+        t_query = raw_attrs_str
     try:
         t_start = max(1, int(attrs.get("start") or 1))
     except (TypeError, ValueError):
@@ -420,6 +423,33 @@ def execute_sandbox_tool(
             return f"[{safe} symbols ({len(items)} matched)]:\n" + "\n".join(items[:160])
         except Exception as exc:
             return f"Error listing symbols in '{safe}': {exc}"
+    if name in {"inspect_settings", "get_settings"}:
+        try:
+            from palace_config import format_live_settings_tool_output
+            return format_live_settings_tool_output()
+        except Exception as exc:
+            return f"Could not read live Fairybread settings: {exc}"
+    if name in {"set_setting", "save_setting"}:
+        try:
+            from palace_config import apply_safe_user_setting
+            key = ""
+            val: Any = None
+            raw_input = (query_arg or file_arg or "").strip()
+            if "{" in raw_input and "}" in raw_input:
+                try:
+                    payload = json.loads(raw_input[raw_input.find("{") : raw_input.rfind("}") + 1])
+                    if isinstance(payload, dict):
+                        key = str(payload.get("key") or "")
+                        val = payload.get("value")
+                except Exception:
+                    pass
+            if not key:
+                key = (file_arg or "").strip()
+                val = query_arg if query_arg != "" else None
+            ok, msg = apply_safe_user_setting(key, val)
+            return f"✓ {msg}" if ok else f"⚠ {msg}"
+        except Exception as exc:
+            return f"Could not save setting: {exc}"
     if name in {"search_source_code", "grep_source"}:
         q = (query_arg or "").strip().lower()
         if not q:
@@ -558,6 +588,7 @@ def execute_all_code_tools_in_text(
     response_text: str,
     *,
     sandbox_root: Path | None = None,
+    settings_only: bool = False,
 ) -> str:
     """Parse and run all [TOOL: ...] tags in response_text and return concatenated tool results without ever middle-eliding code blocks."""
     eff_sandbox = Path(sandbox_root) if sandbox_root is not None else get_experimental_data_root()
@@ -571,6 +602,8 @@ def execute_all_code_tools_in_text(
     seen_keys: set[tuple[str, str, str, int, int]] = set()
     for match in raw_matches:
         t_name, t_file, t_query, t_start, t_end = _extract_tool_call_fields(match, default_span=220)
+        if settings_only and t_name not in {"inspect_settings", "get_settings", "set_setting", "save_setting"}:
+            continue
         key = (t_name, t_file.lower(), t_query, t_start, t_end)
         if key not in seen_keys:
             seen_keys.add(key)

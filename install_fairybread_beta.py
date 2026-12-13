@@ -69,9 +69,10 @@ CLEAN_DEFAULT_CONFIG = {
     "graphics_settings": {
         "prompt_duo": ["gemini", "openai"],
         "prompt_duo_fallback": ["deepseek", "qwen", "cerebras", "groq"],
-        "primary_image_engine": "gemini-3-pro-image",
-        "draft_image_engine": "gemini-3.1-flash-image",
-        "fallback_image_engines": ["gemini-3.1-flash-image", "gpt-image-2", "flux-1-dev"],
+        "primary_image_engine": "gpt-image-2.6-sunburst",
+        "draft_image_engine": "gpt-image-2.6-sunburst",
+        "fallback_image_engines": ["gemini-3-pro-image", "gemini-3.1-flash-image", "gpt-image-2", "flux-1-dev"],
+        "image_draft_behavior": "final",
     },
     "access_permissions": {
         "permission_mode": "default",

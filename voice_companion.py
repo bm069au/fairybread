@@ -452,8 +452,17 @@ def parse_set_model_tier_tags(text: str) -> tuple[str, list[dict[str, Any]]]:
             tier_updates.append(upd)
         return ""
 
-    cleaned = _SET_MODEL_TIER_TAG_RE.sub(_repl, raw)
-    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    def _strip_model_tier_tag(match: re.Match[str]) -> str:
+        _repl(match)
+        return "\x00"
+
+    cleaned = _SET_MODEL_TIER_TAG_RE.sub(_strip_model_tier_tag, raw)
+    # Tidy ONLY the horizontal whitespace created by removing the tag itself:
+    # keep indentation and line breaks fully intact (no reply-wide space collapsing).
+    cleaned = re.sub(r"(?m)^[ \t]*(?:\x00[ \t]*)+\n?", "", cleaned)
+    cleaned = re.sub(r"[ \t]*\x00[ \t]*(?=\n|$)", "", cleaned)
+    cleaned = re.sub(r"[ \t]*(?:\x00[ \t]*)+", " ", cleaned)
+    cleaned = cleaned.strip()
     return cleaned, tier_updates
 
 
@@ -2610,13 +2619,14 @@ class VoiceCompanion:
                     upd_s["interruption_sensitivity"] = max(0, min(100, int(float(str(raw_l).rstrip("%")))))
                 except (TypeError, ValueError):
                     pass
+            from palace_config import _coerce_safe_bool as _sb_vc
             if "barge_in" in raw_svs and raw_svs["barge_in"] is not None:
-                upd_s["barge_in_enabled"] = bool(raw_svs["barge_in"])
+                upd_s["barge_in_enabled"] = _sb_vc(raw_svs["barge_in"], True)
             if "ignore_fillers" in raw_svs and raw_svs["ignore_fillers"] is not None:
-                upd_s["ignore_vocal_noises"] = bool(raw_svs["ignore_fillers"])
+                upd_s["ignore_vocal_noises"] = _sb_vc(raw_svs["ignore_fillers"], True)
             for hk in ("highlight_fillers", "highlight_spoken_fillers", "show_skipped_fillers", "show_fillers"):
                 if hk in raw_svs and raw_svs[hk] is not None:
-                    upd_s["highlight_spoken_fillers"] = bool(raw_svs[hk])
+                    upd_s["highlight_spoken_fillers"] = _sb_vc(raw_svs[hk], True)
             if "silence_ms" in raw_svs and raw_svs["silence_ms"] is not None:
                 try:
                     upd_s["silence_timeout_ms"] = max(800, min(3000, int(float(raw_svs["silence_ms"]))))

@@ -277,7 +277,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.96m"
+FAIRYBREAD_VERSION = "0.96n"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -618,8 +618,8 @@ PROVIDER_TOKEN_RATES_PER_1M: dict[str, tuple[float, float]] = {
 DEFAULT_PROVIDER_PROFILES: dict[str, str] = {
     "gemini": (
         "Strong at system architecture, coding, research, multimodal vision analysis, "
-        "and visual Prompt Architecture (Fairybread's Image Engine renders any specialist's [GENERATE_IMAGE] tag "
-        "via gemini-3-pro-image / gemini-3.1-flash-image / fallbacks)."
+        "and visual Prompt Architecture (Fairybread's Image Engine defaults to gpt-image-2.6-sunburst "
+        "with Google Nano Banana 3 Pro / 3.1 Flash as automatic fallbacks or on-demand alternates)."
     ),
     "openai": (
         "Strong at visual Prompt Architecture, graphics/layout composition, general reasoning, "
@@ -2556,6 +2556,15 @@ def _normalize_voice_squad_entry(slug: str, raw: dict[str, Any]) -> dict[str, An
     base["description"] = str(base.get("description") or "").strip()
     raw_members = base.get("members")
     members: list[dict[str, Any]] = []
+    # Single source of truth (mirrors voice_service.py `_legacy_vp_map`) so retired legacy
+    # voice profiles normalize to the exact same modern profile IDs in every code path.
+    _legacy_profile_map: dict[str, str] = {
+        "light_fast": "single_budget_gpt55",
+        "rocket_scientist": "single_standard_gpt",
+        "moderate_chat": "single_standard_gemini",
+        "moderate_unlimited": "single_standard_gemini",
+        "": "single_standard_gemini",
+    }
     if isinstance(raw_members, list):
         for idx, m in enumerate(raw_members[:4]):
             if not isinstance(m, dict):
@@ -2563,13 +2572,10 @@ def _normalize_voice_squad_entry(slug: str, raw: dict[str, Any]) -> dict[str, An
             prov = str(m.get("provider") or "").strip().lower()
             if not prov or prov in {"none", "off"}:
                 continue
+            _raw_profile_id = str(m.get("profile_id") or "").strip()
             members.append({
                 "slot": len(members) + 1,
-                "profile_id": (
-                    "single_standard_gemini"
-                    if str(m.get("profile_id") or "").strip() in {"", "moderate_chat", "moderate_unlimited", "rocket_scientist", "light_fast"}
-                    else str(m.get("profile_id")).strip()
-                ),
+                "profile_id": _legacy_profile_map.get(_raw_profile_id, _raw_profile_id or "single_standard_gemini"),
                 "provider": prov,
                 "persona_id": str(m.get("persona_id") or ("default" if idx == 0 else "the_friend")).strip() or "default",
             })
@@ -2998,7 +3004,8 @@ def save_ai_squads(
 PRIMARY_IMAGE_ENGINE_CHOICES: list[tuple[str, str]] = [
     ("gpt-image-2.6-sunburst", "OpenAI GPT-Image 2.6 Sunburst (ChatGPT Flagship)"),
     ("chatgpt-image-latest", "OpenAI ChatGPT Image Latest (Rolling Alias)"),
-    ("gemini-3-pro-image", "Google Gemini 3 Pro Image"),
+    ("gemini-3-pro-image", "Google Gemini 3 Pro Image (Nano Banana 3 Pro)"),
+    ("gemini-3.1-flash-image", "Google Gemini 3.1 Flash Image (Nano Banana 3.1 Flash)"),
     ("gpt-image-2", "OpenAI GPT-Image 2 (Legacy)"),
     ("openrouter:openai/gpt-5.4-image-2", "OpenRouter → OpenAI GPT-5.4 Image 2"),
     ("comfyui:local", "Local ComfyUI (127.0.0.1:8188 — Local Checkpoint / FLUX / SDXL)"),
@@ -3006,8 +3013,9 @@ PRIMARY_IMAGE_ENGINE_CHOICES: list[tuple[str, str]] = [
 ]
 
 DRAFT_IMAGE_ENGINE_CHOICES: list[tuple[str, str]] = [
+    ("gpt-image-2.6-sunburst", "OpenAI GPT-Image 2.6 Sunburst (ChatGPT Flagship — Recommended)"),
     ("gpt-image-2.6-flare", "OpenAI GPT-Image 2.6 Flare (Fast Drafts)"),
-    ("gemini-3.1-flash-image", "Google Gemini 3.1 Flash Image (Fast Drafts)"),
+    ("gemini-3.1-flash-image", "Google Gemini 3.1 Flash Image (Nano Banana 3.1 Flash)"),
     ("flux-1-schnell", "FLUX 1 Schnell (DeepInfra Fast)"),
     ("comfyui:local", "Local ComfyUI (127.0.0.1:8188 — Fast Local Drafts)"),
     ("sdwebui:local", "Local SD WebUI / Forge (127.0.0.1:7860 — Fast Local Drafts)"),
@@ -3028,7 +3036,7 @@ DEFAULT_GRAPHICS_SETTINGS: dict[str, Any] = {
     "prompt_duo": ["gemini", "openai"],
     "prompt_duo_fallback": ["deepseek", "qwen", "cerebras", "groq"],
     "primary_image_engine": "gpt-image-2.6-sunburst",
-    "draft_image_engine": "gpt-image-2.6-flare",
+    "draft_image_engine": "gpt-image-2.6-sunburst",
     "fallback_image_engines": ["gemini-3-pro-image", "gemini-3.1-flash-image", "gpt-image-2", "flux-1-dev"],
     "pipeline_mode": "single_vision",
     "local_image_server_url": "http://127.0.0.1:8188",
@@ -3039,7 +3047,7 @@ DEFAULT_GRAPHICS_SETTINGS: dict[str, Any] = {
     "local_video_workflow_path": "",
     "image_framing_qc": "auto",
     "image_framing_qc_max_retries": 1,
-    "image_draft_behavior": "ask",
+    "image_draft_behavior": "final",
 }
 
 
@@ -3059,9 +3067,9 @@ def load_graphics_settings(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
     except (TypeError, ValueError):
         qc_retries = int(DEFAULT_GRAPHICS_SETTINGS["image_framing_qc_max_retries"])
     qc_retries = max(0, min(2, qc_retries))
-    draft_behavior = str(raw.get("image_draft_behavior") or DEFAULT_GRAPHICS_SETTINGS.get("image_draft_behavior", "ask")).strip().lower()
+    draft_behavior = str(raw.get("image_draft_behavior") or DEFAULT_GRAPHICS_SETTINGS.get("image_draft_behavior", "final")).strip().lower()
     if draft_behavior not in {"ask", "drafts", "final"}:
-        draft_behavior = "ask"
+        draft_behavior = "final"
     out = {
         "prompt_duo": [str(p).strip().lower() for p in (raw.get("prompt_duo") or DEFAULT_GRAPHICS_SETTINGS["prompt_duo"]) if str(p).strip()],
         "prompt_duo_fallback": [str(p).strip().lower() for p in (raw.get("prompt_duo_fallback") or DEFAULT_GRAPHICS_SETTINGS["prompt_duo_fallback"]) if str(p).strip()],
@@ -4477,4 +4485,133 @@ def restore_default_settings(
         "cleared_exclusions": bool(clear_write_exclusions),
         "unlinked_bridges": unlinked_platforms,
     }
+
+
+def _coerce_safe_bool(val: Any, default: bool = False) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in {"1", "true", "yes", "on", "enable", "enabled"}:
+            return True
+        if low in {"0", "false", "no", "off", "disable", "disabled", ""}:
+            return False
+    return default
+
+
+def format_live_settings_tool_output(config_path: Path = CONFIG_PATH) -> str:
+    """On-demand `[TOOL: inspect_settings]` output: returns live user settings + exact Settings Tree menu locations."""
+    g_cfg = load_graphics_settings(config_path)
+    ui_cfg = load_ui_settings(config_path)
+    ag_cfg = load_agent_defaults(config_path)
+    try:
+        from voice_service import load_voice_settings
+        v_cfg = load_voice_settings(config_path)
+    except Exception:
+        v_cfg = {}
+    lines = [
+        "[FAIRYBREAD LIVE SETTINGS SNAPSHOT]:",
+        f"- Image Engine (Primary Default): {g_cfg.get('primary_image_engine')}",
+        f"- Image Engine (Draft Default): {g_cfg.get('draft_image_engine')}",
+        f"- Image Fallbacks: {', '.join(g_cfg.get('fallback_image_engines') or [])}",
+        f"- Picture Mode Default (`image_draft_behavior`): {g_cfg.get('image_draft_behavior')} ('final'=1x Flagship High-Res, 'drafts'=3x Medium Drafts, 'ask'=Ask First)",
+        f"- Voice TTS Engine: {v_cfg.get('tts_engine', 'auto')} | Active Voice Profile: {v_cfg.get('active_voice_profile', 'single_standard_gemini')}",
+        f"- Voice Speed: {v_cfg.get('speech_speed', 1.0)}x | Volume: {v_cfg.get('volume_percent', 100)}% | Barge-In: {v_cfg.get('barge_in_enabled', True)} | Ignore Vocal Noises: {v_cfg.get('ignore_vocal_noises', True)} | Show Skipped Words: {v_cfg.get('show_skipped_fillers', True)}",
+        f"- UI Theme: {ui_cfg.get('theme', 'midnight_dark')} | Enter to Send: {ui_cfg.get('enter_to_send', True)} | Spellcheck: {ui_cfg.get('spellcheck_enabled', True)}",
+        f"- Smart Routing: {ag_cfg.get('smart_routing', True)}",
+        "",
+        "[SETTINGS TREE & MENU MAP (where users can click manually)]:",
+        "- Setup & Restore -> Guided Setup Wizard | Storage, Backup & Restore",
+        "- Appearance & Startup -> Appearance & Layout | Startup & Behavior (Enter key, tray, spellcheck, home location)",
+        "- AI Providers & API Keys -> Direct Providers & Ollama | OpenRouter Hub",
+        "- Profiles & Squads -> Single-AI Profiles (with Role/Persona + Voice 'Customize' override) | Multi-AI Squads | AI Identity & Role | Routing & Defaults",
+        "- Voice Mode -> Audio & Microphone (TTS engine, mic, Spend Ledger & Billing buttons) | Voice Filters & Commands | Multi-AI Voice Squads | Roleplay Personas",
+        "- Image Engine -> Renderer & Pipeline (Primary/Draft image engine, 1x Flagship vs 3x Drafts)",
+        "- Memory Palace -> Memory & Living Profile",
+        "- Email & Connected Apps -> Email & Notifications | Service Connectors",
+        "- Security & Permissions -> AI Access & Permissions",
+        "- Advanced -> Response Timing & Heartbeat | External Apps (MCP) | Experimental Sandbox",
+        "- Top Menus & Composer: Tools -> API Usage & Spend Ledger... | Help -> Slash Commands & Voice Commands... | Composer `🖼 1×` button (picture mode), `{}` button (Code/Self-Mod mode), `/` (live slash-command dropdown).",
+        "",
+        "To permanently change an allowlisted setting when the user asks, emit `[TOOL: set_setting {\"key\": \"<key>\", \"value\": \"<value>\"}]` (JSON payload; applied behind the scenes, never shown as a raw tag).",
+        "Allowlisted keys: primary_image_engine, draft_image_engine, image_draft_behavior, tts_engine, speech_speed, volume_percent, barge_in_enabled, ignore_vocal_noises, show_skipped_fillers, enter_to_send, spellcheck_enabled.",
+    ]
+    return "\n".join(lines)
+
+
+def apply_safe_user_setting(
+    key: str,
+    value: Any,
+    config_path: Path = CONFIG_PATH,
+) -> tuple[bool, str]:
+    """Safely update an allowlisted non-destructive user setting from `[TOOL: set_setting {"key": "...", "value": "..."}]`."""
+
+    def _strict_bool(raw_value: Any):
+        if isinstance(raw_value, bool):
+            return raw_value
+        low = str(raw_value if raw_value is not None else "").strip().lower()
+        if low in {"true", "1", "yes", "on"}:
+            return True
+        if low in {"false", "0", "no", "off"}:
+            return False
+        return None
+
+    k = str(key or "").strip().lower()
+    v_str = str(value if value is not None else "").strip()
+    if k == "primary_image_engine":
+        valid_img = {c[0].lower() for c in PRIMARY_IMAGE_ENGINE_CHOICES} | {"flux-1-dev"}
+        v_low = v_str.lower()
+        if v_low not in valid_img:
+            return False, f"Unsupported primary image engine '{v_str}'."
+        save_graphics_settings({k: v_low}, config_path=config_path)
+        return True, f"Saved {k} = {v_low}"
+    if k == "draft_image_engine":
+        valid_img = {c[0].lower() for c in DRAFT_IMAGE_ENGINE_CHOICES}
+        v_low = v_str.lower()
+        if v_low not in valid_img:
+            return False, f"Unsupported draft image engine '{v_str}'."
+        save_graphics_settings({k: v_low}, config_path=config_path)
+        return True, f"Saved {k} = {v_low}"
+    if k == "image_draft_behavior":
+        v_low = v_str.lower()
+        if v_low not in {"final", "drafts", "ask"}:
+            return False, f"Unsupported image_draft_behavior '{v_str}' (use final, drafts, or ask)."
+        save_graphics_settings({"image_draft_behavior": v_low}, config_path=config_path)
+        return True, f"Saved image_draft_behavior = {v_low}"
+    if k in {"tts_engine", "speech_speed", "volume_percent", "barge_in_enabled", "ignore_vocal_noises", "show_skipped_fillers"}:
+        from voice_service import save_voice_settings
+        if k == "tts_engine":
+            v_low = v_str.lower()
+            if v_low not in {"auto", "openai", "gemini", "groq", "cartesia", "elevenlabs", "deepgram", "system"}:
+                return False, f"Unsupported tts_engine '{v_str}'."
+            save_voice_settings({"tts_engine": v_low}, config_path=config_path)
+            return True, f"Saved tts_engine = {v_low}"
+        if k == "speech_speed":
+            try:
+                sp = max(0.7, min(1.4, float(v_str)))
+            except (TypeError, ValueError):
+                return False, f"Invalid speech_speed '{v_str}'."
+            save_voice_settings({"speech_speed": sp}, config_path=config_path)
+            return True, f"Saved speech_speed = {sp:.2f}x"
+        if k == "volume_percent":
+            try:
+                vol = max(0, min(100, int(float(v_str))))
+            except (TypeError, ValueError):
+                return False, f"Invalid volume_percent '{v_str}'."
+            save_voice_settings({"volume_percent": vol}, config_path=config_path)
+            return True, f"Saved volume_percent = {vol}%"
+        bval = _strict_bool(value)
+        if bval is None:
+            return False, f"Invalid boolean value '{v_str}' for {k} (use true/false)."
+        save_voice_settings({k: bval}, config_path=config_path)
+        return True, f"Saved {k} = {bval}"
+    if k in {"enter_to_send", "spellcheck_enabled"}:
+        bval = _strict_bool(value)
+        if bval is None:
+            return False, f"Invalid boolean value '{v_str}' for {k} (use true/false)."
+        save_ui_settings({k: bval}, config_path=config_path)
+        return True, f"Saved {k} = {bval}"
+    return False, f"Setting '{key}' is not in the safe allowlist."
 

@@ -1093,17 +1093,18 @@ def load_voice_settings(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
             merged["volume_percent"] = max(0, min(100, int(raw["volume_percent"])))
         except (TypeError, ValueError):
             pass
+    from palace_config import _coerce_safe_bool as _sb_v
     if "barge_in_enabled" in raw:
-        merged["barge_in_enabled"] = bool(raw["barge_in_enabled"])
+        merged["barge_in_enabled"] = _sb_v(raw["barge_in_enabled"], True)
     if "interruption_sensitivity" in raw:
         try:
             merged["interruption_sensitivity"] = max(0, min(100, int(raw["interruption_sensitivity"])))
         except (TypeError, ValueError):
             pass
     if "ignore_vocal_noises" in raw:
-        merged["ignore_vocal_noises"] = bool(raw["ignore_vocal_noises"])
+        merged["ignore_vocal_noises"] = _sb_v(raw["ignore_vocal_noises"], True)
     if "highlight_spoken_fillers" in raw:
-        merged["highlight_spoken_fillers"] = bool(raw["highlight_spoken_fillers"])
+        merged["highlight_spoken_fillers"] = _sb_v(raw["highlight_spoken_fillers"], True)
     if isinstance(raw.get("physical_noises_list"), str) and raw["physical_noises_list"].strip():
         merged["physical_noises_list"] = format_quoted_phrase_list(raw["physical_noises_list"])[:2400]
     else:
@@ -1484,9 +1485,18 @@ def save_voice_settings(
     current["custom_style_prompt"] = str(current.get("custom_style_prompt") or "").strip()[:280]
     current["speech_speed"] = _clamp_speed(current.get("speech_speed", 1.0))
 
-    current["mic_gain_percent"] = max(50, min(400, int(current.get("mic_gain_percent", 150))))
-    current["silence_timeout_ms"] = max(700, min(4000, int(current.get("silence_timeout_ms", 1500))))
-    current["volume_percent"] = max(0, min(100, int(current.get("volume_percent", 100))))
+    try:
+        current["mic_gain_percent"] = max(50, min(400, int(current.get("mic_gain_percent", 150))))
+    except (TypeError, ValueError):
+        current["mic_gain_percent"] = 150
+    try:
+        current["silence_timeout_ms"] = max(700, min(4000, int(current.get("silence_timeout_ms", 1500))))
+    except (TypeError, ValueError):
+        current["silence_timeout_ms"] = 1500
+    try:
+        current["volume_percent"] = max(0, min(100, int(current.get("volume_percent", 100))))
+    except (TypeError, ValueError):
+        current["volume_percent"] = 100
     current["barge_in_enabled"] = bool(current.get("barge_in_enabled", True))
     try:
         current["interruption_sensitivity"] = max(0, min(100, int(current.get("interruption_sensitivity", 35))))
@@ -1524,9 +1534,13 @@ def save_voice_settings(
     current["voice_avatar_always_on_top"] = bool(current.get("voice_avatar_always_on_top", False))
     current["voice_avatar_show_activity"] = bool(current.get("voice_avatar_show_activity", True))
     _cur_avp = str(current.get("active_voice_profile") or "single_standard_gemini").strip() or "single_standard_gemini"
-    if _cur_avp in {"light_fast", "moderate_chat", "rocket_scientist", "moderate_unlimited"}:
-        _cur_avp = "single_budget_gpt55" if _cur_avp == "light_fast" else ("single_standard_gpt" if _cur_avp == "rocket_scientist" else "single_standard_gemini")
-    current["active_voice_profile"] = _cur_avp
+    _legacy_vp_map = {
+        "light_fast": "single_budget_gpt55",
+        "moderate_chat": "single_standard_gemini",
+        "rocket_scientist": "single_standard_gpt",
+        "moderate_unlimited": "single_standard_gemini",
+    }
+    current["active_voice_profile"] = _legacy_vp_map.get(_cur_avp, _cur_avp)
     current["active_voice_squad"] = str(current.get("active_voice_squad") or "openrouter_demo").strip() or "openrouter_demo"
     try:
         min_t = max(1, min(6, int(current.get("voice_min_thinking_tick", 3))))

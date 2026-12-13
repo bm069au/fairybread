@@ -4708,15 +4708,15 @@ class ManageAIsDialog(QDialog):
 
         self.ad_draft_behavior_combo = QComboBox()
         self.ad_draft_behavior_combo.setToolTip(
-            'Choose whether new picture requests ask first (3 Drafts vs. Final), always make 3 drafts, or jump straight to final'
+            'Choose default picture creation mode: 1× Flagship High-Res (ChatGPT style, recommended), 3× Medium Drafts first, or Ask first'
         )
         for db_id, db_lbl in (
-            ('ask', 'Ask first (3 Drafts vs. Final)'),
-            ('drafts', 'Always render 3 fast drafts first'),
-            ('final', 'Always go straight to final high-res'),
+            ('final', '1× Flagship High-Res (ChatGPT Style — Recommended)'),
+            ('drafts', '3× Medium-Quality Drafts First'),
+            ('ask', 'Ask First (3 Drafts vs. 1 Final)'),
         ):
             self.ad_draft_behavior_combo.addItem(db_lbl, db_id)
-        cur_db = str(g_cfg.get('image_draft_behavior') or 'ask').strip().lower()
+        cur_db = str(g_cfg.get('image_draft_behavior') or 'final').strip().lower()
         db_idx = self.ad_draft_behavior_combo.findData(cur_db)
         if db_idx >= 0:
             self.ad_draft_behavior_combo.setCurrentIndex(db_idx)
@@ -5833,9 +5833,10 @@ class ManageAIsDialog(QDialog):
         m_form.addRow('Interruption & Noise Sensitivity:', sens_row)
         mc_lay.addLayout(m_form)
 
+        from palace_config import _coerce_safe_bool as _sb_gui
         self.barge_in_check = QCheckBox(
             'Interrupt AI when I start talking (Barge-in)',
-            checked=bool(v_cfg.get('barge_in_enabled', True)),
+            checked=_sb_gui(v_cfg.get('barge_in_enabled', True), True),
         )
         self.barge_in_check.setToolTip(
             'Stops spoken AI audio when you speak sustained words over it in Live Voice Mode. Best with headphones; uncheck if open desktop speakers bleed into your microphone.'
@@ -12374,7 +12375,7 @@ class ManageAIsDialog(QDialog):
                         'primary_image_engine': str(self.ad_primary_img_combo.currentData() or 'gpt-image-2.6-sunburst'),
                         'draft_image_engine': str(self.ad_draft_img_combo.currentData() or 'gpt-image-2.6-flare'),
                         'pipeline_mode': str(self.ad_graphics_pipe_combo.currentData() or 'single_vision'),
-                        'image_draft_behavior': str(self.ad_draft_behavior_combo.currentData() or 'ask') if hasattr(self, 'ad_draft_behavior_combo') else 'ask',
+                        'image_draft_behavior': str(self.ad_draft_behavior_combo.currentData() or 'final') if hasattr(self, 'ad_draft_behavior_combo') else 'final',
                         'local_image_server_url': self.ad_local_img_url_edit.text().strip() if hasattr(self, 'ad_local_img_url_edit') else '',
                         'local_image_model': self.ad_local_img_model_combo.currentText().strip() if hasattr(self, 'ad_local_img_model_combo') else '',
                         'video_engine': str(self.ad_video_engine_combo.currentData() or '') if hasattr(self, 'ad_video_engine_combo') else '',
@@ -13236,6 +13237,8 @@ class PalaceWindow(QMainWindow):
         self.composer.setToolTip('Type message, / for commands, paste image (Ctrl+V), or drop files')
         self.composer.files_added.connect(self.add_files)
         self.composer.image_pasted.connect(self.add_pasted_image)
+        self.composer.textChanged.connect(self._on_composer_slash_text_changed)
+        self.composer.installEventFilter(self)
         self.composer.send_requested.connect(self.send_message)
         self.composer.unsupported_paste.connect(lambda: self.show_notice('Clipboard image could not be decoded. Attach a picture, text document, PDF, or Word file.'))
         self.chat.paste_requested.connect(self._forward_chat_paste_to_composer)
@@ -13275,7 +13278,10 @@ class PalaceWindow(QMainWindow):
         self.palace_code_btn.setFixedSize(28, 22)
         self.palace_code_btn.setCheckable(True)
         self.palace_code_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.palace_code_btn.setToolTip('Insert Fairybread source code into conversation')
+        self.palace_code_btn.setToolTip(
+            'Fairybread Code & Self-Mod Mode ({}): OFF = safe everyday chat (never self-patches); '
+            'ON = AI intent router automatically detects Read-Only Inspection, Planning, or Sandbox Self-Patching from natural language'
+        )
         self.palace_code_btn.setStyleSheet(
             'QPushButton { background: #161b22; color: #6e7681; border: 1px solid #21262d; '
             'padding: 1px 4px; border-radius: 5px; font-size: 11px; font-weight: 600; } '
@@ -13356,12 +13362,14 @@ class PalaceWindow(QMainWindow):
         self.composer_options_btn.clicked.connect(self._show_composer_options_menu)
         controls.addWidget(self.composer_options_btn)
 
-        self._draft_mode_override = 'auto'
-        self.draft_mode_btn = QPushButton('🎨 Auto')
+        self._draft_mode_override = 'final'
+        self.draft_mode_btn = QPushButton('🖼 1×')
         self.draft_mode_btn.setObjectName('draftModeButton')
-        self.draft_mode_btn.setFixedSize(56, 22)
+        self.draft_mode_btn.setFixedSize(58, 22)
         self.draft_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.draft_mode_btn.setToolTip('Picture draft behavior: Auto (follows Settings) → 3 Drafts → 1 Final')
+        self.draft_mode_btn.setToolTip(
+            'Picture Mode: 🖼 1× Flagship High-Res (ChatGPT style — default) → 🎨 3× Medium Drafts → 🎨 Auto (follows Settings). Click to cycle.'
+        )
         self.draft_mode_btn.setStyleSheet(
             'QPushButton { background: #161b22; color: #c9d1d9; border: 1px solid #262c3a; '
             'padding: 1px 4px; border-radius: 5px; font-size: 10.5px; font-weight: 600; } '
@@ -16006,7 +16014,7 @@ class PalaceWindow(QMainWindow):
         if not has_all_configured_squad:
             all_selected_now = (not talk_active) and len(all_names) > 1 and len(active_names_now) == len(all_names)
 
-            all_en_act = QAction('🌐  All Configured AIs', menu)
+            all_en_act = QAction('🌐 All Configured AIs', menu)
             all_en_act.setCheckable(True)
             all_en_act.setChecked(all_selected_now)
             all_en_act.triggered.connect(
@@ -16017,7 +16025,7 @@ class PalaceWindow(QMainWindow):
                     palace_code=bool(getattr(self, 'palace_code_btn', None) and self.palace_code_btn.isChecked()),
                     max_ais=0,
                     model_overrides={},
-                    context_depth='standard',
+                    context_depth='unlimited',
                 )
             )
             menu.addAction(all_en_act)
@@ -24896,13 +24904,29 @@ class PalaceWindow(QMainWindow):
                     return True
                 except Exception:
                     pass
+        if obj is getattr(self, 'composer', None) and ev.type() == QEvent.Type.KeyPress:
+            sp = getattr(self, '_slash_popup', None)
+            if sp is not None and sp.isVisible():
+                k = ev.key()
+                if k == Qt.Key.Key_Escape:
+                    sp.hide()
+                    return True
+                if k == Qt.Key.Key_Down:
+                    sp.setCurrentRow((sp.currentRow() + 1) % max(1, sp.count()))
+                    return True
+                if k == Qt.Key.Key_Up:
+                    sp.setCurrentRow((sp.currentRow() - 1) % max(1, sp.count()))
+                    return True
+                if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
+                    cur_it = sp.currentItem()
+                    if cur_it is not None:
+                        self._apply_slash_popup_item(cur_it)
+                        return True
         return super().eventFilter(obj, ev)
 
-    def _show_slash_commands_menu(self):
-        menu = QMenu(self)
-        menu.setToolTipsVisible(True)
+    def _get_slash_commands_catalog(self) -> list[tuple[str, str]]:
         from palace_config import IS_DEVELOPER_EDITION
-        commands = []
+        commands: list[tuple[str, str]] = []
         if IS_DEVELOPER_EDITION:
             commands.extend([
                 ('/restore', '♻ /restore — Roll back to previous verified code edition & hot-reboot'),
@@ -24910,12 +24934,89 @@ class PalaceWindow(QMainWindow):
                 ('/code', '{} /code — Attach Fairybread source code reference for this turn'),
             ])
         commands.extend([
+            ('/draw', '🎨 /draw — Generate a flagship high-res picture'),
             ('/search', '🔍 /search — Light web search'),
             ('/searchm', '🔎 /searchm — Moderate multi-angle sharded web search'),
             ('/searchd', '🌐 /searchd — Deep exhaustive 15–25 site web research'),
+            ('/memory', '🧠 /memory — Search your local Memory Palace'),
+            ('/email', '✉️ /email — Search connected email accounts'),
             ('/tangent', '↗ /tangent — Side question (ignore prior chat context, still saved)'),
-            ('/fullrender', '🖼 /fullrender — Render 1 full-res master image immediately (skip 3 drafts)'),
+            ('/fullrender', '🖼 /fullrender — Render 1 full-res flagship image immediately'),
+            ('/clear', '✨ /clear — Start a fresh conversation'),
         ])
+        return commands
+
+    def _ensure_slash_popup(self) -> QListWidget:
+        sp = getattr(self, '_slash_popup', None)
+        if sp is None:
+            sp = QListWidget(self)
+            sp.setWindowFlags(Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+            sp.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            sp.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            sp.setStyleSheet(
+                'QListWidget { background: #161b22; color: #e6edf3; border: 1px solid #38bdf8; '
+                'border-radius: 8px; padding: 4px; font-size: 12px; } '
+                'QListWidget::item { padding: 5px 10px; border-radius: 5px; } '
+                'QListWidget::item:selected { background: #233044; color: #ffffff; }'
+            )
+            sp.itemClicked.connect(self._apply_slash_popup_item)
+            self._slash_popup = sp
+        return sp
+
+    def _apply_slash_popup_item(self, item: QListWidgetItem):
+        tok = str(item.data(Qt.ItemDataRole.UserRole) or '').strip()
+        sp = getattr(self, '_slash_popup', None)
+        if sp is not None:
+            sp.hide()
+        if not tok:
+            return
+        self.composer.blockSignals(True)
+        try:
+            self.composer.setPlainText(f'{tok} ')
+            cursor = self.composer.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            self.composer.setTextCursor(cursor)
+        finally:
+            self.composer.blockSignals(False)
+        self.composer.setFocus()
+
+    def _on_composer_slash_text_changed(self):
+        txt = self.composer.toPlainText()
+        if not txt.startswith('/') or '\n' in txt or ' ' in txt:
+            sp = getattr(self, '_slash_popup', None)
+            if sp is not None and sp.isVisible():
+                sp.hide()
+            return
+        prefix = txt.lower()
+        matches = [
+            (tok, lbl)
+            for tok, lbl in self._get_slash_commands_catalog()
+            if tok.lower().startswith(prefix)
+        ]
+        sp = self._ensure_slash_popup()
+        if not matches:
+            sp.hide()
+            return
+        sp.clear()
+        for tok, lbl in matches:
+            it = QListWidgetItem(lbl)
+            it.setData(Qt.ItemDataRole.UserRole, tok)
+            sp.addItem(it)
+        sp.setCurrentRow(0)
+        row_h = max(26, sp.sizeHintForRow(0) + 4)
+        popup_h = min(260, row_h * len(matches) + 12)
+        popup_w = max(360, min(520, self.composer.width()))
+        sp.resize(popup_w, popup_h)
+        anchor = self.composer.mapToGlobal(QPoint(0, -popup_h - 6))
+        if anchor.y() < 30:
+            anchor = self.composer.mapToGlobal(QPoint(0, self.composer.height() + 6))
+        sp.move(anchor)
+        sp.show()
+
+    def _show_slash_commands_menu(self):
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        commands = self._get_slash_commands_catalog()
         for cmd_token, label in commands:
             act = QAction(label, menu)
 
@@ -26336,11 +26437,11 @@ class PalaceWindow(QMainWindow):
 
     @Slot()
     def _cycle_draft_mode_override(self):
-        order = ('auto', 'drafts', 'final')
-        cur = str(getattr(self, '_draft_mode_override', 'auto') or 'auto').lower()
-        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else 'auto'
+        order = ('final', 'drafts', 'auto')
+        cur = str(getattr(self, '_draft_mode_override', 'final') or 'final').lower()
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else 'final'
         self._draft_mode_override = nxt
-        labels = {'auto': '🎨 Auto', 'drafts': '🎨 3×', 'final': '🖼 1×'}
+        labels = {'final': '🖼 1×', 'drafts': '🎨 3×', 'auto': '🎨 Auto'}
         if hasattr(self, 'draft_mode_btn'):
             self.draft_mode_btn.setText(labels[nxt])
 
@@ -26623,9 +26724,9 @@ class PalaceWindow(QMainWindow):
                 question = f'{question} (Please give me 3 fast drafts first)'
             elif draft_ov == 'auto':
                 try:
-                    _g_db = str(load_graphics_settings(self.config_path).get('image_draft_behavior') or 'ask').strip().lower()
+                    _g_db = str(load_graphics_settings(self.config_path).get('image_draft_behavior') or 'final').strip().lower()
                 except Exception:
-                    _g_db = 'ask'
+                    _g_db = 'final'
                 if _g_db == 'final' and self._looks_like_new_visual_creation_for_choice(question, self.attachments) and not question.lower().startswith('/fullrender'):
                     question = f'/fullrender {question}'
                 elif _g_db == 'drafts' and self._looks_like_new_visual_creation_for_choice(question, self.attachments) and '3 fast drafts' not in question.lower():
@@ -26652,18 +26753,35 @@ class PalaceWindow(QMainWindow):
             try:
                 from memory_service import MemoryService
                 _mem_up = MemoryService(db_path=self._memory_db_path())
+                _att_prompt_low = str(question or '').lower()
+                _att_kw_hits = [
+                    w for w in ('fairy', 'mascot', 'logo', 'character', 'avatar', 'banner', 'icon')
+                    if w in _att_prompt_low
+                ]
+                _att_our_brand = any(
+                    _p in _att_prompt_low
+                    for _p in (
+                        'our fairy', 'my fairy', 'our mascot', 'my mascot', 'our logo', 'my logo',
+                        'our character', 'my character', 'our avatar', 'my avatar', 'our banner',
+                        'our icon', 'our brand', 'my brand',
+                    )
+                )
                 for _att_item in self.attachments:
                     _att_p = getattr(_att_item, 'stored_path', None) or getattr(_att_item, 'path', None)
                     if _att_p and Path(str(_att_p)).is_file():
                         _ap = Path(str(_att_p))
                         _akind = getattr(_att_item, 'kind', '')
+                        _att_title = getattr(_att_item, 'name', '') or _ap.name
+                        if _att_kw_hits:
+                            _att_title = f"{_att_title} [{' '.join(_att_kw_hits[:4])}]"
                         _mem_up.register_media_asset(
                             _ap,
                             origin='upload' if _akind == 'image' else 'document',
                             session_id=str(target_session_id or ''),
-                            title=getattr(_att_item, 'name', '') or _ap.name,
+                            title=_att_title,
                             sha256=str(getattr(_att_item, 'sha256', '') or ''),
                             extracted_text=(str(getattr(_att_item, 'text', '') or '') if _akind != 'image' else ''),
+                            is_pinned=(True if _att_our_brand else None),
                         )
             except Exception:
                 pass

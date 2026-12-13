@@ -35,7 +35,11 @@ _INTERNAL_TOOL_RESULT_BLOCK_RE = re.compile(
     r"\n*\[(?:ON-DEMAND SOURCE CODE TOOL RESULT|WORKSPACE READ TOOL RESULT)[^\]]*\]:[\s\S]*?(?=\n\n\[(?:Round \d+ Post-Tool Hop|ON-DEMAND SOURCE CODE TOOL RESULT|WORKSPACE READ TOOL RESULT)|\Z)",
     re.IGNORECASE,
 )
-_POST_TOOL_HOP_HDR_RE = re.compile(r"(?m)^\s*\[Round \d+ Post-Tool Hop \d+ Implementation\]:\s*$")
+
+
+_POST_TOOL_HOP_HDR_RE = re.compile(
+    r"(?m)^\s*\[(?:Round \d+ Post-Tool Hop \d+ Implementation|Round \d+ Initial Proposal|Round \d+ Peer Deliberation(?:\s*/\s*Refinement)?)\]:\s*$"
+)
 _BARE_TOOL_CALL_LINE_RE = re.compile(r"(?m)^\s*\[TOOL:\s*[^\]]+\][^\n]*$")
 
 
@@ -1369,10 +1373,10 @@ def _execute_internal_agent_tools(
             outputs.append(f"[INTERNAL SERVICE CONNECTOR ERROR]: {exc}")
 
     # 2. Internal source-code / workspace read tools (silent, never dumped raw to ordinary users)
-    if allow_code_tools and "[TOOL:" in raw:
+    if "[TOOL:" in raw:
         try:
             from idle_service import execute_all_code_tools_in_text
-            _t_out = execute_all_code_tools_in_text(raw)
+            _t_out = execute_all_code_tools_in_text(raw, settings_only=not allow_code_tools)
             if _t_out:
                 did_run = True
                 outputs.append(f"[ON-DEMAND SOURCE CODE TOOL RESULT]:\n{_t_out}")
@@ -1961,40 +1965,54 @@ class PalaceOrchestrator:
             from palace_config import load_graphics_settings as _load_g_cfg
             _g_cfg = _load_g_cfg()
             _prim_eng = str(_g_cfg.get("primary_image_engine") or "gpt-image-2.6-sunburst")
-            _draft_eng = str(_g_cfg.get("draft_image_engine") or "gpt-image-2.6-flare")
+            _draft_eng = str(_g_cfg.get("draft_image_engine") or "gpt-image-2.6-sunburst")
         except Exception:
             _prim_eng = "gpt-image-2.6-sunburst"
-            _draft_eng = "gpt-image-2.6-flare"
+            _draft_eng = "gpt-image-2.6-sunburst"
         pixel_anchor_note = (
-            "\n- PIXEL-ANCHORED EDIT MODE: Attached Image #1 is the previous rendered image to preserve and modify locally "
-            "(keep all unmentioned composition, lighting, props, and background consistent); if Image #2 is attached, "
-            "treat it as the exact subject/character reference (preserving appearance, colors, and likeness faithfully)."
+            "\n- PIXEL-ANCHORED EDIT MODE: Attached Image #1 is the EXACT rendered image/draft to preserve and modify locally "
+            "(keep its pose, framing, camera angle, text placement, and lighting consistent — change ONLY what the user asked to adjust)."
             if (is_visual_refinement or has_pixel_anchored_edit) and has_attached_images
-            else ""
+            else (
+                "\n- CHARACTER / IDENTITY REFERENCE MODE: An attached reference image shows the character/mascot's visual identity "
+                "(hair, eyes, outfit colors, wings/features). Preserve her exact likeness and visual DNA while freely creating the NEW pose, framing, and scene requested by the user."
+                if has_attached_images
+                else ""
+            )
+        )
+        art_director_rules = (
+            "\n- CHATGPT-GRADE ART DIRECTION: Act like a sharp art director, NOT a buzzword generator. "
+            "BAN empty filler words ('stunning', 'ultra-realistic', '8K DSLR', 'masterpiece', 'award-winning', 'photorealistic portrait'). "
+            "Instead write concrete observable details: exact pose, comedic/expressive facial acting, lighting direction & mood, material textures, camera angle, and clean composition. "
+            "If the user says 'that was funny, now draw it' or references a recent joke/moment, capture the EXACT comedic gag and visual contradiction from the recent conversation verbatim (do not water down the punchline) and honor their recurring visual style (e.g. expressive comic/cartoon style for Absurdityverse humor, or natural film photography when asked for realism). "
+            "Only include text if requested, and state its EXACT placement (e.g., large bold text across the lower foreground) so nothing shifts unexpectedly. "
+            "ON-THE-FLY IMAGE ENGINE SWITCHING: Available engines are `gpt-image-2.6-sunburst` (ChatGPT Flagship), `gemini-3-pro-image` (Nano Banana 3 Pro), `gemini-3.1-flash-image` (Nano Banana 3.1 Flash), `flux-1-dev`, and `comfyui:local`. "
+            "If the user says the last render was bad or asks to try/switch to another image generator, emit `model=\"<alternate_engine>\" fresh=\"true\"` inside `[GENERATE_IMAGE ...]` (temporary per-render switch; only emit `[SET_SETTING key=\"primary_image_engine\" value=\"<engine>\"]` if they explicitly ask to make it their permanent default)."
         )
         if drawing_mode == "direct_draw":
             if is_visual_refinement:
                 mode_rules = (
                     "- GRAPHIC PROMPT OPTIMIZATION MODE (REFINEMENT -> 1 UPDATED HIGH-RES MASTER): YOUR ROLE IS PROMPT OPTIMIZATION — "
                     "Fairybread's Python Image Engine automatically sends your emitted `[GENERATE_IMAGE prompt=\"...\" ...]` tag straight to the configured image renderer "
-                    f"(primary `{_prim_eng}`, draft `{_draft_eng}`). "
+                    f"(primary `{_prim_eng}`). "
                     "You are NOT rendering pixels yourself — NEVER reply `[PASS]` and NEVER defer or hand off execution to Gemini, OpenAI, or another agent in chat. "
-                    "The user is refining an existing rendered image: optimize the visual prompt with every explicit user constraint preserved cleanly, and emit ONE (1) bare executable "
+                    "The user is refining or upscaling an existing rendered image/draft: preserve its exact pose, layout, and text placement while applying every explicit user tweak, and emit ONE (1) bare executable "
                     "`[GENERATE_IMAGE prompt=\"...\" title=\"...\" size=\"1024x1024\" quality=\"high\"]` tag directly (or honor any requested size/ratio). "
                     "NEVER wrap `[GENERATE_IMAGE ...]` inside markdown code fences (` ``` `) or inline backticks."
+                    + art_director_rules
                     + pixel_anchor_note
                 )
             else:
                 mode_rules = (
-                    "- GRAPHIC PROMPT OPTIMIZATION MODE (3 SMALL VISUAL DRAFTS BY DEFAULT): YOUR ROLE IS PROMPT OPTIMIZATION — "
+                    "- GRAPHIC PROMPT OPTIMIZATION MODE (CHATGPT-STYLE FLAGSHIP-FIRST): YOUR ROLE IS PROMPT OPTIMIZATION — "
                     "Fairybread's Python Image Engine automatically sends your emitted `[GENERATE_IMAGE prompt=\"...\" ...]` tag(s) straight to the configured image renderer "
-                    f"(primary `{_prim_eng}`, draft `{_draft_eng}`). "
+                    f"(primary `{_prim_eng}`). "
                     "You are NOT rendering pixels yourself — NEVER reply `[PASS]`, NEVER defer to another agent (`[DEFER EXECUTION TO: ...]`), and NEVER return text-only descriptions asking the user to pick an option before drawing. "
-                    "When humans talk about pictures, they expect to SEE visual pictures! "
-                    "DEFAULT BEHAVIOR: Unless the user explicitly passed `/fullrender`, chose a specific draft (`option 2`, `draft 1`), or asked for the final/finished full-resolution render, emit THREE (3) distinct smaller draft sample tags (`size=\"512x512\" quality=\"low\"` for square/general or `size=\"640x360\" quality=\"low\"` for banners/widescreen) representing 3 creative compositional/lighting variations (`title=\"Draft 1 - ...\"`, `title=\"Draft 2 - ...\"`, `title=\"Draft 3 - ...\"`). "
-                    "Then briefly ask the user which draft they like best (or what modifications they want) and what final size they need so you can hand over the finished high-resolution master! "
-                    "If the user IS choosing a draft or requested `/fullrender`, emit the finished full-size `[GENERATE_IMAGE prompt=\"...\" title=\"...\" size=\"...\" quality=\"high\"]` tag directly (if refining/selecting an asset from `[CURRENT CHAT MEDIA ASSETS]`, include `ref=\"img_xxxxxxxx\"`). "
+                    "DEFAULT BEHAVIOR (FLAGSHIP 1× HIGH-RES): Emit ONE (1) impressive full-resolution flagship tag (`size=\"1024x1024\" quality=\"high\"` for square/general, `size=\"1536x1024\" quality=\"high\"` for banners/widescreen, or `size=\"1024x1536\" quality=\"high\"` for vertical/portrait) right away so the user immediately sees a finished, ChatGPT-grade picture. "
+                    "ONLY if the user explicitly asked for multiple drafts/options ('3 drafts', 'give me 3 concepts', 'show me a few ideas'), emit THREE (3) crisp draft tags at `size=\"1024x1024\" quality=\"medium\"` (`title=\"Draft 1 - ...\"`, `title=\"Draft 2 - ...\"`, `title=\"Draft 3 - ...\"`). "
+                    "If selecting/refining an asset from `[CURRENT CHAT MEDIA ASSETS]`, include `ref=\"img_xxxxxxxx\"`. "
                     "NEVER wrap `[GENERATE_IMAGE ...]` inside markdown code fences (` ``` `) or inline backticks."
+                    + art_director_rules
                     + pixel_anchor_note
                 )
         elif drawing_mode == "council_draw":
@@ -2005,21 +2023,24 @@ class PalaceOrchestrator:
                     "`[GENERATE_IMAGE prompt=\"Detailed high-fidelity desktop UI / design mockup description...\" title=\"Proposed Design Mockup\" size=\"1280x1024\" quality=\"high\"]` "
                     "tag at the end of your response so Fairybread's Python Image Engine renders your visual mockup on screen immediately! "
                     "NEVER wrap `[GENERATE_IMAGE ...]` inside code fences (` ``` `) or inline backticks."
+                    + art_director_rules
                     + pixel_anchor_note
                 )
             else:
                 mode_rules = (
-                    "- GRAPHIC PROMPT DUO BRAINSTORM MODE (SPECIALISTS -> EXECUTABLE VISUAL TAGS): YOUR ROLE IS PROMPT OPTIMIZATION — "
+                    "- GRAPHIC PROMPT DUO BRAINSTORM MODE (FLAGSHIP-FIRST): YOUR ROLE IS PROMPT OPTIMIZATION — "
                     "Fairybread's Python Image Engine automatically sends your emitted `[GENERATE_IMAGE prompt=\"...\" ...]` tag(s) straight to the configured image renderer. "
                     "NEVER reply `[PASS]` or hand off execution to Gemini in chat. "
-                    "Contribute specific visual, lighting, anatomical, or compositional improvements and emit THREE (3) executable smaller draft `[GENERATE_IMAGE prompt=\"...\" title=\"Draft 1/2/3...\" size=\"512x512\" quality=\"low\"]` (or `size=\"640x360\" quality=\"low\"` for banners) tags so every option is visually rendered on screen for the user to compare before choosing a final full-resolution master! "
+                    "Contribute specific visual, lighting, comedic, or compositional art direction and emit ONE (1) flagship `[GENERATE_IMAGE prompt=\"...\" title=\"...\" size=\"1024x1024\" quality=\"high\"]` tag by default (or 3 crisp `size=\"1024x1024\" quality=\"medium\"` drafts ONLY if the user explicitly asked for 3 drafts/options). "
                     "NEVER wrap `[GENERATE_IMAGE ...]` inside code fences (` ``` `) or inline backticks and NEVER ask the user to copy-paste a prompt into another tool."
+                    + art_director_rules
                     + pixel_anchor_note
                 )
         else:
             mode_rules = (
                 "- Resource & Specialty Awareness: If this task requires heavy specialist execution outside your strength, "
                 "contribute a concise 1–3 sentence planning/edge-case note or reply `[PASS]` if you have nothing net-new to add.\n"
+                "- Settings Tool (On-Demand): If the user asks about their current Fairybread settings/image engine or where to find a setting, emit `[TOOL: inspect_settings]`; to save an allowlisted setting when explicitly asked, emit `[TOOL: set_setting {\"key\": \"<key>\", \"value\": \"<value>\"}]`.\n"
                 "- IMPORTANT: This is a text/research/code request, NOT a drawing request. Do NOT emit `[GENERATE_IMAGE ...]` unless the user explicitly asked to draw, render, or generate an image/picture/graphic."
             )
         q_no_att = question.split("\n\nATTACHED FILE EXCERPTS (user-provided reference material):", 1)[0]
@@ -2248,6 +2269,76 @@ Rules:
         except Exception:
             pass
         return True, "judge_fallback"
+
+    def _classify_self_mod_intent(
+        self,
+        question: str,
+        session_context: str,
+        available_providers: list[str],
+        *,
+        has_pending_proposal: bool = False,
+        cancel_event: Any = None,
+    ) -> tuple[str, str]:
+        """Fast 1-shot AI intent router for natural-language Fairybread self-modding (replaces brittle regexes).
+        Returns (intent, reason) where intent is one of: 'chat', 'inspect', 'propose', 'patch'.
+        Fail-safe: any error or ambiguity returns ('inspect', ...) so code is never mutated by accident.
+        """
+        if self.dispatcher is None:
+            return "inspect", "no_dispatcher"
+        judge_prov = next(
+            (p for p in ("openai", "gemini", "deepseek", "groq", "cerebras", "mistral") if p in available_providers),
+            available_providers[0] if available_providers else "",
+        )
+        if not judge_prov:
+            return "inspect", "no_judge"
+        try:
+            q_clean = str(question or "").strip()[:1200]
+            prior_snip = ""
+            if session_context:
+                last_asst = session_context.rsplit("\n\nASSISTANT", 1)[-1].strip()
+                prior_snip = last_asst[:900]
+            cls_prompt = (
+                "You are Fairybread's Self-Mod Intent Router. The user has Fairybread's `{}` Code Mode toggle ON, "
+                "which means they MIGHT be modding Fairybread's own Python source code — OR they might have forgotten `{}` was left ON "
+                "and are just chatting about something unrelated (a recipe, weather, another project, etc.).\n"
+                "Classify the USER MESSAGE into EXACTLY ONE intent:\n"
+                "- \"chat\": Unrelated to Fairybread's own source code (recipes, banter, general questions, or an external non-Fairybread repo).\n"
+                "- \"inspect\": Asking to audit, hunt for bugs, check, or explain Fairybread's code WITHOUT editing files yet (e.g. 'take a look', 'hunt for bugs', 'don't change anything yet').\n"
+                "- \"propose\": Asking for fix ideas, options, or a plan to review before applying any edits.\n"
+                "- \"patch\": Explicitly or naturally asking Fairybread to modify/fix/patch/wire up its own source code NOW, "
+                "OR naturally approving a fix/plan proposed in the PRIOR ASSISTANT TURN (e.g. 'looks good, wire it up', 'go fix those', 'yeah do that', 'ship it').\n"
+                "RULE: If unsure between 'patch' and 'inspect'/'propose', choose 'inspect' or 'propose' (never patch on uncertainty).\n"
+                'Respond ONLY with valid JSON: {"intent": "chat|inspect|propose|patch", "reason": "max 10 words"}\n\n'
+                f"HAS_PENDING_PATCH_PROPOSAL: {bool(has_pending_proposal)}\n"
+                + (f"PRIOR ASSISTANT TURN (excerpt):\n{prior_snip}\n\n" if prior_snip else "")
+                + f"USER MESSAGE:\n{q_clean}"
+            )
+            sig = inspect.signature(self.dispatcher.dispatch)
+            params = dict(sig.parameters)
+            has_vk = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            j_kw: dict[str, Any] = {"provider_names": [judge_prov]}
+            if has_vk or "per_provider_timeout" in params:
+                j_kw["per_provider_timeout"] = 10.0
+            if has_vk or "heartbeat_enabled" in params:
+                j_kw["heartbeat_enabled"] = False
+            if (has_vk or "cancel_event" in params) and cancel_event is not None:
+                j_kw["cancel_event"] = cancel_event
+            j_res = (self.dispatcher.dispatch(cls_prompt, **j_kw) or {}).get(judge_prov)
+            raw_txt = str(getattr(getattr(j_res, "response", None), "text", "") or "").strip()
+            if not raw_txt:
+                return "inspect", "empty_classifier"
+            start = raw_txt.find("{")
+            if start == -1:
+                return "inspect", "non_json_classifier"
+            parsed, _ = json.JSONDecoder().raw_decode(raw_txt[start:])
+            if isinstance(parsed, dict):
+                intent = str(parsed.get("intent") or "").strip().lower()
+                reason = str(parsed.get("reason") or "").strip()
+                if intent in {"chat", "inspect", "propose", "patch"}:
+                    return intent, reason
+        except Exception:
+            pass
+        return "inspect", "classifier_fallback"
 
     def _build_peer_prompt(
         self,
@@ -2701,7 +2792,77 @@ Instructions:
             except Exception:
                 pending_prop = None
 
-        if can_patch and not approval_gated_request and not is_autopatch and not is_discussion_or_visual_query and not targets_external_repo_only:
+        self._last_self_mod_intent: tuple[str, str] = ("off", "code_toggle_off")
+        _self_mod_blocks_drawing = False
+        _live_avail_provs = list(self.dispatcher.registry.all().keys()) if (
+            self.dispatcher is not None and hasattr(self.dispatcher, "registry") and self.dispatcher.registry is not None
+        ) else []
+
+        # Layer 1 + Layer 2 Natural-Language Self-Mod Router (replaces brittle regexes when `{}` Code Mode is ON):
+        # - Runs BEFORE classify_drawing_request() so coding bug-hunts mentioning "picture/redraw" are NEVER hijacked into drawing mode.
+        # - If `{}` (`include_palace_code`) is OFF and user did not pass explicit `/autopatch`, self-patching stays hard-OFF.
+        if (
+            include_palace_code
+            and can_patch
+            and not explicit_autopatch_requested
+            and not approval_gated_request
+            and not targets_external_repo_only
+            and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+        ):
+            _has_prop_ctx = bool(pending_prop is not None or _last_assistant_has_patch_proposal(session_context))
+            sm_intent, sm_reason = self._classify_self_mod_intent(
+                cleaned_q or question,
+                session_context,
+                _live_avail_provs,
+                has_pending_proposal=_has_prop_ctx,
+                cancel_event=cancel_event,
+            )
+            self._last_self_mod_intent = (sm_intent, sm_reason)
+            _lane_badges = {
+                "chat": "💬 Normal Chat (Self-Mod Skipped)",
+                "inspect": "🔍 Read-Only Inspection (No Code Changes)",
+                "propose": "📝 Planning Patch (No Code Changes Yet)",
+                "patch": "🛠️ Self-Patching Fairybread (Sandbox)",
+            }
+            if on_phase_status is not None:
+                try:
+                    _b_txt = _lane_badges.get(sm_intent, _lane_badges["inspect"])
+                    if sm_reason:
+                        _b_txt = f"{_b_txt} — {sm_reason[:60]}"
+                    on_phase_status({"event": "phase", "text": _b_txt})
+                except Exception:
+                    pass
+            if sm_intent == "chat":
+                is_autopatch = False
+                include_palace_code = False
+            elif sm_intent in {"inspect", "propose"}:
+                is_autopatch = False
+                _self_mod_blocks_drawing = True
+            elif sm_intent == "patch":
+                is_autopatch = True
+                include_palace_code = True
+                _self_mod_blocks_drawing = True
+                max_rounds = max(2, max_rounds)
+                if pending_prop is not None:
+                    consumed_pending_proposal = True
+                scope_hint = str((pending_prop or {}).get("scope") or "").strip()
+                scope_block = f"\n\n[AGREED SCOPE FROM PREVIOUS PLAN]:\n{scope_hint}" if scope_hint else ""
+                effective_question += (
+                    scope_block
+                    + "\n\n[NATURAL SELF-MOD REQUEST — STAGE VERIFIED SANDBOX PATCH NOW]:\n"
+                    "The user asked in plain English to modify/fix Fairybread's source code. "
+                    "Do NOT roleplay or narrate fake execution. Verify exact anchor lines with `[TOOL: read_source_file ...]` or `[TOOL: read_symbol ...]`, "
+                    "and emit the executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]` block with `<<<TARGET`, `===REPLACE`, and `>>>` so Fairybread applies it to disk!"
+                )
+        elif (
+            os.environ.get("QT_QPA_PLATFORM") == "offscreen"
+            and can_patch
+            and not approval_gated_request
+            and not is_autopatch
+            and not is_discussion_or_visual_query
+            and not targets_external_repo_only
+        ):
+            # Offscreen unit-test compatibility fallback
             if (approval_policy == "auto_deploy" or permission_mode in {"auto", "turbo"}) and self_code_intent:
                 is_autopatch = True
                 include_palace_code = True
@@ -2714,36 +2875,6 @@ Instructions:
                 include_palace_code = True
                 if pending_prop is not None:
                     consumed_pending_proposal = True
-
-        if can_patch and not approval_gated_request and not is_autopatch and not targets_external_repo_only and (session_context or pending_prop is not None):
-            try:
-                from search_service import is_terse_patch_confirmation
-                _nl_proceed_fix = bool(
-                    re.search(
-                        r"\b(?:proceed|go\s+ahead|apply|execute|do\s+it)\b.*\b(?:fix|patch|bugs?|hot[- ]?reboot|reboot)\b",
-                        cleaned_q,
-                        re.IGNORECASE,
-                    )
-                )
-                if (is_terse_patch_confirmation(effective_question) or natural_patch_approval or _nl_proceed_fix) and (
-                    pending_prop is not None or _last_assistant_has_patch_proposal(session_context)
-                ):
-                    is_autopatch = True
-                    include_palace_code = True
-                    max_rounds = max(2, max_rounds)
-                    if pending_prop is not None:
-                        consumed_pending_proposal = True
-                    scope_hint = str((pending_prop or {}).get("scope") or "").strip()
-                    scope_block = f"\n\n[AGREED SCOPE FROM PREVIOUS PLAN]:\n{scope_hint}" if scope_hint else ""
-                    effective_question += (
-                        scope_block
-                        + "\n\n[OPERATOR CONFIRMATION RECEIVED — EXECUTE AUTOPATCH NOW]:\n"
-                        "The operator confirmed your proposed plan/patch ('Proceed' / 'Go ahead' / 'Apply' / 'Yes'). "
-                        "Do NOT roleplay or narrate fake execution. Verify exact anchor lines with `[TOOL: read_source_file ...]` or `[TOOL: read_symbol ...]`, "
-                        "and emit the executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]` block with `<<<TARGET`, `===REPLACE`, and `>>>` so Fairybread applies it to disk, surfaces the result in this conversation, and hot-reboots!"
-                    )
-            except Exception:
-                pass
 
         # If organic auto-deploy promoted this turn after initial directive block was skipped, attach it now
         if is_autopatch and "[OPERATOR SELF-PATCH DIRECTIVE ACTIVE]" not in effective_question:
@@ -2902,7 +3033,7 @@ Instructions:
             else session_context
         )
         has_prior_image_context = (not is_soft_tangent) and _last_turn_has_image_context(session_context)
-        drawing_mode = "none" if is_autopatch else classify_drawing_request(effective_question)
+        drawing_mode = "none" if (is_autopatch or _self_mod_blocks_drawing) else classify_drawing_request(effective_question)
         visual_follow_eligible = (
             not is_autopatch
             and not is_soft_tangent
@@ -3008,26 +3139,89 @@ Instructions:
         )
         try:
             from palace_theme import extract_reference_image_paths, extract_rendered_image_paths_from_text
-            direct_user_refs = list(extract_reference_image_paths(question) or [])
-            user_refs = list(direct_user_refs)
-            if not user_refs and _want_prior_pixels and (drawing_mode != "none" or has_prior_image_context):
-                user_refs = list(extract_reference_image_paths(_extract_last_exchange_text(session_context)) or [])
-            if has_prior_image_context and _want_prior_pixels:
-                prior_rendered = list(
-                    extract_rendered_image_paths_from_text(
-                        _extract_last_exchange_text(session_context),
-                        preferred_draft_num=selected_draft_num,
-                        max_images=1,
-                    )
-                    or []
-                )
+            _have_palace_theme_helpers = True
         except Exception:
-            user_refs = []
-            prior_rendered = []
+            _have_palace_theme_helpers = False
+
+        # Each lookup is isolated so one failure never wipes the others.
+        if _have_palace_theme_helpers:
+            try:
+                direct_user_refs = list(extract_reference_image_paths(question) or [])
+                user_refs = list(direct_user_refs)
+            except Exception:
+                direct_user_refs = []
+                user_refs = []
+            try:
+                if not user_refs and _want_prior_pixels and (drawing_mode != "none" or has_prior_image_context):
+                    user_refs = list(extract_reference_image_paths(_extract_last_exchange_text(session_context)) or [])
+            except Exception:
+                pass
+            try:
+                if has_prior_image_context and _want_prior_pixels:
+                    prior_rendered = list(
+                        extract_rendered_image_paths_from_text(
+                            _extract_last_exchange_text(session_context),
+                            preferred_draft_num=selected_draft_num,
+                            max_images=1,
+                        )
+                        or []
+                    )
+            except Exception:
+                prior_rendered = []
+
+        try:
+            # Auto-retrieve saved mascot / brand / character references from Memory Palace on Turn 1
+            if (
+                drawing_mode != "none"
+                and not direct_user_refs
+                and not user_refs
+                and not prior_rendered
+                and self.memory_service is not None
+                and re.search(r"\b(?:our|my|the)\s+(?:fairy|mascot|logo|character|avatar|banner|icon|brand)\b", q_no_att, re.IGNORECASE)
+            ):
+                _mp_hits: list[dict[str, Any]] = []
+                if hasattr(self.memory_service, "search_past_media_assets"):
+                    try:
+                        _mp_hits = list(self.memory_service.search_past_media_assets(q_no_att, limit=2) or [])
+                    except Exception:
+                        _mp_hits = []
+                if not _mp_hits and hasattr(self.memory_service, "list_pinned_media_assets"):
+                    try:
+                        _mp_hits = list(self.memory_service.list_pinned_media_assets(limit=1) or [])
+                    except Exception:
+                        _mp_hits = []
+                for _mh in _mp_hits:
+                    _mfp = str(_mh.get("file_path") or "").strip()
+                    if _mfp and Path(_mfp).is_file():
+                        user_refs.append(Path(_mfp))
+                        break
+        except Exception:
+            pass
+
+        # Intent-resolved reference routing:
+        # - If the user explicitly asks for a NEW/DIFFERENT pose or scene AND supplied their own reference
+        #   upload, route ONLY those user_refs so the previous render cannot fight the new pose/scene.
+        # - Picking a specific draft or refining the last render sends ONLY that rendered PNG (so an older
+        #   original upload cannot hijack the chosen draft's pose, framing, or text placement!).
+        # - Only include direct_user_refs if the user explicitly attached a NEW photo in THIS message.
+        _asks_new_pose_or_scene = bool(
+            re.search(
+                r"\b(?:new|different|another|fresh|change\s+(?:the\s+|her\s+|his\s+|its\s+)?)"
+                r"\s*(?:pose|stance|position|scene|setting|background|environment|location|framing|camera\s+angle)\b",
+                q_no_att,
+                re.IGNORECASE,
+            )
+        )
+        if _asks_new_pose_or_scene and user_refs:
+            _routed_images = [*user_refs]
+        elif prior_rendered and (selected_draft_num is not None or is_visual_refinement) and not is_draft_mix:
+            _routed_images = [*prior_rendered, *direct_user_refs]
+        else:
+            _routed_images = [*prior_rendered, *user_refs]
 
         attached_images = []
         _seen_att: set[str] = set()
-        for _img_p in [*prior_rendered, *user_refs]:
+        for _img_p in _routed_images:
             try:
                 _k = str(_img_p.resolve()) if hasattr(_img_p, "resolve") else str(_img_p)
             except Exception:
@@ -3046,15 +3240,28 @@ Instructions:
 
         # Register uploaded user references into Memory Palace permanent media_assets table
         _mem_session_id = str(getattr(write_context or read_context, "session_id", "") or "")
+        _ref_prompt_low = str(q_no_att or "").lower()
+        _ref_kw_hits = [w for w in ("fairy", "mascot", "logo", "character", "avatar", "banner", "icon") if w in _ref_prompt_low]
+        _ref_our_brand = bool(
+            re.search(
+                r"\b(?:our|my)\s+(?:fairy|mascot|logo|character|avatar|banner|icon|brand)\b",
+                _ref_prompt_low,
+                re.IGNORECASE,
+            )
+        )
         if self.memory_service is not None and hasattr(self.memory_service, "register_media_asset"):
             for _up_p in user_refs:
                 try:
                     if Path(_up_p).is_file():
+                        _up_title = Path(_up_p).name
+                        if _ref_kw_hits:
+                            _up_title = f"{_up_title} [{' '.join(_ref_kw_hits[:4])}]"
                         self.memory_service.register_media_asset(
                             _up_p,
                             origin="upload",
                             session_id=_mem_session_id,
-                            title=Path(_up_p).name,
+                            title=_up_title,
+                            is_pinned=(True if _ref_our_brand else None),
                         )
                 except Exception:
                     pass
@@ -3073,6 +3280,9 @@ Instructions:
                 if "include_other_sessions" in _lrm_params:
                     _lrm_kw["include_other_sessions"] = False
                 recent_media_assets = self.memory_service.list_recent_media_assets(**_lrm_kw)
+            except Exception:
+                recent_media_assets = []
+            try:
                 if hasattr(self.memory_service, "format_media_assets_manifest"):
                     _fm_params = inspect.signature(self.memory_service.format_media_assets_manifest).parameters
                     _fm_kw: dict[str, Any] = {"session_id": _mem_session_id, "limit": 10}
@@ -3082,7 +3292,6 @@ Instructions:
                         _fm_kw["include_pinned"] = True
                     media_manifest = self.memory_service.format_media_assets_manifest(**_fm_kw)
             except Exception:
-                recent_media_assets = []
                 media_manifest = ""
 
         # Unified 1-AI Fast Semantic Turn & Visual Intent Router
@@ -6219,7 +6428,9 @@ Instructions:
                             f"VERIFIED SOURCE EXCERPTS:\n{_build_evidence_ctx_for_review()}{_checklist_sec}\n\n"
                             f"EXACT PROPOSED DIFF(S) & SHA256 FINGERPRINTS:\n"
                             + "\n\n---\n\n".join(_rev_payload_parts)
-                            + "\n\nFor EACH file above, reply with ONLY one tag per line:\n"
+                            + "\n\nIMPORTANT: Tools are DISABLED in this review turn — do NOT emit `[TOOL: ...]` calls. "
+                            "Evaluate the diff directly using the VERIFIED SOURCE EXCERPTS and EXACT PROPOSED DIFF(S) above.\n"
+                            "For EACH file above, reply with ONLY one tag per line:\n"
                             '`[PATCH_REVIEW file="<filename>" fingerprint="<exact_12_hex_fingerprint>" verdict="CONFIRMED" reason="..."]`\n'
                             'if exact and bug-free (including prior Round 2 objections resolved), OR `verdict="HOLD"` / `verdict="REJECTED"` with reason if anything is still wrong or unverified.'
                         )

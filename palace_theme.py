@@ -1690,19 +1690,30 @@ def _compute_crop_bleed_pct(native_ratio: float, target_ratio: float) -> tuple[s
     return "horizontal", max(1, per_edge)
 
 
+_EXPLICIT_TEXT_PLACEMENT_RE = re.compile(
+    r"\b(?:bottom|lower[- ]?(?:third|foreground|half|edge|area)|down\s+low|at\s+the\s+bottom|"
+    r"across\s+the\s+bottom|top[- ]?(?:left|right|edge|banner|header)|upper[- ]?(?:left|right|area)|"
+    r"corner|speech\s+bubble|caption\s+bar)\b",
+    re.IGNORECASE,
+)
+
+
 def _build_framing_safe_prompt(base_prompt: str, target_w: int, target_h: int, native_ratio: float) -> str:
     target_ratio = target_w / float(max(1, target_h))
     cut_axis, cut_pct = _compute_crop_bleed_pct(native_ratio, target_ratio)
     if not _prompt_needs_text_or_banner_framing(base_prompt, target_w, target_h) and cut_pct < 4:
         return base_prompt
-    parts = [
-        base_prompt,
-        (
+    parts = [base_prompt]
+    if not _EXPLICIT_TEXT_PLACEMENT_RE.search(base_prompt or ""):
+        parts.append(
             "FRAMING & SAFE ZONE: Keep all text, typography, logos, faces, and primary subjects "
-            "comfortably inside the central safe area with generous clean background margin on all four edges; "
-            "never let letters, words, or subjects touch or get clipped by the frame edges."
-        ),
-    ]
+            "cleanly inside the frame with comfortable margin so no letters or edges are clipped."
+        )
+    else:
+        parts.append(
+            "FRAMING & TEXT PLACEMENT: Honor the exact text placement specified in the prompt "
+            "(keep bottom text anchored low, top text anchored high, etc.) while ensuring no letters are clipped by the frame edge."
+        )
     if cut_axis == "vertical" and cut_pct >= 4:
         pad = min(35, cut_pct + 8)
         parts.append(
@@ -1730,6 +1741,8 @@ def _should_run_image_framing_qc(
         return False
     if mode == "always":
         return True
+    if _EXPLICIT_TEXT_PLACEMENT_RE.search(prompt or ""):
+        return False
     return max(target_w, target_h) >= 720 and _prompt_needs_text_or_banner_framing(prompt, target_w, target_h)
 
 
@@ -2127,7 +2140,8 @@ def generate_ai_image_to_png(
         if not openai_key:
             attempted_errors.append(f"{m_id}: missing openai API key")
             return None, False
-        oai_q = "low" if q_norm in {"low", "draft", "fast"} else ("medium" if q_norm in {"medium", "standard"} else "high")
+        # Quality-First floor: never send "low" quality or "low" complexity (causes muddy 2022-style drafts)
+        oai_q = "medium" if q_norm in {"low", "draft", "fast", "medium", "standard"} else "high"
         is_v26 = "2.6" in m_id
         oai_prompt = _build_framing_safe_prompt(prompt_state["text"], target_w, target_h, openai_native_ratio)
         if valid_refs:
@@ -2140,7 +2154,7 @@ def generate_ai_image_to_png(
                     "quality": oai_q,
                 }
                 if is_v26:
-                    edit_fields["complexity"] = "low" if is_low_quality else "high"
+                    edit_fields["complexity"] = "medium" if is_low_quality else "high"
                 if len(valid_refs) == 1:
                     rp0 = valid_refs[0]
                     file_tuples = [("image", rp0.name, _mime_for(rp0), rp0.read_bytes())]
@@ -2178,7 +2192,7 @@ def generate_ai_image_to_png(
                 "quality": oai_q,
             }
             if is_v26:
-                gen_payload["complexity"] = "low" if is_low_quality else "high"
+                gen_payload["complexity"] = "medium" if is_low_quality else "high"
             payload = json.dumps(gen_payload).encode("utf-8")
             req = urllib_request.Request(
                 "https://api.openai.com/v1/images/generations",
@@ -3114,13 +3128,14 @@ def prewarm_generated_images_with_receipts(
         if v_path is not None and v_path.exists():
             svg_results.append(v_path)
 
-    specs: list[tuple[str, str, str, str, str, str, str, str, str]] = []
+    specs: list[tuple[str, str, str, str, str, str, str, str, str, bool]] = []
     for match in _GENERATE_IMAGE_TAG_PATTERN.finditer(scannable):
         attrs = _parse_generate_image_attrs(match.group(1))
         img_prompt = attrs.get("prompt", "")
         explicit_path_str = (attrs.get("path") or "").strip()
         if not img_prompt and not explicit_path_str:
             continue
+        fresh_flag = str(attrs.get("fresh") or "").strip().lower() in {"1", "true", "yes"}
         specs.append((
             match.group(0),
             img_prompt,
@@ -3131,17 +3146,35 @@ def prewarm_generated_images_with_receipts(
             attrs.get("model") or "",
             explicit_path_str,
             (attrs.get("ref") or "").strip(),
+            fresh_flag,
         ))
     if not specs:
         return svg_results, []
 
-    def _run_one(sp: tuple[str, str, str, str, str, str, str, str, str]) -> dict[str, Any]:
-        raw_tag, img_prompt, img_title, img_size, img_quality, img_style, img_model, explicit_p, ref_attr = sp
+    def _run_one(sp: tuple[str, str, str, str, str, str, str, str, str, bool]) -> dict[str, Any]:
+        raw_tag, img_prompt, img_title, img_size, img_quality, img_style, img_model, explicit_p, ref_attr, fresh_flag = sp
         tag_refs = (
             list(per_tag_refs[raw_tag])
             if (per_tag_refs is not None and raw_tag in per_tag_refs)
             else list(reference_image_paths or [])
         )
+        if fresh_flag and tag_refs:
+            # Discard flawed prior generated renders when switching engines/starting fresh,
+            # while keeping any original uploaded character/mascot reference if present.
+            tag_refs = [p for p in tag_refs if "generated_images" not in str(p).replace("\\", "/").lower()]
+        if on_status is not None:
+            try:
+                from palace_config import load_graphics_settings as _lgs_st
+                _g_st = _lgs_st()
+                if img_model:
+                    _eff_eng_st = img_model.strip()
+                elif str(img_quality or "").strip().lower() in {"low", "medium"}:
+                    _eff_eng_st = str(_g_st.get("draft_image_engine") or _g_st.get("primary_image_engine") or "gpt-image-2.6-sunburst").strip()
+                else:
+                    _eff_eng_st = str(_g_st.get("primary_image_engine") or "gpt-image-2.6-sunburst").strip()
+                on_status(f"🎨 Drawing your image using: {_eff_eng_st}…")
+            except Exception:
+                pass
         rec: dict[str, Any] = {
             "tag": raw_tag,
             "title": img_title,
