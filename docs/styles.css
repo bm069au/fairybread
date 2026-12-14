@@ -1309,3 +1309,99 @@ body {
   flex-wrap: wrap;
   gap: 10px;
 }
+
+/* ===== Live Screenshots Showcase & Lightbox ===== */
+.screenshot-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 18px;
+  margin-bottom: 36px;
+}
+.shot-card {
+  margin: 0;
+  background: rgba(16, 22, 34, 0.85);
+  border: 1px solid rgba(110, 148, 220, 0.28);
+  border-radius: 14px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.shot-card:hover {
+  transform: translateY(-4px);
+  border-color: rgba(96, 165, 250, 0.75);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45), 0 0 24px rgba(56, 189, 248, 0.16);
+}
+.shot-card img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  object-position: top center;
+  border-bottom: 1px solid rgba(110, 148, 220, 0.18);
+}
+.shot-card figcaption {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.shot-card figcaption strong {
+  color: #f0f6fc;
+  font-size: 0.96rem;
+}
+.shot-card figcaption span {
+  color: #9fb0c8;
+  font-size: 0.84rem;
+}
+.shot-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(5, 8, 15, 0.88);
+  backdrop-filter: blur(6px);
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.shot-lightbox-inner {
+  position: relative;
+  max-width: min(1240px, 94vw);
+  max-height: 92vh;
+  background: #0d1320;
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  border-radius: 14px;
+  padding: 14px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.shot-lightbox-inner img {
+  max-width: 100%;
+  max-height: 80vh;
+  border-radius: 8px;
+}
+.shot-lightbox-inner p {
+  margin: 0;
+  color: #dbe7f5;
+  font-size: 0.94rem;
+  text-align: center;
+}
+.shot-lightbox-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(15, 23, 42, 0.85);
+  color: #fff;
+  font-size: 16px;
+  cursor: pointer;
+}
+.shot-lightbox-close:hover {
+  background: #ef4444;
+  border-color: #ef4444;
+}

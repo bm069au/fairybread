@@ -10,6 +10,7 @@
   <meta property="og:description" content="Every top AI in one fast Windows app. No subscriptions. Direct BYO API keys, OpenRouter, local Ollama, Automations, 2-way MCP, 3D GPU avatars, and 100% local Memory Palace." />
   <meta property="og:url" content="https://fairybread.me/" />
   <meta property="og:image" content="https://fairybread.me/fairybread_icon.png" />
+  <link rel="canonical" href="https://fairybread.me/" />
   <link rel="icon" type="image/png" href="fairybread_icon.png" />
   <link rel="stylesheet" href="styles.css?v=0.96p" />
 </head>
@@ -34,7 +35,7 @@
         <button class="nav-btn" data-tab="guide" onclick="switchTab('guide')">📖 Help &amp; Guide</button>
         <button class="nav-btn" data-tab="news" onclick="switchTab('news')">📰 News</button>
         <button class="nav-btn" data-tab="themes" onclick="switchTab('themes')">🎨 Color Themes</button>
-        <button class="nav-btn" data-tab="donors" onclick="switchTab('donors')">🏆 Donors &amp; Donate</button>
+        <button class="nav-btn" data-tab="beta" onclick="switchTab('beta')">🚀 Free Beta &amp; License</button>
         <button class="nav-btn" data-tab="code" onclick="switchTab('code')">🔍 View Code</button>
         <button class="nav-btn" data-tab="about" onclick="switchTab('about')">👤 About Brett</button>
         <a class="nav-btn forum-link-btn" href="https://github.com/bm069au/fairybread/discussions" target="_blank" rel="noopener">💬 Community Forums ↗</a>
@@ -51,23 +52,23 @@
     <section id="tab-home" class="tab-section active">
       <div class="hero-card">
         <div class="hero-left">
-          <div class="pill-badge">✨ Direct BYO API Keys · Free Tiers &amp; Local Offline AI · Optional OpenRouter Hub · 100% Local Memory</div>
-          <h1>Every Top AI in One Fast Windows App.<br /><span class="gradient-text">No Subscriptions. Stop Overpaying for AI. 100% Local Memory.</span></h1>
+          <div class="pill-badge">🚀 Free Public Beta · Direct BYO API Keys · GPT-6.3 Astra &amp; Gemini 4 · Local Ollama · 100% Local Memory</div>
+          <h1>Every Top AI in One Fast Windows App.<br /><span class="gradient-text">Free Public Beta. Zero Monthly AI Subscriptions. 100% Local Memory.</span></h1>
           <p class="hero-lead">
-            <strong>Fairybread</strong> replaces multiple $20–$30/month AI subscriptions with one native Windows workspace that <strong>you</strong> control. Bring your own direct keys (<strong>OpenAI, Gemini, DeepSeek, Claude, Mistral, Groq, Qwen, Cohere, Cerebras, xAI, DeepInfra, Together, Perplexity</strong>) with zero markup, run <strong>free tiers or 100% offline local AI (Ollama / LM Studio / ComfyUI)</strong>, or plug in an <strong>optional OpenRouter key</strong> (already pre-wired for 300+ models). Customize thinking depth and memory windows to optimize every token, talk with flexible hands-free voice modes and realistic GPU-accelerated avatars, keep your entire <strong>Memory Palace on your own drive</strong>, and watch every cent live.
+            <strong>Fairybread</strong> replaces multiple $20–$30/month AI subscriptions with one native Windows workspace that <strong>you</strong> control. Bring your own direct keys (<strong>OpenAI GPT-6.3 Astra, Google Gemini 4, DeepSeek V4 Pro, Grok, Mistral, Qwen, Cohere, Cerebras, Groq</strong>) with zero markup, run <strong>free tiers or 100% offline local AI (Ollama / ComfyUI)</strong>, or plug in an <strong>optional OpenRouter key</strong>. Free during Public Beta — transitioning at v1.0 to a <strong>very affordable license fee (to be decided)</strong>, still with zero monthly subscriptions.
           </p>
           <div class="hero-cta-row">
             <a class="btn-primary-lg dynamic-download-btn" id="heroDownloadBtn" href="https://github.com/bm069au/fairybread/releases/latest/download/Fairybread_v0.96p_Win_x64_Setup.exe">
-              ⬇ Download Fairybread v0.96p (Win_x64)
+              ⬇ Download Free Beta v0.96p (Win_x64)
             </a>
-            <button class="btn-secondary-lg" onclick="switchTab('donors')">❤️ Support the Creator (USD)</button>
-            <a class="btn-outline-lg" href="https://github.com/bm069au/fairybread/discussions" target="_blank" rel="noopener">💬 GitHub Forums (Read Free) ↗</a>
+            <button class="btn-secondary-lg" onclick="switchTab('beta')">🚀 Beta &amp; Upcoming License</button>
+            <a class="btn-outline-lg" href="https://github.com/bm069au/fairybread/discussions" target="_blank" rel="noopener">💬 GitHub Forums ↗</a>
           </div>
           <div class="hero-meta">
-            <span>✔ Windows 10 / 11 (x64)</span>
-            <span>✔ BYO Keys, Local Ollama, or OpenRouter</span>
-            <span>✔ Live Spend Tickers &amp; Token Optimization</span>
-            <span>✔ Realistic GPU Avatars + Deepgram Voice</span>
+            <span>✔ Free Public Beta (Win 10/11 x64)</span>
+            <span>✔ GPT-6.3 Astra · Gemini 4 · DeepSeek V4 · Ollama</span>
+            <span>✔ Sunburst &amp; Nano Banana 3 Image Studio</span>
+            <span>✔ Live Voice + 3D Avatar + 8-Hr Audio Transcribe</span>
           </div>
         </div>
 
@@ -105,6 +106,36 @@
             </div>
           </div>
         </div>
+      </div>
+
+      <!-- Live Screenshots Showcase -->
+      <h2 class="section-heading">✨ Inside Fairybread v0.96p — Live Desktop Screenshots</h2>
+      <p class="muted-sub" style="margin-bottom: 18px;">Click any screenshot to inspect full-size. Zero mockups — captured directly from the live Windows app.</p>
+      <div class="screenshot-gallery-grid">
+        <figure class="shot-card" onclick="openShotLightbox('screenshots/workspace.jpg', 'Multi-AI Workspace — 8 Cloud AIs + Local Ollama + Live Cost Ticker')">
+          <img src="screenshots/workspace.jpg" alt="Fairybread Multi-AI Desktop Workspace" loading="lazy" />
+          <figcaption><strong>Multi-AI Workspace</strong><span>8 Cloud AIs + Local Ollama + 1× Flagship Image Mode</span></figcaption>
+        </figure>
+        <figure class="shot-card" onclick="openShotLightbox('screenshots/voice-avatar.jpg', 'Live Voice Mode + 3D Voice Avatar Stage (GPT-6.3 Astra + Speech Engine Selector)')">
+          <img src="screenshots/voice-avatar.jpg" alt="Fairybread 3D Voice Avatar Stage and Live Voice Mode" loading="lazy" />
+          <figcaption><strong>Live Voice &amp; 3D Avatar Stage</strong><span>GPT-6.3 Astra + Speech Selector + Live Voice Cost Ticker</span></figcaption>
+        </figure>
+        <figure class="shot-card" onclick="openShotLightbox('screenshots/options-dialog.jpg', 'Crisp Native Options Dialog — Clean Expandable Tree & Guided Setup')">
+          <img src="screenshots/options-dialog.jpg" alt="Fairybread Native Options Dialog" loading="lazy" />
+          <figcaption><strong>Native Options Tree</strong><span>Clean expandable tree, instant search &amp; Guided Setup</span></figcaption>
+        </figure>
+        <figure class="shot-card" onclick="openShotLightbox('screenshots/setup-wizard.png', 'Guided Setup & AES-256 Restore Wizard — Plain-English Onboarding & Offline Ollama')">
+          <img src="screenshots/setup-wizard.png" alt="Fairybread Guided Setup and Restore Wizard" loading="lazy" />
+          <figcaption><strong>Guided Setup &amp; Restore</strong><span>Step-by-step onboarding, AES-256 backup &amp; Free Local AI</span></figcaption>
+        </figure>
+        <figure class="shot-card" onclick="openShotLightbox('screenshots/skills-plugins.jpg', 'Agent Skills (SKILL.md), Local Service Connectors & Two-Way MCP')">
+          <img src="screenshots/skills-plugins.jpg" alt="Fairybread Skills, Plugins and Service Connectors" loading="lazy" />
+          <figcaption><strong>Skills, Plugins &amp; MCP</strong><span>Import SKILL.md skills, Jellyfin/TMDB/Plex &amp; External MCP</span></figcaption>
+        </figure>
+        <figure class="shot-card" onclick="openShotLightbox('screenshots/themes-menu.jpg', '18+ Built-In Ambient & Artwork Themes + Custom JSON Skins')">
+          <img src="screenshots/themes-menu.jpg" alt="Fairybread Built-in Color Themes" loading="lazy" />
+          <figcaption><strong>18+ Built-In Themes</strong><span>Deep Ocean, Velvet Rose, Catppuccin, Nord, Synthwave &amp; JSON skins</span></figcaption>
+        </figure>
       </div>
 
       <!-- Why Switch Comparison Table -->
@@ -260,19 +291,19 @@
           <li><strong>Projects, Folders &amp; Drag-and-Drop:</strong> Group chats into Projects, attach local folders (with customizable <strong>Drive &amp; Folder Write Exclusions</strong> in Access &amp; Permissions to lock off backup drives or private folders), pin, rename, duplicate, or export transcripts.</li>
         </ul>
 
-        <h3>3. Graphics, Video &amp; Live Weather Radar</h3>
+        <h3>3. Flagship Graphics Studio, Video &amp; Live Weather Radar</h3>
         <ul>
-          <li><strong>3-Drafts vs. Final Graphic Studio &amp; Pipelines:</strong> Generate high-res images (including 300-DPI posters and YouTube/Facebook covers) via cloud renderers (<strong>GPT Image, Gemini Imagen, Flux</strong>) or <strong>local image/video servers (ComfyUI / Automatic1111)</strong> with <strong>3-Drafts vs. Final UX</strong> (<code>🎨 Auto / 3× / 1×</code> composer pill, 2-button choice bar, <code>[ ✎ Tweak ]</code> links, and Vision Framing QC).</li>
-          <li><strong>Unlimited Local Images, 512 MB PDFs &amp; Write-Once OCR Recall:</strong> Paste screenshots (<code>Ctrl+V</code>) or drop <strong>unlimited local images</strong> (auto-fitted only for cloud vision transport), <strong>PDFs up to 512 MB</strong>, text/code up to 256 MB, and DOCX up to 100 MB. Empty prompts trigger smart examination; scanned image-only PDFs ask <strong>explicit user consent</strong> before running DeepSeek/Mistral OCR; attachments are <strong>read once per turn</strong> with <strong>SHA-256 write-once OCR caching</strong> in Memory Palace (<code>media_assets</code>).</li>
+          <li><strong>ChatGPT-Grade Flagship-First Image Studio:</strong> Defaults to 1× crisp flagship high-res (<strong>GPT-Image 2.6 Sunburst</strong>) with instant switching to <strong>Google Nano Banana 3 Pro (<code>gemini-3-pro-image</code>)</strong>, <strong>Nano Banana 3.1 Flash</strong>, or <strong>local ComfyUI / SD WebUI</strong>. Tell the AI naturally <em>"try another image generator"</em> to switch engines inline with <code>fresh="true"</code>, see live <em>"Drawing your image using: &lt;Engine&gt;"</em> progress, and rely on directional text-placement protection + Vision Framing QC.</li>
+          <li><strong>Unlimited Local Images, 512 MB PDFs &amp; 8-Hour Audio Transcription:</strong> Paste screenshots (<code>Ctrl+V</code>) even during Voice Mode, drop <strong>unlimited local images</strong>, <strong>PDFs up to 512 MB</strong>, or <strong>audio recordings (MP3/WAV/M4A/OGG/FLAC up to 8 hours)</strong> transcribed via <strong>Google Gemini Transcribe 1</strong> with <strong>SHA-256 $0.00 retry caching</strong>.</li>
           <li><strong>Built-In Live Weather &amp; Radar App:</strong> Interactive OpenStreetMap + RainViewer live radar PNG cards and hourly/7-day forecasts rendered inline.</li>
         </ul>
 
-        <h3>4. Voice, Audio &amp; 3D GPU Avatar</h3>
+        <h3>4. Next-Gen Voice Mode, Gemini Transcribe &amp; 3D Avatar Stage</h3>
         <ul>
-          <li><strong>Flexible Voice &amp; Chat Combinations (No Push-to-Talk / Walkie-Talkie):</strong> Switch seamlessly without changing your active profile between <strong>Full Voice Conversation Mode</strong> (two-way hands-free audio with sustained-cadence anti-cutoff barge-in), <strong>Voice Input Only</strong> (speak naturally into the input box while reading replies — tags <code>[um]</code>/<code>[ahh]</code> fillers, ignores coughs/sniffs, and submits via customizable 2+ word vocal commands like <em>"Submit Query"</em> or <em>"Send This Now"</em>), and <strong>Quick Mic Dictation + Optional Text Read-Aloud / Spoken Summary</strong> in Text Mode.</li>
-          <li><strong>Multi-AI Voice Squads, Personas &amp; Voice Companion:</strong> Talk live with <strong>2–4 AIs in conversation mode</strong> (Table Quorum with distinct voices per AI), choose from <strong>9 built-in editable Personas</strong>, or chat in <strong>Voice Companion</strong> mode while background AIs run heavy work.</li>
-          <li><strong>10 Neural &amp; Offline TTS Engines:</strong> <strong>Deepgram Flux / Aura-2 (89 voices), Cartesia Sonic, ElevenLabs, OpenAI Neural, Gemini Neural, Groq Orpheus, Mistral Voxtral, DeepSeek Neural, OpenRouter audio</strong>, and free offline <strong>Windows SAPI 5</strong>.</li>
-          <li><strong>Realistic 60 FPS GPU Avatar Stage:</strong> Lifelike Photorealistic Portrait, 3D Pixar Studio, 3D Brick Minifig, custom 360° rotatable <code>.OBJ</code> meshes, 2D Vector, and 6 audio-reactive 3D geometric visualizers — with <strong>Windowed / Full-Screen Stage</strong>, optional <strong>Always-on-Top pin (<code>📌</code>, default OFF)</strong>, on-the-fly agent switcher, lip-sync, and a <strong>3.5s Live GPU Benchmark</strong>.</li>
+          <li><strong>Hands-Free Voice &amp; Accessibility Modes:</strong> Switch cleanly between <strong>Full Conversation (Speak &amp; Voice Reply)</strong>, <strong>Speak &amp; Auto-Send (Read on Screen — no spoken audio or avatar popups, built for fast hands-free accessibility)</strong>, and <strong>Dictate to Box</strong>.</li>
+          <li><strong>Gemini Transcribe 1 &amp; Live 1 + Editable Vocal "Stop" Commands:</strong> User-approved custom vocabulary (up to 1,000 terms), opt-in <strong>Gemini Transcribe Live 1</strong> WebSocket streaming, <strong>Gemini TTS sentence pipelining</strong>, editable vocal <strong>Stop / Interrupt phrases</strong> (<em>"stop"</em>, <em>"quiet"</em>, <em>"hold on"</em>) that silence speech instantly without triggering a reply, and smart Whisper phantom filtering.</li>
+          <li><strong>On-Demand Natural-Language Settings &amp; Code Tools (Zero Prompt Bloat):</strong> Ask Fairybread in Voice or Text to inspect its live settings, change an allowlisted setting, or read and self-analyse its own source code on demand — plus live <code>/</code> slash-command autocomplete and a crisp native Windows Options tree.</li>
+          <li><strong>60 FPS 3D Voice Avatar Stage &amp; 10 TTS Engines:</strong> Clean 2-pill header (active AI Model left, clearly labelled Speech Engine right), Lifelike Portraits, 3D Characters, audio-reactive geometric cores, <strong>Deepgram Flux, Cartesia, ElevenLabs, OpenAI Neural, Gemini Neural</strong>, and free offline <strong>Windows SAPI 5</strong>.</li>
         </ul>
 
         <h3>5. Automations &amp; Two-Way MCP Plugins</h3>
@@ -461,75 +492,41 @@
       <div id="skinGalleryGrid" class="skin-gallery-grid"></div>
     </section>
 
-    <!-- ================= TAB: DONOR WALL & DONATIONS ================= -->
-    <section id="tab-donors" class="tab-section">
+    <!-- ================= TAB: FREE PUBLIC BETA & UPCOMING LICENSE ================= -->
+    <section id="tab-beta" class="tab-section">
       <div class="donation-hero">
         <div class="donation-story">
-          <h2>❤️ Support Fairybread &amp; Join the Donor Hall of Fame</h2>
+          <h2>🚀 Free Public Beta — &amp; Simple, Affordable v1.0 Licensing</h2>
           <p>
-            I built <strong>Fairybread</strong> to replace corporate AI lock-in with 100% local, private persistent memory, complete spend visibility, and zero monthly fees—plus an autonomous <strong>Experimental Mode</strong> lab.
+            <strong>Fairybread is 100% free to download and use during Public Beta.</strong> Connect your own direct API keys (OpenAI GPT-6.3 Astra, Google Gemini 4, DeepSeek V4 Pro, Grok, Mistral, Qwen, Cohere, Cerebras), run free tiers, or stay 100% offline with local Ollama &amp; ComfyUI — with zero middleman token markup.
           </p>
           <p>
-            In real life, I live on a disability pension and cover my own development costs. Fairybread is <strong>free for personal use (up to 2 seats)</strong>, so if it saves you money or helps your workflow and you can spare a contribution, <strong>it genuinely helps me pay my bills and keep Fairybread independent and up to date.</strong>
+            When Fairybread launches <strong>v1.0</strong>, it will move to a <strong>very affordable license fee (exact pricing yet to be decided)</strong> — designed to pay for itself in your very first month compared to stacked $20–$80/month AI web subscriptions.
           </p>
         </div>
 
         <div class="tier-cards-grid">
-          <div class="tier-card">
-            <div class="tier-price">$5 <span>USD</span></div>
-            <div class="tier-title">🌱 Supporter Badge</div>
-            <p>Listed on the Fairybread.me Donor Wall + recognition on GitHub Sponsors.</p>
-            <a class="btn-tier" href="https://github.com/sponsors/bm069au/sponsorships?frequency=one-time&amount=5" target="_blank" rel="noopener">Donate $5 USD ↗</a>
-          </div>
-          <div class="tier-card">
-            <div class="tier-price">$10 <span>USD</span></div>
-            <div class="tier-title">📬 Insider Supporter</div>
-            <p>Supporter recognition + project dev updates &amp; release dispatches.</p>
-            <a class="btn-tier" href="https://github.com/sponsors/bm069au/sponsorships?frequency=one-time&amount=10" target="_blank" rel="noopener">Donate $10 USD ↗</a>
-          </div>
           <div class="tier-card featured">
-            <div class="tier-ribbon">MOST POPULAR</div>
-            <div class="tier-price">$25 <span>USD</span></div>
-            <div class="tier-title">🌟 Early Previewer</div>
-            <p>Release Notes credit + early feature &amp; custom theme previews.</p>
-            <a class="btn-tier" href="https://github.com/sponsors/bm069au/sponsorships?frequency=one-time&amount=25" target="_blank" rel="noopener">Donate $25 USD ↗</a>
+            <div class="tier-ribbon">AVAILABLE NOW</div>
+            <div class="tier-price">$0 <span>Free Beta</span></div>
+            <div class="tier-title">🧚 Public Beta Edition</div>
+            <p>Full access to every desktop feature during Beta: Multi-AI Squads, GPT-6.3 Astra &amp; Gemini 4, Flagship Image Studio, Live Voice Mode, 3D Avatar Stage, and 100% Local Memory Palace.</p>
+            <a class="btn-tier dynamic-download-btn" href="https://github.com/bm069au/fairybread/releases/latest/download/Fairybread_v0.96p_Win_x64_Setup.exe">⬇ Download Free Beta v0.96p</a>
           </div>
           <div class="tier-card">
-            <div class="tier-price">$50 <span>USD</span></div>
-            <div class="tier-title">💎 Beta Patron</div>
-            <p>Priority feature requests &amp; direct feedback on upcoming builds.</p>
-            <a class="btn-tier" href="https://github.com/sponsors/bm069au/sponsorships?frequency=one-time&amount=50" target="_blank" rel="noopener">Donate $50 USD ↗</a>
-          </div>
-          <div class="tier-card vip">
-            <div class="tier-price">$350 <span>USD</span></div>
-            <div class="tier-title">👑 1-on-1 VIP &amp; Custom Setup</div>
-            <p>1 Hour 1-on-1 setup consulting + tailored configuration help + VIP Wall recognition.</p>
-            <a class="btn-tier" href="https://github.com/sponsors/bm069au/sponsorships?frequency=one-time&amount=350" target="_blank" rel="noopener">Donate $350 USD ↗</a>
+            <div class="tier-price">TBA <span>at v1.0</span></div>
+            <div class="tier-title">✨ Personal v1.0 License</div>
+            <p>A very affordable license fee (to be announced at v1.0) — still zero monthly AI subscriptions, zero token markup, and 100% local private storage on your own machine.</p>
+            <a class="btn-tier" href="https://github.com/bm069au/fairybread/discussions" target="_blank" rel="noopener">💬 Follow v1.0 Updates ↗</a>
           </div>
           <div class="tier-card">
-            <div class="tier-price">Custom <span>USD</span></div>
-            <div class="tier-title">💝 Choose Any Amount</div>
-            <p>Every contribution goes directly toward keeping Fairybread maintained and free from corporate lock-in.</p>
-            <a class="btn-tier" href="https://github.com/sponsors/bm069au?frequency=one-time" target="_blank" rel="noopener">Custom USD Donation ↗</a>
+            <div class="tier-price">Custom <span>Teams</span></div>
+            <div class="tier-title">🏢 Business &amp; Team Licensing</div>
+            <p>For companies, studios, and teams deploying Fairybread across multiple seats (&gt; 2 seats) with negotiable volume licensing.</p>
+            <a class="btn-tier" href="mailto:bm069au@gmail.com?subject=Fairybread%20Team%20License%20Inquiry">✉ Inquire: bm069au@gmail.com</a>
           </div>
         </div>
-
-        <div class="corporate-box">
-          <div>
-            <h3>🏢 Business &amp; Corporate Licensing (More Than 2 Seats)</h3>
-            <p class="muted-sub">For companies, agencies, and organizations deploying Fairybread across <strong>more than two (2) seats</strong>, a commercial corporate license is required (negotiable pricing).</p>
-          </div>
-          <a class="btn-secondary" href="mailto:bm069au@gmail.com?subject=Fairybread%20Corporate%20License%20Inquiry%20(%3E2%20Seats)">✉ Inquire: bm069au@gmail.com</a>
-        </div>
       </div>
-
-      <div class="section-header-row" style="margin-top: 32px;">
-        <div>
-          <h2>🏆 Supporters &amp; Contributors</h2>
-          <p class="muted-sub">Verified supporters helping keep Fairybread independent and actively maintained.</p>
-        </div>
-      </div>
-      <div id="donorWallGrid" class="donor-wall-grid"></div>
     </section>
 
     <!-- ================= TAB: READ-ONLY SOURCE CODE VIEWER ================= -->
@@ -595,7 +592,7 @@
             If you spot something we missed or suggest an idea we adopt into Fairybread, post it on the <a href="https://github.com/bm069au/fairybread/discussions" target="_blank" rel="noopener" style="color:var(--accent-blue); font-weight:700;">GitHub Community Forum</a>—accepted contributors are added to the <strong>Community Contributors</strong> credit list right inside the desktop app's <strong>About</strong> dialog!
           </p>
           <div class="hero-cta-row" style="margin-top:18px;">
-            <button class="btn-primary" onclick="switchTab('donors')">❤️ Support Brett's Work</button>
+            <button class="btn-primary" onclick="switchTab('beta')">🚀 Free Public Beta &amp; License</button>
             <a class="btn-outline" href="https://github.com/bm069au/fairybread/discussions" target="_blank" rel="noopener">💬 Join GitHub Forums ↗</a>
           </div>
         </div>
@@ -603,22 +600,43 @@
     </section>
   </main>
 
+  <!-- Screenshot Lightbox Modal -->
+  <div id="shotLightbox" class="shot-lightbox" onclick="closeShotLightbox()" style="display:none;">
+    <div class="shot-lightbox-inner" onclick="event.stopPropagation()">
+      <button class="shot-lightbox-close" onclick="closeShotLightbox()" aria-label="Close">✕</button>
+      <img id="shotLightboxImg" src="" alt="Fairybread Screenshot" />
+      <p id="shotLightboxCap"></p>
+    </div>
+  </div>
+
   <footer class="site-footer">
     <div class="footer-inner">
       <div>
         <strong>🧚 Fairybread.me</strong> — Created by <strong>Brett Martin Moore</strong> (<code>bm069au@gmail.com</code>).<br />
-        <span class="muted-sub">Copyright © 2026 Brett Martin Moore. All Rights Reserved. Proprietary Source-Available License (Free up to 2 seats; Corporate License required for &gt; 2 seats).</span>
+        <span class="muted-sub">Copyright © 2026 Brett Martin Moore. All Rights Reserved. Free Public Beta now; very affordable v1.0 license to be announced.</span>
       </div>
       <div class="footer-links">
         <a href="https://github.com/bm069au/fairybread/discussions" target="_blank" rel="noopener">Community Forums</a>
         <a href="https://github.com/bm069au/fairybread/releases" target="_blank" rel="noopener">Releases</a>
         <a href="verify.html">Verify Downloads</a>
-        <a href="https://github.com/sponsors/bm069au" target="_blank" rel="noopener">Donate (USD)</a>
-        <a href="mailto:bm069au@gmail.com">Corporate Licensing</a>
+        <a href="terms.html">Terms</a>
+        <a href="mailto:bm069au@gmail.com">Licensing</a>
       </div>
     </div>
   </footer>
 
+  <script>
+    function openShotLightbox(src, cap) {
+      var lb = document.getElementById('shotLightbox');
+      document.getElementById('shotLightboxImg').src = src;
+      document.getElementById('shotLightboxCap').textContent = cap || '';
+      lb.style.display = 'flex';
+    }
+    function closeShotLightbox() {
+      document.getElementById('shotLightbox').style.display = 'none';
+    }
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeShotLightbox(); });
+  </script>
   <script src="app.js?v=0.96p"></script>
 </body>
 </html>
