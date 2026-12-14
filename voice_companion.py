@@ -1063,11 +1063,17 @@ class VoiceCompanion:
             v_cfg = load_voice_settings(self.config_path)
         except Exception:
             v_cfg = {}
-        pref = (
-            str(getattr(self, "temp_provider_override", "") or "").strip().lower()
-            or preferred_provider
-            or str(v_cfg.get("voice_llm_provider") or "auto")
-        ).strip().lower() or "auto"
+        _temp_p = str(getattr(self, "temp_provider_override", "") or "").strip().lower()
+        _arg_p = str(preferred_provider or "").strip().lower()
+        _cfg_p = str(v_cfg.get("voice_llm_provider") or "auto").strip().lower()
+        if _temp_p not in {"", "auto"}:
+            pref = _temp_p
+        elif _arg_p not in {"", "auto"}:
+            pref = _arg_p
+        elif _cfg_p not in {"", "auto"}:
+            pref = _cfg_p
+        else:
+            pref = "auto"
         fb = (fallback_provider or str(v_cfg.get("voice_llm_fallback") or "auto")).strip().lower() or "auto"
         explicit_set = {x for x in (pref, fb) if x not in {"", "auto", "none"}}
         ov_model = (model_override or str(v_cfg.get("voice_model_override") or "")).strip()
@@ -1675,9 +1681,9 @@ class VoiceCompanion:
             by_name["openrouter"] = _call_openrouter
 
         base_order = (
-            ("groq", "deepseek", "gemini", "openai", "xai", "cerebras", "qwen", "cohere", "mistral", "openrouter")
+            ("openai", "gemini", "deepseek", "groq", "xai", "cerebras", "qwen", "cohere", "mistral", "openrouter")
             if talk_only
-            else ("deepseek", "gemini", "openai", "xai", "groq", "cerebras", "qwen", "cohere", "mistral", "openrouter")
+            else ("openai", "gemini", "deepseek", "xai", "groq", "cerebras", "qwen", "cohere", "mistral", "openrouter")
         )
 
         ordered_names: list[str] = []
@@ -2194,8 +2200,10 @@ class VoiceCompanion:
             else ""
         )
         quorum_block = f"{extra_quorum_context.strip()}\n\n" if extra_quorum_context.strip() else ""
-        code_ctx = build_voice_code_context(utterance, recent_history=self._history) if include_palace_code else ""
-        code_ctx_block = f"{code_ctx}\n\n" if code_ctx else ""
+        # Zero prompt bloat: never eagerly dump source code into every voice prompt.
+        # Voice Companion uses on-demand read-only [TOOL: ...] calls only when the user asks to inspect code/settings.
+        code_ctx = ""
+        code_ctx_block = ""
         cur_sens = int(v_cfg.get("interruption_sensitivity", 35))
         cur_ign = bool(v_cfg.get("ignore_vocal_noises", True))
         cur_show_skipped = bool(v_cfg.get("highlight_spoken_fillers", True))
@@ -2278,9 +2286,12 @@ class VoiceCompanion:
 
         if talk_only:
             mode_cap_line = (
-                "SOURCE CODE ACCESS IS ACTIVE (`{ } Code` button is ON): You CAN read and inspect Fairybread's live Python source code provided in the prompt below (including full function/class implementations and symbol maps — NOT just headers). Discuss how the actual code works accurately in plain spoken English (summarize logic, line numbers, and module/function behavior clearly without reading raw punctuation aloud).\n\n"
-                if code_ctx
-                else "There is NO background council, NO code execution, NO image generation, and NO web tools active right now.\n\n"
+                "ON-DEMAND CODE & SETTINGS TOOLS (Zero Prompt Bloat): You do NOT receive source code in normal prompts. "
+                "ONLY when the user asks you to inspect/analyse Fairybread's own source code or check/change a setting, "
+                "reply with ONLY the needed read-only tool tag(s) so Fairybread fetches the exact lines locally: "
+                "`[TOOL: list_source_files]`, `[TOOL: search_source_code query=\"...\"]`, `[TOOL: read_symbol file=\"...\" query=\"...\"]`, "
+                "`[TOOL: read_source_file file=\"...\" start=1 end=120]`, `[TOOL: inspect_settings]`, or `[TOOL: set_setting {\"key\": \"...\", \"value\": \"...\"}]`. "
+                "Do NOT say you cannot see the code — call the tool when asked! Never dump raw code aloud; summarize clearly in plain spoken English.\n\n"
             )
             system_prompt = (
                 f"You are {eff_speaker} in Fairybread Live Voice Mode — a deeply natural, attentive conversational partner.\n"
@@ -2318,6 +2329,16 @@ class VoiceCompanion:
             # [VOICE_SPEEDUP_v0.96j] Stream LLM chunks through _IncrementalSentenceBuffer when on_sentence_ready is provided.
             # Revert note: set _sent_buf = None to disable streaming sentence dispatch.
             _sent_buf = _IncrementalSentenceBuffer(on_sentence_ready) if on_sentence_ready is not None else None
+            _suppress_stream_for_tool = [False]
+
+            def _guarded_chunk_cb(chunk: str) -> None:
+                if _sent_buf is None or _suppress_stream_for_tool[0]:
+                    return
+                if "[TOOL:" in (chunk or "").upper():
+                    _suppress_stream_for_tool[0] = True
+                    return
+                _sent_buf.feed(chunk)
+
             try:
                 raw_out, pname, m_used, req_p, fell_back, fb_reason = self._invoke_fast_llm_detailed(
                     prompt,
@@ -2327,12 +2348,46 @@ class VoiceCompanion:
                     model_override=model_override,
                     system_prompt=system_prompt,
                     history_messages=structured_hist,
-                    low_latency=(not bool(code_ctx)),
+                    low_latency=True,
                     question=utterance,
                     recent_topic_text=topic_lock,
-                    on_text_chunk=(_sent_buf.feed if _sent_buf is not None else None),
+                    on_text_chunk=(_guarded_chunk_cb if _sent_buf is not None else None),
                 )
-                if _sent_buf is not None:
+                # On-demand read-only code/settings tool hop (up to 2 fast local hops, zero prompt bloat on normal turns)
+                _hop_prompt = prompt
+                for _hop_i in range(2):
+                    if "[TOOL:" not in (raw_out or "").upper():
+                        break
+                    try:
+                        from idle_service import execute_all_code_tools_in_text
+                        _tool_res = execute_all_code_tools_in_text(raw_out, readonly_only=True)
+                    except Exception:
+                        _tool_res = ""
+                    if not _tool_res:
+                        break
+                    _hop_prompt = (
+                        f"{_hop_prompt}\n\n"
+                        f"[ON-DEMAND READ-ONLY TOOL RESULT (Hop {_hop_i + 1})]:\n{_tool_res[:14000]}\n\n"
+                        "Now answer the user clearly and concisely in plain spoken English based on this real code/settings data "
+                        "(or emit one more `[TOOL: ...]` call if you still need a specific function). Never read raw `[TOOL: ...]` tags aloud."
+                    )
+                    _suppress_stream_for_tool[0] = False
+                    raw_out, pname, m_used, req_p, fell_back, fb_reason = self._invoke_fast_llm_detailed(
+                        _hop_prompt,
+                        talk_only=True,
+                        preferred_provider=pname or preferred_provider,
+                        fallback_provider=fallback_provider,
+                        model_override=model_override,
+                        system_prompt=system_prompt,
+                        history_messages=structured_hist,
+                        low_latency=False,
+                        question=utterance,
+                        recent_topic_text=topic_lock,
+                        on_text_chunk=(_guarded_chunk_cb if _sent_buf is not None else None),
+                    )
+                if "[TOOL:" in (raw_out or "").upper():
+                    raw_out = re.sub(r"\[TOOL:[^\]]*\]", "", raw_out, flags=re.IGNORECASE).strip()
+                if _sent_buf is not None and not _suppress_stream_for_tool[0]:
                     _sent_buf.flush()
             except Exception as exc:
                 dec = VoiceCompanionDecision(
@@ -2413,6 +2468,17 @@ class VoiceCompanion:
                     else ("Saved that to your Memory Palace." if parsed_saves else "Gotcha.")
                 )
             )
+            _generic_prov_names = {
+                "openai", "chatgpt", "gemini", "deepseek", "groq", "qwen",
+                "cohere", "mistral", "cerebras", "xai", "grok", "openrouter",
+            }
+            _prov_pretty = {
+                "openai": "OpenAI", "gemini": "Gemini", "deepseek": "DeepSeek", "groq": "Groq",
+                "qwen": "Qwen", "cohere": "Cohere", "mistral": "Mistral", "cerebras": "Cerebras",
+                "xai": "Grok", "grok": "Grok", "openrouter": "OpenRouter",
+            }
+            if pname and pname in _prov_pretty and eff_speaker.strip().lower() in _generic_prov_names:
+                eff_speaker = _prov_pretty[pname]
             dec = VoiceCompanionDecision(
                 action="chat",
                 spoken_reply=spoken,
@@ -2573,6 +2639,17 @@ class VoiceCompanion:
                 dec.slot_index = slot_index
                 dec.evolve_user_profile = eff_evolve
             else:
+                _generic_prov_names = {
+                    "openai", "chatgpt", "gemini", "deepseek", "groq", "qwen",
+                    "cohere", "mistral", "cerebras", "xai", "grok", "openrouter",
+                }
+                _prov_pretty = {
+                    "openai": "OpenAI", "gemini": "Gemini", "deepseek": "DeepSeek", "groq": "Groq",
+                    "qwen": "Qwen", "cohere": "Cohere", "mistral": "Mistral", "cerebras": "Cerebras",
+                    "xai": "Grok", "grok": "Grok", "openrouter": "OpenRouter",
+                }
+                if pname and pname in _prov_pretty and eff_speaker.strip().lower() in _generic_prov_names:
+                    eff_speaker = _prov_pretty[pname]
                 dec = VoiceCompanionDecision(
                     action="chat",
                     spoken_reply=spoken or (

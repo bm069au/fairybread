@@ -277,7 +277,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.96o"
+FAIRYBREAD_VERSION = "0.96p"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -411,7 +411,7 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "key_url": "https://platform.openai.com/api-keys",
         "default_base_url": "https://api.openai.com/v1",
         "default_model": "gpt-6-luna",
-        "suggested_models": ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-sol-pro", "gpt-6.2-astra", "gpt-6.2-astra-pro", "gpt-6.1-terra", "gpt-5-mini", "gpt-5.4", "gpt-4o-mini"],
+        "suggested_models": ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-sol-pro", "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-astra-pro", "gpt-6.1-terra", "gpt-5-mini", "gpt-5.4", "gpt-4o-mini"],
         "billing_note": "Prepaid credit wallet (turn off auto-recharge for a strict spend cap).",
     },
     "anthropic": {
@@ -511,6 +511,7 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
             "amazon/ergo-1.0",
             "stealth/tinsel-alpha",
             "qwen/qwen3-32b",
+            "openai/gpt-6.3-astra",
             "openai/gpt-6.2-sol-pro",
             "openai/gpt-6.2-astra-pro",
             "openai/gpt-6.2-astra",
@@ -1101,7 +1102,7 @@ OPENROUTER_PRESET_TIERS: dict[str, dict[str, dict[str, str]]] = {
     "flagship": {
         "claude": {"model": "anthropic/claude-sonnet-5.5", "label": "Claude Sonnet 5.5"},
         "gemini": {"model": "google/gemini-4-neon", "label": "Gemini 4 Neon"},
-        "openai": {"model": "openai/gpt-6.2-astra", "label": "GPT-6.2 Astra"},
+        "openai": {"model": "openai/gpt-6.3-astra", "label": "GPT-6.3 Astra"},
         "deepseek": {"model": "deepseek/deepseek-chat", "label": "DeepSeek Chat V3"},
         "qwen": {"model": "qwen/qwen4-max", "label": "Qwen 4 Max (1M Context + Vision)"},
         "mistral": {"model": "mistralai/mistral-large-2411", "label": "Mistral Large (Full Flagship)"},
@@ -1524,6 +1525,7 @@ def slider_pos_to_memory_depth_stop(pos: int) -> dict[str, Any]:
     return dict(VOICE_MEMORY_DEPTH_STOPS[idx])
 
 OPENROUTER_MODEL_OVERRIDE_MAP: dict[str, str] = {
+    "gpt-6.3-astra": "openai/gpt-6.3-astra",
     "gpt-6.2-astra-pro": "openai/gpt-6.2-astra-pro",
     "gpt-6.2-astra": "openai/gpt-6.2-astra",
     "gpt-6.2-sol-pro": "openai/gpt-6.2-sol-pro",
@@ -1829,7 +1831,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         },
     },
     "single_standard_gpt": {
-        "label": "💬 Standard — OpenAI GPT-6.0–6.2 (Unlimited Memory)",
+        "label": "💬 Standard — OpenAI GPT-6.0–6.3 (Unlimited Memory)",
         "icon": "💬",
         "providers": ["openai"],
         "profile_kind": "single",
@@ -1873,7 +1875,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "model_overrides": {},
     },
     "squad_two_ai": {
-        "label": "🤝 2-AI Squad — GPT-6.1 + Gemini 4",
+        "label": "🤝 2-AI Squad — GPT-6.2/6.3 + Gemini 4",
         "icon": "🤝",
         "providers": ["openai", "gemini"],
         "profile_kind": "squad",
@@ -1891,12 +1893,12 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "show_in_quick_list": True,
         "category": "chat",
         "model_overrides": {
-            "openai": "gpt-6.1-terra",
+            "openai": "gpt-6.2-sol",
             "gemini": "gemini-4-neon",
         },
     },
     "squad_three_ai": {
-        "label": "🧠 3-AI Squad — GPT-6.1 + Gemini 4 + DeepSeek V4 Pro",
+        "label": "🧠 3-AI Squad — GPT-6.2/6.3 + Gemini 4 + DeepSeek V4 Pro",
         "icon": "🧠",
         "providers": ["openai", "gemini", "deepseek"],
         "profile_kind": "squad",
@@ -1914,7 +1916,7 @@ DEFAULT_AI_SQUADS: dict[str, dict[str, Any]] = {
         "show_in_quick_list": True,
         "category": "chat",
         "model_overrides": {
-            "openai": "gpt-6.1-terra",
+            "openai": "gpt-6.2-sol",
             "gemini": "gemini-4-neon",
             "deepseek": "deepseek-v4-pro",
         },
@@ -2031,8 +2033,8 @@ PROVIDER_MODEL_LADDER: dict[str, list[dict[str, Any]]] = {
         {"tick": 2, "model": "gpt-5-mini", "short": "GPT-5 Mini", "tier_label": "Light & Fast"},
         {"tick": 3, "model": "gpt-5.5", "short": "GPT-5.5", "tier_label": "Budget Demo"},
         {"tick": 4, "model": "gpt-6-luna", "short": "GPT-6 Luna", "tier_label": "High Balanced"},
-        {"tick": 5, "model": "gpt-6.1-terra", "short": "GPT-6.1 Terra", "tier_label": "Deep Pro"},
-        {"tick": 6, "model": "gpt-6.2-sol", "short": "GPT-6.2 Sol Pro", "tier_label": "Rocket Scientist"},
+        {"tick": 5, "model": "gpt-6.2-sol", "short": "GPT-6.2 Sol", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "gpt-6.3-astra", "short": "GPT-6.3 Astra", "tier_label": "Rocket Scientist"},
     ],
     "gemini": [
         {"tick": 1, "model": "gemini-3.5-flash-lite", "short": "3.5 Flash-Lite", "tier_label": "Entry Fast"},
@@ -2120,7 +2122,7 @@ PROVIDER_MODEL_LADDER: dict[str, list[dict[str, Any]]] = {
         {"tick": 3, "model": "mistralai/mistral-medium-3.1", "short": "Mistral Med 3.1", "tier_label": "Moderate"},
         {"tick": 4, "model": "~openai/gpt-sol-latest", "short": "GPT-Sol", "tier_label": "High Balanced"},
         {"tick": 5, "model": "google/gemini-4-neon", "short": "Gemini 4 Neon", "tier_label": "Deep Pro"},
-        {"tick": 6, "model": "openai/gpt-6.2-astra", "short": "GPT-6.2 Astra", "tier_label": "Rocket Scientist"},
+        {"tick": 6, "model": "openai/gpt-6.3-astra", "short": "GPT-6.3 Astra", "tier_label": "Rocket Scientist"},
     ],
 }
 
@@ -2379,8 +2381,8 @@ DEFAULT_VOICE_PROFILES: dict[str, dict[str, Any]] = {
     },
     "single_standard_gpt": {
         "id": "single_standard_gpt",
-        "label": "💬 Standard — OpenAI GPT-6.0–6.2 (Unlimited Memory)",
-        "description": "Everyday OpenAI flagship chat (GPT-6 Luna → 6.2 Sol) with ∞ Unlimited Context + Memory Palace & User Profile.",
+        "label": "💬 Standard — OpenAI GPT-6.0–6.3 (Unlimited Memory)",
+        "description": "Everyday OpenAI flagship chat (GPT-6 Luna → 6.3 Astra) with ∞ Unlimited Context + Memory Palace & User Profile.",
         "provider": "openai",
         "min_thinking_tick": 4,
         "max_thinking_tick": 6,
@@ -2411,8 +2413,8 @@ DEFAULT_VOICE_PROFILES: dict[str, dict[str, Any]] = {
 DEFAULT_VOICE_SQUADS: dict[str, dict[str, Any]] = {
     "openrouter_demo": {
         "id": "openrouter_demo",
-        "label": "Multi-AI Voice Demo (GPT-6.1 + Gemini 4 + DeepSeek)",
-        "description": "Optional 3-agent voice table demo (OpenAI GPT-6.1 + Google Gemini 4 + DeepSeek V4 Pro).",
+        "label": "Multi-AI Voice Demo (GPT-6.2/6.3 + Gemini 4 + DeepSeek)",
+        "description": "Optional 3-agent voice table demo (OpenAI GPT-6.2/6.3 + Google Gemini 4 + DeepSeek V4 Pro).",
         "members": [
             {"slot": 1, "profile_id": "single_standard_gpt", "provider": "openai", "persona_id": "default"},
             {"slot": 2, "profile_id": "single_standard_gemini", "provider": "gemini", "persona_id": "debate_partner"},

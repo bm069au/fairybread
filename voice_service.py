@@ -323,7 +323,7 @@ DEFAULT_CARTOON_AVATAR_CONFIG: dict[str, Any] = {
 BUILTIN_VOICE_PERSONAS: dict[str, dict[str, Any]] = {
     "default": {
         "id": "default",
-        "label": "Default — Balanced, Direct & Natural (ChatGPT Style)",
+        "label": "Default — Balanced, Direct & Natural",
         "speaker_name": "",
         "gender": "neutral",
         "voice_hints": {"openai": "ash", "gemini": "Puck", "deepgram": "flux-cole-en", "groq": "daniel"},
@@ -632,6 +632,33 @@ DEFAULT_VOICE_NEWLINE_PHRASES: tuple[str, ...] = (
     "start new paragraph",
 )
 
+DEFAULT_VOICE_STOP_PHRASES: tuple[str, ...] = (
+    "stop",
+    "stop talking",
+    "quiet",
+    "shut up",
+    "hold on",
+    "enough",
+    "got it",
+)
+
+
+def get_provider_native_persona_label(provider_slug: str) -> str:
+    """Return a clean provider-native default persona label instead of forcing one company's label on all AIs."""
+    p = str(provider_slug or "").strip().lower()
+    mapping = {
+        "openai": "OpenAI Native Default (Balanced & Direct)",
+        "gemini": "Gemini Native Default (Natural & Conversational)",
+        "deepseek": "DeepSeek Native Default (Sharp & Analytical)",
+        "xai": "Grok Native Default (Witty & Direct)",
+        "grok": "Grok Native Default (Witty & Direct)",
+        "mistral": "Mistral Native Default (Crisp & Direct)",
+        "qwen": "Qwen Native Default (Clear & Structured)",
+        "cohere": "Cohere Native Default (Focused & Concise)",
+        "groq": "Groq Native Default (Fast & Direct)",
+    }
+    return mapping.get(p, "Native Model Default (Balanced & Direct)")
+
 DEFAULT_PHYSICAL_NOISES_LIST: tuple[str, ...] = (
     "cough", "coughs", "coughing", "sniff", "sniffs", "sniffle", "clears throat", "throat clear",
     "ahem", "sneeze", "sigh", "sighs", "yawn", "groan", "grunt", "gasp", "pant", "hiccup",
@@ -729,6 +756,7 @@ DEFAULT_VOICE_SETTINGS: dict[str, Any] = {
     "voice_undo_phrases": format_quoted_phrase_list(DEFAULT_VOICE_UNDO_PHRASES),
     "voice_clear_phrases": format_quoted_phrase_list(DEFAULT_VOICE_CLEAR_PHRASES),
     "voice_newline_phrases": format_quoted_phrase_list(DEFAULT_VOICE_NEWLINE_PHRASES),
+    "voice_stop_phrases": format_quoted_phrase_list(DEFAULT_VOICE_STOP_PHRASES),
     "speech_button_mode": "profile_default",  # "profile_default" | "full_conversation" | "input_only"
     "status_notification_style": "text",
     "auto_speak_responses": False,
@@ -1132,6 +1160,11 @@ def load_voice_settings(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
             merged[cmd_key] = format_quoted_phrase_list(parsed_cmds if parsed_cmds else def_tup)[:1600]
         else:
             merged[cmd_key] = format_quoted_phrase_list(def_tup)
+    if isinstance(raw.get("voice_stop_phrases"), str) and raw["voice_stop_phrases"].strip():
+        parsed_stop = parse_quoted_phrase_list(raw["voice_stop_phrases"], min_words=1)
+        merged["voice_stop_phrases"] = format_quoted_phrase_list(parsed_stop if parsed_stop else DEFAULT_VOICE_STOP_PHRASES)[:1200]
+    else:
+        merged["voice_stop_phrases"] = format_quoted_phrase_list(DEFAULT_VOICE_STOP_PHRASES)
     sb_mode = str(raw.get("speech_button_mode") or "profile_default").strip().lower()
     merged["speech_button_mode"] = sb_mode if sb_mode in {"profile_default", "full_conversation", "input_only"} else "profile_default"
     st_style = str(raw.get("status_notification_style") or DEFAULT_VOICE_SETTINGS["status_notification_style"]).strip().lower()
@@ -1523,6 +1556,9 @@ def save_voice_settings(
             if len(p.strip().split()) >= 2
         ]
         current[cmd_key] = ", ".join(valid_phrases) if valid_phrases else ", ".join(def_tup)
+    raw_stop_cmd = str(current.get("voice_stop_phrases") or "").strip()
+    valid_stop = parse_quoted_phrase_list(raw_stop_cmd, min_words=1) if raw_stop_cmd else []
+    current["voice_stop_phrases"] = format_quoted_phrase_list(valid_stop if valid_stop else DEFAULT_VOICE_STOP_PHRASES)[:1200]
     sb_m = str(current.get("speech_button_mode") or "profile_default").strip().lower()
     current["speech_button_mode"] = sb_m if sb_m in {"profile_default", "full_conversation", "input_only"} else "profile_default"
     st_style = str(current.get("status_notification_style") or "text").strip().lower()
@@ -1815,6 +1851,8 @@ WHISPER_SHORT_NOISE_HALLUCINATIONS: tuple[str, ...] = (
     "you", "you.", "bye", "bye.", "subtitles by", "amara.org", "...", ".",
     "mbc", "sbs", "so", "well", "yeah", "okay", "ok", "right",
     "all right", "all right.", "alright", "alright.",
+    "i", "i.", "a", "a.", "the", "the.", "it", "it.", "and", "and.",
+    "um", "um.", "uh", "uh.", "hm", "hmm", "hmm.",
 )
 
 _SOUND_TAG_BRACKET_RE = re.compile(
@@ -2004,7 +2042,9 @@ def is_unconscious_human_noise_or_filler(
         return True, f"vocal filler sequence ('{norm}')"
 
     # 4. Short acoustic noise hallucination (< 1.25s clip where Whisper hallucinates 'thank you', 'you', etc.)
-    if 0.0 < audio_dur_sec <= 1.25:
+    # Live mic clips include ~0.77s pre-roll + ~1.31s silence timeout, so a single 0.1s room click
+    # produces a ~2.1-2.8s WAV clip; use <= 3.20s so Whisper outro phantoms ("Thanks.", "All right.") are actually caught.
+    if 0.0 < audio_dur_sec <= 3.20:
         raw_low = raw.lower().strip()
         if raw_low in WHISPER_SHORT_NOISE_HALLUCINATIONS or norm in {h.rstrip(".") for h in WHISPER_SHORT_NOISE_HALLUCINATIONS}:
             return True, f"short acoustic noise hallucination ('{raw[:35]}' in {audio_dur_sec:.2f}s)"
@@ -2242,6 +2282,32 @@ def add_voice_submit_phrase(phrase: str, config_path: Path = CONFIG_PATH) -> lis
         submit_list.append(clean)
         save_voice_settings({"voice_submit_phrases": format_quoted_phrase_list(submit_list)}, config_path=config_path)
     return submit_list
+
+
+def is_voice_stop_interrupt_command(
+    transcript: str,
+    *,
+    config_path: Path = CONFIG_PATH,
+) -> tuple[bool, str]:
+    """Return `(True, matched_phrase)` when the entire spoken utterance is a configured stop/interrupt command."""
+    raw = str(transcript or "").strip()
+    if not raw:
+        return False, ""
+    norm = re.sub(r"[^\w\s]", "", raw.lower()).strip()
+    norm = re.sub(r"\s+", " ", norm)
+    if not norm or len(norm.split()) > 4:
+        return False, ""
+    try:
+        v_cfg = load_voice_settings(config_path)
+        phrases = parse_quoted_phrase_list(str(v_cfg.get("voice_stop_phrases") or ""), min_words=1)
+    except Exception:
+        phrases = []
+    if not phrases:
+        phrases = list(DEFAULT_VOICE_STOP_PHRASES)
+    norm_set = {re.sub(r"\s+", " ", re.sub(r"[^\w\s]", "", p.lower()).strip()) for p in phrases if p.strip()}
+    if norm in norm_set:
+        return True, norm
+    return False, ""
 
 
 def match_voice_input_command(
@@ -5195,6 +5261,7 @@ class StreamingSpeechQueue:
         self._eleven_vid = eleven_vid
         self._on_speech_meta = on_speech_meta
         self._on_finished = on_finished
+        self._gemini_voice = str(getattr(self, "_gemini_voice", "") or "Kore")
         self._q: queue.Queue[str | None] = queue.Queue()
         self._pushed_count = 0
         self._played_any = False
@@ -5257,6 +5324,10 @@ class StreamingSpeechQueue:
             v_disp = self._voice_name
             model_tag = "openai:gpt-realtime-2.1-mini"
             cand_sr = 24000
+        elif cand == "gemini":
+            v_disp = self._gemini_voice
+            model_tag = "gemini:gemini-3.8-flash-tts"
+            cand_sr = 24000
         else:
             v_disp = dict(DEEPGRAM_TTS_VOICES).get(self._deepgram_voice, self._deepgram_voice)
             model_tag = f"deepgram:{self._deepgram_voice}"
@@ -5295,6 +5366,55 @@ class StreamingSpeechQueue:
                         voice_id=self._eleven_vid,
                         cancel_event=self._cancel_ev,
                     )
+                elif cand == "gemini":
+                    # Batch up to 2 queued sentences per Gemini TTS request to cut tone-drift seams & rate-limit load
+                    batch_txt = str(item or "").strip()
+                    try:
+                        nxt = self._q.get_nowait()
+                        if nxt is None:
+                            self._q.put(None)
+                        elif isinstance(nxt, str) and nxt.strip() and (len(batch_txt) + len(nxt) <= 320):
+                            batch_txt = f"{batch_txt} {nxt.strip()}".strip()
+                        elif nxt is not None:
+                            self._q.put(nxt)
+                    except queue.Empty:
+                        pass
+
+                    def _gen_gemini_pipelined(_txt=batch_txt):
+                        if not _txt or self._cancel_ev.is_set():
+                            return
+                        pcm_b, sr_g, _gm = _synthesize_gemini_pcm(
+                            _txt,
+                            api_key=self._api_key,
+                            voice=self._gemini_voice,
+                            cancel_event=self._cancel_ev,
+                        )
+                        if pcm_b and not self._cancel_ev.is_set():
+                            if sr_g != 24000:
+                                usable = len(pcm_b) - (len(pcm_b) % 2)
+                                if usable >= 4:
+                                    s_in = array("h")
+                                    s_in.frombytes(pcm_b[:usable])
+                                    if sys.byteorder != "little":
+                                        s_in.byteswap()
+                                    n_out = max(1, int(round(len(s_in) * 24000.0 / float(max(8000, sr_g)))))
+                                    s_out = array("h")
+                                    ratio = float(max(8000, sr_g)) / 24000.0
+                                    for i_o in range(n_out):
+                                        pos = i_o * ratio
+                                        idx = int(pos)
+                                        frac = pos - idx
+                                        val = s_in[idx] * (1.0 - frac) + s_in[idx + 1] * frac if idx + 1 < len(s_in) else s_in[-1]
+                                        s_out.append(max(-32768, min(32767, int(round(val)))))
+                                    if sys.byteorder != "little":
+                                        s_out.byteswap()
+                                    pcm_b = s_out.tobytes()
+                            for off in range(0, len(pcm_b), 4800):
+                                if self._cancel_ev.is_set():
+                                    break
+                                yield pcm_b[off:off + 4800]
+
+                    gen_pcm = _gen_gemini_pipelined()
                 else:
                     gen_pcm = _stream_deepgram_pcm(
                         item,
@@ -5423,9 +5543,20 @@ def start_streaming_speech(
                 chosen_cand = cand
                 chosen_key = k
                 break
+        elif cand == "gemini" and engine == "gemini":
+            k = store.get_api_key("gemini")
+            if k:
+                chosen_cand = "gemini"
+                chosen_key = k
+                break
         elif engine != "auto" and cand == engine:
-            # User explicitly chose a non-streaming TTS engine (e.g. gemini/groq/system) — fall back cleanly
+            # User explicitly chose a non-streaming TTS engine (e.g. groq/system) — fall back cleanly
             return None
+    if not chosen_cand and engine == "auto":
+        k_gem = store.get_api_key("gemini")
+        if k_gem:
+            chosen_cand = "gemini"
+            chosen_key = k_gem
     if not chosen_cand or not chosen_key:
         return None
 
@@ -5466,7 +5597,7 @@ def start_streaming_speech(
         _ACTIVE_CANCEL_EVENT = cancel_ev
         _TTS_SPEAKING = True
 
-    return StreamingSpeechQueue(
+    _sq_obj = StreamingSpeechQueue(
         candidate=chosen_cand,
         api_key=chosen_key,
         config_path=config_path,
@@ -5482,6 +5613,13 @@ def start_streaming_speech(
         on_speech_meta=on_speech_meta,
         on_finished=on_finished,
     )
+    _gem_v = str(cfg.get("gemini_voice_name") or "Kore").strip()
+    if ov_clean:
+        _ov_gem = resolve_slot_tts_voice("gemini", ov_clean, cfg, persona_id=persona_id)
+        if _ov_gem:
+            _gem_v = _ov_gem
+    _sq_obj._gemini_voice = _gem_v
+    return _sq_obj
 
 
 _CORE_FAIRYBREAD_STT_VOCAB: tuple[str, ...] = (
@@ -5699,8 +5837,11 @@ class GeminiLiveTranscribeClient:
             return True
         self._stop_ev.clear()
         self._failed = False
-        self._opened_ts = time.monotonic()
-        self._last_audio_ts = self._opened_ts
+        self._opened_ts = 0.0
+        self._last_audio_ts = time.monotonic()
+        with self._q_lock:
+            self._queue.clear()
+            self._final_chunks.clear()
         self._thread = threading.Thread(target=self._run_loop, name="gemini-live-stt", daemon=True)
         self._thread.start()
         return True
@@ -5709,15 +5850,16 @@ class GeminiLiveTranscribeClient:
         """Queue voiced PCM16 audio for WebSocket streaming (echo-gated while TTS speaks)."""
         if not pcm16_bytes or self._stop_ev.is_set() or self._failed:
             return False
-        if is_speaking(cooldown_sec=0.35):
+        if is_speaking(cooldown_sec=0.18):
             return False
         pcm_16k = _resample_pcm16_mono_to_16k(pcm16_bytes, sample_rate)
         if not pcm_16k:
             return False
         self._last_audio_ts = time.monotonic()
         with self._q_lock:
-            if len(self._queue) < 200:
-                self._queue.append(pcm_16k)
+            if len(self._queue) >= 200:
+                return False
+            self._queue.append(pcm_16k)
         return True
 
     def drain_final_text(self) -> str:
@@ -5731,7 +5873,7 @@ class GeminiLiveTranscribeClient:
         if self._opened_ts > 0.0:
             dur = max(0.0, time.monotonic() - self._opened_ts)
             self._opened_ts = 0.0
-            if dur >= 1.0:
+            if dur >= 0.05:
                 try:
                     from cost_service import emit_stt_cost
                     emit_stt_cost("gemini:gemini-transcribe-live-1", dur)
@@ -5758,6 +5900,8 @@ class GeminiLiveTranscribeClient:
                 )
             async with client.aio.live.connect(model="gemini-transcribe-live-1", config=cfg) as session:
                 self._connected = True
+                self._opened_ts = time.monotonic()
+                self._last_audio_ts = self._opened_ts
                 _log_voice_diagnostic("GeminiLiveTranscribeClient connected (gemini-transcribe-live-1)")
 
                 async def _sender() -> None:

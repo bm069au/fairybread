@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QCompleter, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
-    QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QSystemTrayIcon, QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser, QTextEdit, QToolButton, QVBoxLayout, QWidget, QWidgetAction,
+    QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QSystemTrayIcon, QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser, QTextEdit, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget, QWidgetAction,
 )
 
 try:
@@ -126,6 +126,81 @@ from palace_config import (
     suggest_squad_icon_for_name,
 )
 from session_store import SessionStore
+
+
+class _LibreOptionsTreeWidget(QTreeWidget):
+    """Native tree sidebar combining mIRC's crisp [+]/[-] expand boxes with LibreOffice's clean 1px connector lines."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setHeaderHidden(True)
+        self.setColumnCount(1)
+        self.setIndentation(18)
+        self.setRootIsDecorated(True)
+        self.setAnimated(False)
+        self.setUniformRowHeights(True)
+        self.setExpandsOnDoubleClick(True)
+        self._line_color = QColor('#666666')
+        self._box_bg = QColor('#181818')
+        self._box_fg = QColor('#d8d8d8')
+
+    def set_branch_palette(self, *, is_light: bool = False):
+        if is_light:
+            self._line_color = QColor('#9a9a9a')
+            self._box_bg = QColor('#ffffff')
+            self._box_fg = QColor('#333333')
+        else:
+            self._line_color = QColor('#606060')
+            self._box_bg = QColor('#1a1a1a')
+            self._box_fg = QColor('#d8d8d8')
+        self.viewport().update()
+
+    def drawBranches(self, painter: QPainter, rect: QRect, index):
+        if not index.isValid():
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        is_sel = self.selectionModel().isSelected(index) if self.selectionModel() is not None else False
+        if is_sel:
+            painter.fillRect(rect, QColor('#0078d4'))
+        indent = max(14, self.indentation())
+        has_children = self.model().hasChildren(index)
+        is_expanded = self.isExpanded(index)
+        parent_idx = index.parent()
+        is_child = parent_idx.isValid()
+
+        line_pen = QPen(QColor('#8cc4f0') if is_sel else self._line_color, 1)
+        painter.setPen(line_pen)
+
+        cy = rect.top() + rect.height() // 2
+        if not is_child:
+            # Top-level category: draw crisp 9x9 mIRC-style [+]/[-] box when it has sub-pages
+            if has_children:
+                cx = rect.left() + indent // 2 + 1
+                bx = cx - 4
+                by = cy - 4
+                # Thin vertical stub downward to children when expanded
+                if is_expanded:
+                    painter.drawLine(cx, by + 9, cx, rect.bottom())
+                painter.fillRect(QRect(bx, by, 9, 9), QColor('#0062ad') if is_sel else self._box_bg)
+                painter.setPen(QPen(QColor('#ffffff') if is_sel else self._line_color, 1))
+                painter.drawRect(bx, by, 8, 8)
+                painter.setPen(QPen(QColor('#ffffff') if is_sel else self._box_fg, 1))
+                # Horizontal bar of '-' / '+'
+                painter.drawLine(bx + 2, cy, bx + 6, cy)
+                if not is_expanded:
+                    # Vertical bar of '+'
+                    painter.drawLine(cx, by + 2, cx, by + 6)
+        else:
+            # Child sub-page: draw crisp 1px LibreOffice-style vertical trunk + horizontal stub
+            trunk_x = rect.left() + indent // 2 + 1
+            row = index.row()
+            sibling_count = self.model().rowCount(parent_idx)
+            is_last = (row == sibling_count - 1)
+            painter.drawLine(trunk_x, rect.top(), trunk_x, cy if is_last else rect.bottom())
+            painter.drawLine(trunk_x, cy, rect.right() - 3, cy)
+
+        painter.restore()
 
 
 class _NoScrollWheelFilter(QObject):
@@ -1360,6 +1435,14 @@ class VoiceCompanionWorker(QThread):
                     self.noise_skipped.emit(display_transcript or transcript)
                 self.completed.emit(None, "")
                 return
+            if self.companion_enabled:
+                from voice_service import is_voice_stop_interrupt_command, stop_speaking as _stop_spk_cmd
+                _is_stop_cmd, _matched_stop = is_voice_stop_interrupt_command(clean_transcript)
+                if _is_stop_cmd:
+                    _stop_spk_cmd()
+                    self.noise_skipped.emit(f"🔇 Stopped ({_matched_stop})")
+                    self.completed.emit(None, "")
+                    return
             # Publish recognized spoken words to UI immediately before memory/LLM calls
             self.transcript_ready.emit(display_transcript, clean_transcript)
             if not self.companion_enabled or self.companion is None:
@@ -2360,12 +2443,12 @@ class ManageAIsDialog(QDialog):
         self.nav_search_edit = QLineEdit(self)
         self.nav_search_edit.setPlaceholderText('Type to search…')
         self.nav_search_edit.setClearButtonEnabled(True)
-        self.nav_search_edit.setFixedWidth(220)
+        self.nav_search_edit.setFixedWidth(226)
         self.nav_search_edit.setToolTip('Filter Options categories and pages by keyword')
         left_nav_col.addWidget(self.nav_search_edit)
-        self.nav_list = QListWidget()
-        self.nav_list.setObjectName('sidebarList')
-        self.nav_list.setFixedWidth(220)
+        self.nav_list = _LibreOptionsTreeWidget(self)
+        self.nav_list.setObjectName('sidebarTree')
+        self.nav_list.setFixedWidth(226)
         left_nav_col.addWidget(self.nav_list, 1)
         root_layout.addLayout(left_nav_col)
 
@@ -2450,7 +2533,7 @@ class ManageAIsDialog(QDialog):
             pass
 
         self.nav_search_edit.textChanged.connect(self._on_nav_search_changed)
-        self.nav_list.currentRowChanged.connect(self._on_nav_row_changed)
+        self.nav_list.currentItemChanged.connect(self._on_nav_item_changed)
         self.nav_list.itemClicked.connect(self._on_nav_item_clicked)
         page_aliases = {
             'Permissions': 'AI Access Permissions',
@@ -2561,7 +2644,7 @@ class ManageAIsDialog(QDialog):
         providers_page_idx = p_idx('AI Providers')
         backup_page_idx = p_idx('Backup & Restore')
         init_sub = voice_sub_map.get(initial_page)
-        self._tree_expanded_groups = dict.fromkeys(('Setup & Restore', 'AI Providers & API Keys', 'Text Mode'), True)
+        self._tree_expanded_groups = {}
         self._rebuild_nav_list(target_page_idx=target_idx, voice_sub_idx=init_sub)
         if target_idx == voice_page_idx and hasattr(self, '_select_voice_subpage'):
             self._select_voice_subpage(0 if init_sub is None else init_sub)
@@ -2585,14 +2668,19 @@ class ManageAIsDialog(QDialog):
     def _apply_libreoffice_dialog_theme(self, theme_id: str = 'dark'):
         t_dict = load_theme_dict(theme_id)
         is_light = _is_light_theme(t_dict)
-        bg_dlg = str(t_dict.get('bg_main') or ('#ffffff' if is_light else '#1e1e1e'))
-        bg_tree = str(t_dict.get('bg_sidebar') or ('#f8f9fa' if is_light else '#171717'))
-        bg_ctrl = str(t_dict.get('bg_card') or ('#ffffff' if is_light else '#262626'))
-        fg_main = ensure_min_contrast_color(str(t_dict.get('text_primary') or ('#1f2328' if is_light else '#f0f0f0')), bg_dlg, min_ratio=4.5)
-        fg_muted = ensure_min_contrast_color(str(t_dict.get('text_secondary') or ('#57606a' if is_light else '#a0a0a0')), bg_dlg, min_ratio=3.2)
-        bd_col = ensure_min_contrast_color(str(t_dict.get('border') or ('#c8ccd0' if is_light else '#454545')), bg_dlg, min_ratio=1.6)
-        sel_bg = ensure_min_contrast_color('#0078d4', bg_dlg, min_ratio=1.9)
-        sel_fg = ensure_min_contrast_color('#ffffff', sel_bg, min_ratio=4.5)
+        # True LibreOffice Dark Charcoal / Clean Light palette (never navy-blue chat skin)
+        bg_dlg = '#f4f5f7' if is_light else '#1c1c1c'
+        bg_tree = '#ffffff' if is_light else '#141414'
+        bg_ctrl = '#ffffff' if is_light else '#242424'
+        bg_btn = '#eceef1' if is_light else '#2d2d2d'
+        fg_main = '#1c1c1c' if is_light else '#f0f0f0'
+        fg_muted = '#5c6370' if is_light else '#a0a0a0'
+        bd_col = '#b8bec6' if is_light else '#4d4d4d'
+        bd_tree = '#a8aeb6' if is_light else '#4a4a4a'
+        sel_bg = '#0078d4'
+        sel_fg = '#ffffff'
+        if hasattr(self, 'nav_list') and hasattr(self.nav_list, 'set_branch_palette'):
+            self.nav_list.set_branch_palette(is_light=is_light)
         chk_qss = build_checkbox_qss(sel_bg, bg_ctrl, bd_col, bg_dlg, scope_prefix='QDialog')
         self.setStyleSheet(
             f'QDialog {{ background: {bg_dlg}; color: {fg_main}; font-family: "Segoe UI", sans-serif; font-size: 12px; }} '
@@ -2600,11 +2688,12 @@ class ManageAIsDialog(QDialog):
             f'QDialog QScrollArea, QDialog QScrollArea > QWidget, QDialog QScrollArea > QWidget > QWidget, QDialog QStackedWidget {{ background: {bg_dlg}; border: none; }} '
             f'QDialog QLabel {{ background: transparent; color: {fg_main}; border: none; }} '
             f'QDialog QLabel#muted {{ color: {fg_muted}; font-size: 11.5px; }} '
-            f'QDialog QListWidget#sidebarList {{ background: {bg_tree}; color: {fg_main}; border: 1px solid {bd_col}; border-radius: 0px; padding: 2px 0px; font-size: 11.5px; outline: none; }} '
-            f'QDialog QListWidget#sidebarList::item {{ padding: 4px 8px; border-radius: 0px; margin: 0px; color: {fg_main}; }} '
-            f'QDialog QListWidget#sidebarList::item:selected {{ background: {sel_bg}; color: {sel_fg}; font-weight: 600; }} '
-            f'QDialog QListWidget#sidebarList::item:hover:!selected {{ background: {"#e8eef5" if is_light else "#2b2b2b"}; }} '
+            f'QDialog QTreeWidget#sidebarTree {{ background: {bg_tree}; color: {fg_main}; border: 1px solid {bd_tree}; border-radius: 0px; padding: 3px 0px; font-size: 12px; outline: none; }} '
+            f'QDialog QTreeWidget#sidebarTree::item {{ height: 23px; padding: 0px 6px; border: none; color: {fg_main}; }} '
+            f'QDialog QTreeWidget#sidebarTree::item:selected {{ background: {sel_bg}; color: {sel_fg}; }} '
+            f'QDialog QTreeWidget#sidebarTree::item:hover:!selected {{ background: {"#e8eef5" if is_light else "#262626"}; }} '
             f'QDialog QLineEdit, QDialog QComboBox, QDialog QTextEdit {{ background: {bg_ctrl}; color: {fg_main}; border: 1px solid {bd_col}; border-radius: 2px; padding: 3px 6px; min-height: 22px; }} '
+            f'QDialog QLineEdit:focus, QDialog QComboBox:focus, QDialog QTextEdit:focus {{ border-color: {sel_bg}; }} '
             f'QDialog QSpinBox, QDialog QDoubleSpinBox {{ background: {bg_ctrl}; color: {fg_main}; border: 1px solid {bd_col}; border-radius: 2px; padding: 3px 26px 3px 6px; min-height: 22px; }} '
             f'QDialog QSpinBox::up-button, QDialog QDoubleSpinBox::up-button {{ subcontrol-origin: border; subcontrol-position: top right; width: 22px; border-left: 1px solid {bd_col}; border-bottom: 1px solid {bd_col}; border-top-right-radius: 2px; background: {bg_tree}; }} '
             f'QDialog QSpinBox::down-button, QDialog QDoubleSpinBox::down-button {{ subcontrol-origin: border; subcontrol-position: bottom right; width: 22px; border-left: 1px solid {bd_col}; border-bottom-right-radius: 2px; background: {bg_tree}; }} '
@@ -2613,8 +2702,8 @@ class ManageAIsDialog(QDialog):
             f'QDialog QSpinBox::down-arrow, QDialog QDoubleSpinBox::down-arrow {{ width: 0px; height: 0px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid {fg_main}; }} '
             f'QSpinBox QLineEdit, QDoubleSpinBox QLineEdit, QDialog QSpinBox QLineEdit, QDialog QDoubleSpinBox QLineEdit {{ background: transparent; border: none; padding: 0px; margin: 0px; min-height: 0px; }} '
             f'QDialog QComboBox QAbstractItemView {{ background: {bg_ctrl}; color: {fg_main}; selection-background-color: {sel_bg}; selection-color: {sel_fg}; border: 1px solid {bd_col}; outline: none; padding: 2px; }} '
-            f'QDialog QPushButton {{ background: {bg_ctrl}; color: {fg_main}; border: 1px solid {bd_col}; border-radius: 3px; padding: 3px 10px; }} '
-            f'QDialog QPushButton:hover {{ border-color: {sel_bg}; background: {"#eef4fb" if is_light else "#2f343d"}; }} '
+            f'QDialog QPushButton {{ background: {bg_btn}; color: {fg_main}; border: 1px solid {bd_col}; border-radius: 3px; padding: 4px 12px; min-height: 20px; }} '
+            f'QDialog QPushButton:hover {{ border-color: {sel_bg}; background: {"#dfe6ef" if is_light else "#383838"}; }} '
             f'QDialog QPushButton:default {{ border: 1px solid {sel_bg}; font-weight: 600; }} '
             f'QDialog QCheckBox {{ color: {fg_main}; spacing: 7px; }} '
             f'QDialog QCheckBox:checked {{ color: {fg_main}; font-weight: 600; }} '
@@ -2746,7 +2835,7 @@ class ManageAIsDialog(QDialog):
         query = self.nav_search_edit.text().strip().lower() if hasattr(self, 'nav_search_edit') else ''
         tree_groups = self._get_libreoffice_tree_groups()
         if not hasattr(self, '_tree_expanded_groups'):
-            self._tree_expanded_groups = dict.fromkeys(('Setup & Restore', 'Appearance & Startup', 'AI Providers & API Keys', 'Profiles & Squads'), True)
+            self._tree_expanded_groups = {}
 
         p_idx = self.SETTINGS_PAGES.index
         target_sub = None
@@ -2777,7 +2866,7 @@ class ManageAIsDialog(QDialog):
         try:
             self.nav_list.blockSignals(True)
             self.nav_list.clear()
-            selected_row = -1
+            selected_item: QTreeWidgetItem | None = None
             for g_name, g_tip, children in tree_groups:
                 matched_children = [
                     c for c in children
@@ -2787,60 +2876,33 @@ class ManageAIsDialog(QDialog):
                     continue
                 if len(children) == 1 and len(matched_children) == 1:
                     c_pidx, c_sub, _c_lbl, c_tip, _c_kw = matched_children[0]
-                    direct_it = QListWidgetItem(f'  {g_name}')
-                    direct_it.setData(Qt.ItemDataRole.UserRole, (c_pidx, c_sub, g_name, False))
-                    direct_it.setToolTip(c_tip or g_tip)
-                    self.nav_list.addItem(direct_it)
+                    direct_it = QTreeWidgetItem([g_name])
+                    direct_it.setData(0, Qt.ItemDataRole.UserRole, (c_pidx, c_sub, g_name, False))
+                    direct_it.setToolTip(0, c_tip or g_tip)
+                    self.nav_list.addTopLevelItem(direct_it)
                     if (c_pidx, c_sub) == target:
-                        selected_row = self.nav_list.count() - 1
+                        selected_item = direct_it
                     continue
                 is_exp = bool(query) or bool(self._tree_expanded_groups.get(g_name, False))
-                prefix = '▾ ' if is_exp else '▸ '
                 first_c = matched_children[0]
-                hdr_it = QListWidgetItem(f'{prefix}{g_name}')
-                hdr_it.setData(Qt.ItemDataRole.UserRole, (first_c[0], first_c[1], g_name, True))
-                hdr_it.setToolTip(g_tip)
-                self.nav_list.addItem(hdr_it)
-                if not is_exp:
-                    if any(child[:2] == target for child in matched_children):
-                        selected_row = self.nav_list.count() - 1
-                    continue
-                for c_i, (c_pidx, c_sub, c_lbl, c_tip, _c_kw) in enumerate(matched_children):
-                    branch_glyph = '  └─ ' if c_i == len(matched_children) - 1 else '  ├─ '
-                    child_it = QListWidgetItem(f'{branch_glyph}{c_lbl}')
-                    child_it.setData(Qt.ItemDataRole.UserRole, (c_pidx, c_sub, g_name, False))
-                    child_it.setToolTip(c_tip)
-                    self.nav_list.addItem(child_it)
+                hdr_it = QTreeWidgetItem([g_name])
+                hdr_it.setData(0, Qt.ItemDataRole.UserRole, (first_c[0], first_c[1], g_name, True))
+                hdr_it.setToolTip(0, g_tip)
+                self.nav_list.addTopLevelItem(hdr_it)
+                for c_pidx, c_sub, c_lbl, c_tip, _c_kw in matched_children:
+                    child_it = QTreeWidgetItem([c_lbl])
+                    child_it.setData(0, Qt.ItemDataRole.UserRole, (c_pidx, c_sub, g_name, False))
+                    child_it.setToolTip(0, c_tip)
+                    hdr_it.addChild(child_it)
                     if (c_pidx, c_sub) == target:
-                        selected_row = self.nav_list.count() - 1
+                        selected_item = child_it if is_exp else hdr_it
+                hdr_it.setExpanded(is_exp)
 
             self.nav_list.clearSelection()
-            if selected_row >= 0:
-                self.nav_list.setCurrentRow(selected_row)
-                sel_it = self.nav_list.item(selected_row)
-                if sel_it is not None:
-                    sel_it.setSelected(True)
-                    self.nav_list.scrollToItem(sel_it)
-                # Re-assert selection after Qt finishes processing mousePress/mouseRelease
-                # using a generation token + try/finally so stale timers or exceptions never steal focus or leak signal blocks.
-                self._nav_rebuild_gen = int(getattr(self, '_nav_rebuild_gen', 0)) + 1
-                _row_snap = selected_row
-                _gen_snap = self._nav_rebuild_gen
-                def _reassert_sel(r=_row_snap, g=_gen_snap):
-                    if int(getattr(self, '_nav_rebuild_gen', 0)) != g or getattr(self, '_nav_rebuilding', False):
-                        return
-                    if not (0 <= r < self.nav_list.count()):
-                        return
-                    self.nav_list.blockSignals(True)
-                    try:
-                        self.nav_list.clearSelection()
-                        self.nav_list.setCurrentRow(r)
-                        it_r = self.nav_list.item(r)
-                        if it_r is not None:
-                            it_r.setSelected(True)
-                    finally:
-                        self.nav_list.blockSignals(False)
-                QTimer.singleShot(0, _reassert_sel)
+            if selected_item is not None:
+                self.nav_list.setCurrentItem(selected_item)
+                selected_item.setSelected(True)
+                self.nav_list.scrollToItem(selected_item)
             self.pages.setCurrentIndex(target_page_idx)
             if active_child_label == active_group_name or any(
                 g == active_group_name and len(ch) == 1 for g, _t, ch in tree_groups
@@ -2852,25 +2914,21 @@ class ManageAIsDialog(QDialog):
             self.nav_list.blockSignals(False)
             self._nav_rebuilding = False
 
-    def _on_nav_row_changed(self, row: int):
-        if getattr(self, '_nav_rebuilding', False) or row < 0:
+    def _on_nav_item_changed(self, item: QTreeWidgetItem | None, _prev: QTreeWidgetItem | None = None):
+        if getattr(self, '_nav_rebuilding', False) or item is None:
             return
-        item = self.nav_list.item(row)
-        if item is None:
-            return
-        raw_item_txt = item.text()
-        meta = item.data(Qt.ItemDataRole.UserRole)
+        raw_item_txt = item.text(0)
+        meta = item.data(0, Qt.ItemDataRole.UserRole)
         if not isinstance(meta, tuple) or len(meta) < 2:
-            self.pages.setCurrentIndex(max(0, min(self.pages.count() - 1, row)))
             return
         page_idx, sub_idx = meta[0], meta[1]
         g_name = meta[2] if len(meta) >= 3 else 'General'
         is_hdr = bool(meta[3]) if len(meta) >= 4 else False
         p_idx = self.SETTINGS_PAGES.index
         self._nav_active_target = (page_idx, sub_idx)
-        if is_hdr and not self._tree_expanded_groups.get(g_name, False):
+        if is_hdr and not item.isExpanded():
+            item.setExpanded(True)
             self._tree_expanded_groups[g_name] = True
-            self._rebuild_nav_list(target_page_idx=page_idx, voice_sub_idx=sub_idx)
         self.pages.setCurrentIndex(page_idx)
         if page_idx == p_idx('Voice & Audio') and hasattr(self, '_select_voice_subpage'):
             self._select_voice_subpage(0 if sub_idx is None else int(sub_idx))
@@ -2891,29 +2949,25 @@ class ManageAIsDialog(QDialog):
                 select_profiles(0 if sub_idx is None else int(sub_idx))
         if page_idx == p_idx('Backup & Restore'):
             self._ensure_backup_storage_loaded()
-        clean_lbl = raw_item_txt.replace('▾ ', '').replace('▸ ', '').replace('├─ ', '').replace('└─ ', '').strip()
+        clean_lbl = raw_item_txt.strip()
         if is_hdr:
             self.setWindowTitle(f'Options — Fairybread — {g_name}')
         else:
             self.setWindowTitle(f'Options — Fairybread — {g_name} — {clean_lbl}')
 
-    def _on_nav_item_clicked(self, item: QListWidgetItem | None):
+    def _on_nav_item_clicked(self, item: QTreeWidgetItem | None, _col: int = 0):
         if item is None or getattr(self, '_nav_rebuilding', False):
             return
-        meta = item.data(Qt.ItemDataRole.UserRole)
+        meta = item.data(0, Qt.ItemDataRole.UserRole)
         if not isinstance(meta, tuple) or len(meta) < 2:
             return
-        page_idx, sub_idx = meta[0], meta[1]
         g_name = meta[2] if len(meta) >= 3 else ''
-        is_hdr = bool(meta[3]) if len(meta) >= 4 else (sub_idx is None)
+        is_hdr = bool(meta[3]) if len(meta) >= 4 else False
         if is_hdr and g_name:
             if getattr(self, '_last_clicked_tree_hdr', '') == g_name:
-                new_exp = not bool(self._tree_expanded_groups.get(g_name, False))
+                new_exp = not item.isExpanded()
+                item.setExpanded(new_exp)
                 self._tree_expanded_groups[g_name] = new_exp
-                active_page, active_sub = getattr(self, '_nav_active_target', (page_idx, sub_idx))
-                self._rebuild_nav_list(
-                    target_page_idx=active_page, voice_sub_idx=active_sub, expand_active=False
-                )
             self._last_clicked_tree_hdr = g_name
         else:
             self._last_clicked_tree_hdr = ''
@@ -6127,6 +6181,24 @@ class ManageAIsDialog(QDialog):
         nl_cmd_row.addWidget(self.voice_newline_phrases_edit, 1)
         adv_lay.addLayout(nl_cmd_row)
 
+        from voice_service import DEFAULT_VOICE_STOP_PHRASES
+        default_stop_quoted = format_quoted_phrase_list(DEFAULT_VOICE_STOP_PHRASES)
+        stop_cmd_row = QHBoxLayout()
+        stop_lbl = QLabel('Stop / Interrupt Speaking phrases:')
+        stop_lbl.setMinimumWidth(215)
+        self.voice_stop_phrases_edit = QuotedPhraseTextEdit(
+            str(v_cfg.get('voice_stop_phrases') or default_stop_quoted),
+            min_height=42,
+            max_height=60,
+        )
+        self.voice_stop_phrases_edit.setPlaceholderText(default_stop_quoted)
+        self.voice_stop_phrases_edit.setToolTip(
+            'Double-quoted vocal commands (e.g. "stop", "quiet", "hold on") that immediately silence AI speech without sending a message'
+        )
+        stop_cmd_row.addWidget(stop_lbl)
+        stop_cmd_row.addWidget(self.voice_stop_phrases_edit, 1)
+        adv_lay.addLayout(stop_cmd_row)
+
         def _reset_vocal_commands():
             self.ignore_vocal_noises_check.setChecked(True)
             self.highlight_spoken_fillers_check.setChecked(True)
@@ -6137,6 +6209,8 @@ class ManageAIsDialog(QDialog):
             self.voice_undo_phrases_edit.setText(default_undo_quoted)
             self.voice_clear_phrases_edit.setText(default_clear_quoted)
             self.voice_newline_phrases_edit.setText(default_newline_quoted)
+            if hasattr(self, 'voice_stop_phrases_edit'):
+                self.voice_stop_phrases_edit.setText(default_stop_quoted)
 
         reset_vcmd_btn.clicked.connect(_reset_vocal_commands)
 
@@ -6232,6 +6306,7 @@ class ManageAIsDialog(QDialog):
                 'voice_undo_phrases': format_quoted_phrase_list(self.voice_undo_phrases_edit.text().strip()) if hasattr(self, 'voice_undo_phrases_edit') else '',
                 'voice_clear_phrases': format_quoted_phrase_list(self.voice_clear_phrases_edit.text().strip()) if hasattr(self, 'voice_clear_phrases_edit') else '',
                 'voice_newline_phrases': format_quoted_phrase_list(self.voice_newline_phrases_edit.text().strip()) if hasattr(self, 'voice_newline_phrases_edit') else '',
+                'voice_stop_phrases': format_quoted_phrase_list(self.voice_stop_phrases_edit.text().strip()) if hasattr(self, 'voice_stop_phrases_edit') else '',
                 'status_notification_style': str(self.status_style_combo.currentData() or 'text'),
                 'voice_companion_enabled': self.voice_companion_check.isChecked(),
                 'spoken_summary_for_background': self.spoken_summary_check.isChecked(),
@@ -7052,6 +7127,7 @@ class ManageAIsDialog(QDialog):
         self.set_active_persona_btn = QPushButton('✓ Set Active for Solo Voice')
         self.set_active_persona_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.set_active_persona_btn.setToolTip('Make this persona the active personality for Solo Voice Mode')
+        self.set_active_persona_btn.hide()
         new_pers_btn = QPushButton('+ New')
         new_pers_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         new_pers_btn.setToolTip('Create a new custom Roleplay Persona with a custom speaker name, traits & blueprint')
@@ -7364,13 +7440,23 @@ class ManageAIsDialog(QDialog):
                     self._voice_nav_expanded = True
                     self._rebuild_nav_list(target_page_idx=voice_page_idx, voice_sub_idx=stack_i)
                 else:
-                    for r in range(self.nav_list.count()):
-                        it = self.nav_list.item(r)
-                        u_meta = it.data(Qt.ItemDataRole.UserRole) if it else None
-                        if isinstance(u_meta, tuple) and u_meta[:2] == (voice_page_idx, stack_i) and not (len(u_meta) >= 4 and u_meta[3]):
-                            was_blocked = self.nav_list.blockSignals(True)
-                            self.nav_list.setCurrentRow(r)
-                            self.nav_list.blockSignals(was_blocked)
+                    for top_i in range(self.nav_list.topLevelItemCount()):
+                        top_it = self.nav_list.topLevelItem(top_i)
+                        if top_it is None:
+                            continue
+                        candidates = [top_it] + [top_it.child(ci) for ci in range(top_it.childCount())]
+                        matched = False
+                        for it in candidates:
+                            u_meta = it.data(0, Qt.ItemDataRole.UserRole) if it else None
+                            if isinstance(u_meta, tuple) and u_meta[:2] == (voice_page_idx, stack_i) and not (len(u_meta) >= 4 and u_meta[3]):
+                                was_blocked = self.nav_list.blockSignals(True)
+                                if it.parent() is not None:
+                                    it.parent().setExpanded(True)
+                                self.nav_list.setCurrentItem(it)
+                                self.nav_list.blockSignals(was_blocked)
+                                matched = True
+                                break
+                        if matched:
                             break
 
         self._select_voice_subpage = _select_voice_subpage
@@ -11380,7 +11466,7 @@ class ManageAIsDialog(QDialog):
         launch_btn.clicked.connect(_launch_setup_wizard)
         btn_row.addWidget(launch_btn)
 
-        goto_prov_btn = QPushButton('Next: Direct Providers & Ollama →')
+        goto_prov_btn = QPushButton('Next: Direct Providers && Ollama →')
         goto_prov_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         goto_prov_btn.clicked.connect(
             lambda: (
@@ -13293,8 +13379,7 @@ class PalaceWindow(QMainWindow):
         self.palace_code_btn.setCheckable(True)
         self.palace_code_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.palace_code_btn.setToolTip(
-            'Fairybread Code & Self-Mod Mode ({}): OFF = safe everyday chat (never self-patches); '
-            'ON = AI intent router automatically detects Read-Only Inspection, Planning, or Sandbox Self-Patching from natural language'
+            'Code & Self-Mod Mode ({}): Optional manual switch — AIs can already inspect Fairybread code on demand when you ask; turn ON to allow sandbox self-patching.'
         )
         self.palace_code_btn.setStyleSheet(
             'QPushButton { background: #161b22; color: #6e7681; border: 1px solid #21262d; '
@@ -14827,26 +14912,11 @@ class PalaceWindow(QMainWindow):
         v_cfg = load_voice_settings(self.config_path)
         v_profiles = load_voice_profiles(self.config_path)
         v_squads = load_voice_squads(self.config_path)
+        from palace_config import _coerce_safe_bool as _sb_vm
         cur_v_prof = str(v_cfg.get('active_voice_profile') or 'single_standard_gemini')
         cur_v_squad = str(v_cfg.get('active_voice_squad') or 'openrouter_demo')
-        multi_on = bool(v_cfg.get('multi_ai_voice_enabled', False))
+        multi_on = _sb_vm(v_cfg.get('multi_ai_voice_enabled', False), False)
 
-        prof_hdr = QAction('🎙️ Single-AI Profiles (Fast Voice Default)', self.audio_menu)
-        prof_hdr.setEnabled(False)
-        self.audio_menu.addAction(prof_hdr)
-
-        for vp_id, vp_meta in v_profiles.items():
-            vp_lbl = str(vp_meta.get('label') or vp_id).replace('&', '&&')
-            vp_desc = str(vp_meta.get('description') or '')
-            p_act = QAction(vp_lbl, self.audio_menu)
-            p_act.setCheckable(True)
-            p_act.setChecked((not multi_on) and (vp_id == cur_v_prof))
-            if vp_desc:
-                p_act.setToolTip(vp_desc)
-            p_act.triggered.connect(lambda _c=False, pid=vp_id: self._activate_voice_profile(pid, auto_start_live_voice=True))
-            self.audio_menu.addAction(p_act)
-
-        self.audio_menu.addSeparator()
         sq_menu = self.audio_menu.addMenu('👥 Multi-Agent Voice Squads (Optional)')
         sq_menu.setToolTipsVisible(True)
         solo_only_act = QAction('✓ Single-AI Profile Only (Multi-Agent OFF — Default)', sq_menu)
@@ -15353,6 +15423,12 @@ class PalaceWindow(QMainWindow):
         self.active_voice_mode = str(mode_slug or 'full_conversation').strip().lower()
         if self.active_voice_mode in {'input_only', 'auto_send_silent'}:
             self._talk_only_mode = False
+            win_av_s = getattr(self, '_voice_avatar_window', None)
+            if win_av_s is not None:
+                try:
+                    win_av_s.hide()
+                except Exception:
+                    pass
         save_voice_settings({'speech_button_mode': self.active_voice_mode}, config_path=self.config_path)
         self._update_ai_pill_text()
         if hasattr(self, 'live_voice_button'):
@@ -15935,6 +16011,10 @@ class PalaceWindow(QMainWindow):
         live_reg = self.registry.all() if hasattr(self, 'registry') and self.registry is not None else {}
         is_offscreen_menu = os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
         configured_menu_set: set[str] = {str(k).strip().lower() for k in live_reg.keys() if str(k).strip()}
+        try:
+            _cred_menu = CredentialStore()
+        except Exception:
+            _cred_menu = None
         for pname, pcfg in (configs or {}).items():
             if not isinstance(pcfg, dict):
                 continue
@@ -15942,6 +16022,8 @@ class PalaceWindow(QMainWindow):
             if is_local_or_lan_endpoint(pk, str(pcfg.get('base_url') or '')) and (
                 bool(pcfg.get('enabled')) or bool((pcfg.get('model') or '').strip()) or bool((pcfg.get('base_url') or '').strip())
             ):
+                configured_menu_set.add(pk)
+            elif _cred_menu is not None and bool((_cred_menu.get_api_key(pk) or '').strip()):
                 configured_menu_set.add(pk)
             elif is_offscreen_menu and pk in prov_states and bool(pcfg.get('enabled')):
                 configured_menu_set.add(pk)
@@ -15953,8 +16035,7 @@ class PalaceWindow(QMainWindow):
             or_menu_enabled = isinstance(or_cfg_m, dict) and bool(or_cfg_m.get('enabled'))
         else:
             try:
-                from credential_store import CredentialStore as _CredStoreMenu
-                or_menu_enabled = bool((_CredStoreMenu().get_api_key('openrouter') or '').strip())
+                or_menu_enabled = bool((_cred_menu.get_api_key('openrouter') or '').strip()) if _cred_menu is not None else False
             except Exception:
                 or_menu_enabled = False
         try:
@@ -16332,7 +16413,7 @@ class PalaceWindow(QMainWindow):
             'QMenu::item { padding: 7px 14px; border-radius: 5px; font-size: 12.5px; } '
             'QMenu::item:selected { background: #1e293b; color: #a5b4fc; }'
         )
-        hdr = menu.addAction('⚡ Fast On-the-Fly Agent Switch (Keeps Memory & Thinking Range)')
+        hdr = menu.addAction('⚡ Fast On-the-Fly AI Switch (Keeps Memory && Voice Settings)')
         hdr.setEnabled(False)
         menu.addSeparator()
 
@@ -21248,7 +21329,12 @@ class PalaceWindow(QMainWindow):
             eff_p = temp_ov or (shown_p if (shown_p and shown_p not in {'local', 'fallback', 'injected'}) else cfg_p)
             if not eff_p or eff_p == 'auto':
                 eff_p = next((p for p in ('gemini', 'openai', 'deepseek', 'groq', 'mistral', 'qwen', 'cohere', 'cerebras') if self.provider_states.get(p) is True), 'gemini')
-            v_ov = str(v_cfg.get('voice_model_override') or '').strip() if not temp_ov else ''
+            raw_v_ov = str(v_cfg.get('voice_model_override') or '').strip() if not temp_ov else ''
+            # Only apply voice_model_override when it belongs to the effective provider (prevents "Groq · GPT-6.2 Sol")
+            if raw_v_ov and (eff_p == cfg_p or (cfg_p in {'', 'auto'} and eff_p in raw_v_ov.lower())):
+                v_ov = raw_v_ov
+            else:
+                v_ov = ''
             if not v_ov and ('voice_min_thinking_tick' in v_cfg or 'voice_max_thinking_tick' in v_cfg):
                 min_t = max(1, min(6, int(v_cfg.get('voice_min_thinking_tick', 3) or 3)))
                 max_t = max(min_t, min(6, int(v_cfg.get('voice_max_thinking_tick', max(min_t, 4)) or max(min_t, 4))))
@@ -21338,26 +21424,38 @@ class PalaceWindow(QMainWindow):
                     f'QPushButton:hover {{ background: #1f2633; color: #f0f6fc; }}'
                 )
             win_av = getattr(self, '_voice_avatar_window', None)
-            if win_av is not None and hasattr(win_av, 'top_model_pill_btn'):
-                win_av.top_model_pill_btn.setText(f'🧠 {model_pill_txt}')
-                win_av.top_model_pill_btn.adjustSize()
+            if win_av is not None and hasattr(win_av, 'top_profile_pill_btn'):
+                # Left pill = single active AI model (never a wide A->B range)
+                _av_ai = model_pill_txt
+                if '→' in _av_ai and '·' in _av_ai:
+                    _p_left, _m_right = _av_ai.split('·', 1)
+                    _m_single = _m_right.split('→')[-1].strip()
+                    _av_ai = f'{_p_left.strip()} · {_m_single}'
+                win_av.top_profile_pill_btn.setText(f'🧠 {_av_ai}')
+                win_av.top_profile_pill_btn.adjustSize()
 
         if hasattr(self, 'voice_tts_btn'):
             eng = str(v_cfg.get('tts_engine') or 'auto').strip().lower()
             short = active_tts_label or TTS_ENGINE_SHORT_LABELS.get(eng, eng.title())
+            _speech_lbl = f'⚠ 🔊 Speech: {short} ▾' if tts_fell_back else f'🔊 Speech: {short} ▾'
             if tts_fell_back:
-                self.voice_tts_btn.setText(f'⚠ 🔊 {short} ▾')
+                self.voice_tts_btn.setText(_speech_lbl)
                 self.voice_tts_btn.setStyleSheet(
                     'QPushButton { background: #29230f; color: #eab308; border: 1px solid #eab308; '
                     'padding: 3px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; }'
                 )
             else:
-                self.voice_tts_btn.setText(f'🔊 {short} ▾')
+                self.voice_tts_btn.setText(_speech_lbl)
                 self.voice_tts_btn.setStyleSheet(
                     'QPushButton { background: #161b22; color: #c9d1d9; border: 1px solid #30363d; '
                     'padding: 3px 7px; border-radius: 6px; font-size: 11px; font-weight: 600; } '
                     'QPushButton:hover { color: #f0f6fc; border-color: #58a6ff; }'
                 )
+            win_av_s = getattr(self, '_voice_avatar_window', None)
+            if win_av_s is not None and hasattr(win_av_s, 'top_model_pill_btn'):
+                # Right pill = clearly labelled Speech Conversion Engine
+                win_av_s.top_model_pill_btn.setText(_speech_lbl)
+                win_av_s.top_model_pill_btn.adjustSize()
 
     def _sync_voice_footer_state(self):
         talk_only = bool(getattr(self, '_talk_only_mode', False))
@@ -22004,12 +22102,10 @@ class PalaceWindow(QMainWindow):
         win.return_to_chat_requested.connect(self._return_from_voice_avatar_to_chat)
         if hasattr(win, 'profile_menu_requested'):
             win.profile_menu_requested.connect(
-                lambda: self._show_stage_voice_profile_menu(getattr(win, 'top_profile_pill_btn', None))
+                lambda: self._show_stage_fast_agent_menu(getattr(win, 'top_profile_pill_btn', None))
             )
         if hasattr(win, 'model_control_requested'):
-            win.model_control_requested.connect(
-                lambda: self._show_stage_fast_agent_menu(getattr(win, 'top_model_pill_btn', None))
-            )
+            win.model_control_requested.connect(self._show_voice_tts_menu)
         self._voice_avatar_window = win
         return win
 
@@ -22026,6 +22122,12 @@ class PalaceWindow(QMainWindow):
         win = getattr(self, '_voice_avatar_window', None)
         if win is None:
             return
+        if str(getattr(self, 'active_voice_mode', 'full_conversation') or '').strip().lower() in {'input_only', 'auto_send_silent'}:
+            try:
+                win.hide()
+            except Exception:
+                pass
+            return
         try:
             from palace_config import load_voice_profiles, load_voice_squads
             from voice_service import load_voice_personas, load_voice_settings
@@ -22040,7 +22142,8 @@ class PalaceWindow(QMainWindow):
                 active_p = next((p for p, en in getattr(self, 'provider_states', {}).items() if en is True), '')
             p_col = PROVIDER_CATALOG.get(active_p, {}).get('color', '') or provider_color(active_p) if active_p else ''
             _bp, _bm, _bdisp = self._active_brain_and_model_summary()
-            multi_on = bool(v_cfg.get('multi_ai_voice_enabled', False))
+            from palace_config import _coerce_safe_bool as _sb_av
+            multi_on = _sb_av(v_cfg.get('multi_ai_voice_enabled', False), False)
             if multi_on:
                 sq_id = str(v_cfg.get('active_voice_squad') or 'openrouter_demo')
                 sq_meta = v_squads.get(sq_id) or {}
@@ -22049,8 +22152,26 @@ class PalaceWindow(QMainWindow):
             else:
                 pr_id = str(v_cfg.get('active_voice_profile') or 'single_standard_gemini')
                 pr_meta = v_profiles.get(pr_id) or {}
-                pr_short = str(pr_meta.get('label') or pr_id).split('(')[0].strip()
+                pr_prov = str(pr_meta.get('provider') or '').strip().lower()
+                if _bp and pr_prov and pr_prov != 'auto' and pr_prov != _bp:
+                    matched_pr = next(
+                        (m for m in v_profiles.values() if str(m.get('provider') or '').strip().lower() == _bp),
+                        None,
+                    )
+                    if matched_pr is not None:
+                        pr_short = str(matched_pr.get('label') or _bp).split('(')[0].strip()
+                    else:
+                        pr_short = f'Voice — {provider_display_name(_bp, config_path=self.config_path).split("(")[0].strip()}'
+                else:
+                    pr_short = str(pr_meta.get('label') or pr_id).split('(')[0].strip()
                 prof_pill = f'🎙 Profile: {pr_short} ▾'
+            from voice_service import TTS_ENGINE_SHORT_LABELS as _AV_TTS_SHORT
+            _av_ai_disp = _bdisp
+            if '→' in _av_ai_disp and '·' in _av_ai_disp:
+                _pl, _mr = _av_ai_disp.split('·', 1)
+                _av_ai_disp = f'{_pl.strip()} · {_mr.split("→")[-1].strip()}'
+            _av_tts_eng = str(v_cfg.get('tts_engine') or 'auto').strip().lower()
+            _av_tts_short = _AV_TTS_SHORT.get(_av_tts_eng, _av_tts_eng.title())
             win.apply_settings(
                 shape_id=str(v_cfg.get('voice_avatar_shape') or 'neural_core'),
                 palette_id=str(v_cfg.get('voice_avatar_palette') or 'tulsa_cyan'),
@@ -22059,8 +22180,8 @@ class PalaceWindow(QMainWindow):
                 always_on_top=bool(v_cfg.get('voice_avatar_always_on_top', False)),
                 show_activity=bool(v_cfg.get('voice_avatar_show_activity', True)),
                 cartoon_config=v_cfg.get('cartoon_avatar_config'),
-                model_pill_text=f'🧠 {_bdisp}',
-                profile_pill_text=prof_pill,
+                model_pill_text=f'🔊 Speech: {_av_tts_short} ▾',
+                profile_pill_text=f'🧠 {_av_ai_disp}',
             )
             raw_slots = list(v_cfg.get('voice_cast_slots') or [])
             cast_avatars: list[dict[str, Any]] = []
@@ -23135,6 +23256,7 @@ class PalaceWindow(QMainWindow):
         talk_only = False if (is_input_only or is_auto_send_silent) else bool(getattr(self, '_talk_only_mode', False))
         companion_on = False if (is_input_only or is_auto_send_silent) else (True if talk_only else bool(v_cfg.get('voice_companion_enabled', True)))
         req_gen = int(getattr(self, '_voice_session_gen', 0))
+        turn_seq_box = [0]
         if hasattr(self, 'voice_level_badge') and not is_barge_candidate:
             self.voice_level_badge.setText(
                 '⏳ Transcribing to box…'
@@ -23195,6 +23317,10 @@ class PalaceWindow(QMainWindow):
             clean_txt = (clean_t or '').strip()
             if not disp_clean and not clean_txt:
                 return
+            # Only supersede older in-flight voice turns AFTER STT confirms real non-filler speech
+            # (prevents a trailing background noise/filler clip from silently killing a real turn)
+            self._voice_turn_seq = int(getattr(self, '_voice_turn_seq', 0)) + 1
+            turn_seq_box[0] = self._voice_turn_seq
             heard_disp_box[0] = disp_clean
             clean_disp_box[0] = clean_txt
             skipped_now = [s.strip().lower() for s in re.findall(r'~~([^~\n]{1,45})~~', disp_clean) if s.strip()]
@@ -23210,6 +23336,8 @@ class PalaceWindow(QMainWindow):
 
         def _on_vw_done(decision_payload, transcript: str, gen=req_gen, can_write=allow_mem_write, input_only_turn=is_input_only, auto_silent_turn=is_auto_send_silent, barge_cand=is_barge_candidate):
             if gen != int(getattr(self, '_voice_session_gen', 0)):
+                return
+            if turn_seq_box[0] and turn_seq_box[0] != int(getattr(self, '_voice_turn_seq', turn_seq_box[0])):
                 return
             text = (transcript or '').strip()
             if not text:
@@ -26650,16 +26778,12 @@ class PalaceWindow(QMainWindow):
             self.composer.clear()
             self.run_idle_exchange_step(operator_message=question)
             return
-        if bool(getattr(self, '_talk_only_mode', False)):
-            if self.attachments:
-                self.show_notice(
-                    'Attachments require a full AI squad — switch out of Talk Mode Only (e.g., Generalist or Graphics & Vision) to analyze files/images.'
-                )
-                return
+        if bool(getattr(self, '_talk_only_mode', False)) and not self.attachments:
             recent_snip = self._recent_voice_context_snippet()
             is_no_history = self.no_history_btn.isChecked() or (not self.history_toggle.isChecked())
             allow_mem_write = not is_no_history
             req_gen = int(getattr(self, '_voice_session_gen', 0))
+            self._voice_turn_seq = int(getattr(self, '_voice_turn_seq', 0)) + 1
             self.last_question = question
             self.composer.clear()
             self.append_message('user', question, render=True)

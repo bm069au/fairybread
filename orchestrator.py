@@ -1373,10 +1373,12 @@ def _execute_internal_agent_tools(
             outputs.append(f"[INTERNAL SERVICE CONNECTOR ERROR]: {exc}")
 
     # 2. Internal source-code / workspace read tools (silent, never dumped raw to ordinary users)
+    # Read-only code inspection + settings tools are always available on demand when asked in natural language;
+    # self-patching/write actions remain strictly gated behind allow_code_tools=True ({} button ON).
     if "[TOOL:" in raw:
         try:
             from idle_service import execute_all_code_tools_in_text
-            _t_out = execute_all_code_tools_in_text(raw, settings_only=not allow_code_tools)
+            _t_out = execute_all_code_tools_in_text(raw, readonly_only=not allow_code_tools)
             if _t_out:
                 did_run = True
                 outputs.append(f"[ON-DEMAND SOURCE CODE TOOL RESULT]:\n{_t_out}")
@@ -2040,7 +2042,8 @@ class PalaceOrchestrator:
             mode_rules = (
                 "- Resource & Specialty Awareness: If this task requires heavy specialist execution outside your strength, "
                 "contribute a concise 1–3 sentence planning/edge-case note or reply `[PASS]` if you have nothing net-new to add.\n"
-                "- Settings Tool (On-Demand): If the user asks about their current Fairybread settings/image engine or where to find a setting, emit `[TOOL: inspect_settings]`; to save an allowlisted setting when explicitly asked, emit `[TOOL: set_setting {\"key\": \"<key>\", \"value\": \"<value>\"}]`.\n"
+                "- On-Demand Tools (Zero Prompt Bloat): If the user asks about Fairybread settings or where to find a setting, emit `[TOOL: inspect_settings]` (or `[TOOL: set_setting {\"key\": \"<key>\", \"value\": \"<value>\"}]` to save an allowlisted setting). "
+                "If the user asks you to inspect, read, or self-analyse Fairybread's own source code, call read-only tools on demand without requiring `{}` to be clicked first: `[TOOL: list_source_files]`, `[TOOL: search_source_code query=\"...\"]`, `[TOOL: read_symbol file=\"...\" query=\"...\"]`, or `[TOOL: read_source_file file=\"...\" start=1 end=120]`.\n"
                 "- IMPORTANT: This is a text/research/code request, NOT a drawing request. Do NOT emit `[GENERATE_IMAGE ...]` unless the user explicitly asked to draw, render, or generate an image/picture/graphic."
             )
         q_no_att = question.split("\n\nATTACHED FILE EXCERPTS (user-provided reference material):", 1)[0]

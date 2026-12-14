@@ -29,6 +29,7 @@ MODEL_TOKEN_RATES_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-2.5-pro": (1.25, 10.00),
     "gemini-2.5-flash-lite": (0.075, 0.30),
     "gemini-2.5-flash": (0.15, 0.60),
+    "gpt-6.3-astra": (8.00, 40.00),
     "gpt-6.2-astra-pro": (15.00, 60.00),
     "gpt-6.2-astra": (8.00, 40.00),
     "gpt-6.2-sol-pro": (4.00, 16.00),

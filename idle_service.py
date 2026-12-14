@@ -584,11 +584,27 @@ def execute_sandbox_tool(
     return f"Unknown tool '{name}'."
 
 
+_READONLY_ON_DEMAND_TOOLS = {
+    "inspect_settings",
+    "get_settings",
+    "set_setting",
+    "save_setting",
+    "list_source_files",
+    "search_source_code",
+    "grep_source",
+    "list_symbols",
+    "read_symbol",
+    "read_source_file",
+    "inspect_palace_ui",
+}
+
+
 def execute_all_code_tools_in_text(
     response_text: str,
     *,
     sandbox_root: Path | None = None,
     settings_only: bool = False,
+    readonly_only: bool = False,
 ) -> str:
     """Parse and run all [TOOL: ...] tags in response_text and return concatenated tool results without ever middle-eliding code blocks."""
     eff_sandbox = Path(sandbox_root) if sandbox_root is not None else get_experimental_data_root()
@@ -603,6 +619,8 @@ def execute_all_code_tools_in_text(
     for match in raw_matches:
         t_name, t_file, t_query, t_start, t_end = _extract_tool_call_fields(match, default_span=220)
         if settings_only and t_name not in {"inspect_settings", "get_settings", "set_setting", "save_setting"}:
+            continue
+        if readonly_only and t_name not in _READONLY_ON_DEMAND_TOOLS:
             continue
         key = (t_name, t_file.lower(), t_query, t_start, t_end)
         if key not in seen_keys:
