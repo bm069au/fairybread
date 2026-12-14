@@ -109,6 +109,8 @@ STT_COST_PER_MINUTE_USD: dict[str, float] = {
     "openai:whisper-1": 0.006,
     "gemini:gemini-4-hydrogen": 0.002,
     "gemini:gemini-2.5-flash": 0.002,
+    "gemini:gemini-transcribe-1": 0.00233,
+    "gemini:gemini-transcribe-live-1": 0.005,
     "gemini:transcribe": 0.002,
 }
 

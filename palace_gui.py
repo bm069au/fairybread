@@ -5843,6 +5843,15 @@ class ManageAIsDialog(QDialog):
         )
         mc_lay.addWidget(self.barge_in_check)
 
+        self.gemini_live_stt_check = QCheckBox(
+            'Use Gemini Transcribe Live 1 streaming STT (Beta — requires Gemini key)',
+            checked=_sb_gui(v_cfg.get('gemini_live_streaming_stt', False), False),
+        )
+        self.gemini_live_stt_check.setToolTip(
+            'Streams 16 kHz mono PCM to Google gemini-transcribe-live-1 over WebSockets with custom vocabulary, echo gating while TTS speaks, 45s idle auto-close, and automatic fallback to clip STT if a connection drops.'
+        )
+        mc_lay.addWidget(self.gemini_live_stt_check)
+
         # Live Microphone Level Meter & Test Row (Placed directly under basic mic controls)
         meter_row = QHBoxLayout()
         self.mic_level_bar = QProgressBar()
@@ -6207,6 +6216,11 @@ class ManageAIsDialog(QDialog):
                 'silence_timeout_ms': int(self.silence_timeout_slider.value()),
                 'volume_percent': int(self.voice_vol_slider.value()),
                 'barge_in_enabled': self.barge_in_check.isChecked(),
+                'gemini_live_streaming_stt': (
+                    self.gemini_live_stt_check.isChecked()
+                    if hasattr(self, 'gemini_live_stt_check')
+                    else False
+                ),
                 'interruption_sensitivity': int(self.interruption_sens_slider.value()) if hasattr(self, 'interruption_sens_slider') else 35,
                 'ignore_vocal_noises': bool(self.ignore_vocal_noises_check.isChecked()) if hasattr(self, 'ignore_vocal_noises_check') else True,
                 'highlight_spoken_fillers': bool(self.highlight_spoken_fillers_check.isChecked()) if hasattr(self, 'highlight_spoken_fillers_check') else True,
@@ -26161,10 +26175,10 @@ class PalaceWindow(QMainWindow):
             self.chat_items.pop(pop_idx)
             self._item_html_cache.clear()
             self._render_chat_items(scroll_to_bottom=False)
-        restored = getattr(self, 'last_question', '') or self.pending_prompt
+        restored = self._clean_composer_restore_text(getattr(self, 'last_question', '') or self.pending_prompt)
         self.pending_prompt = ''
         self.set_busy(False)
-        if restored:
+        if restored and not self.composer.toPlainText().strip():
             self.composer.setPlainText(restored)
         for name, enabled in self.provider_states.items():
             if enabled is True:
@@ -27406,7 +27420,9 @@ class PalaceWindow(QMainWindow):
             self._render_chat_items()
             self.status_label.setTextFormat(Qt.TextFormat.PlainText)
             self.status_label.setText('No provider returned an answer. Your message has been restored for retry.')
-            self.composer.setPlainText(self.pending_prompt)
+            restored_retry = self._clean_composer_restore_text(getattr(self, 'last_question', '') or self.pending_prompt)
+            if restored_retry and not self.composer.toPlainText().strip():
+                self.composer.setPlainText(restored_retry)
         failed_notes: list[str] = []
         for name, enabled in self.provider_states.items():
             if not enabled:
@@ -27864,7 +27880,9 @@ class PalaceWindow(QMainWindow):
             self._render_chat_items()
             self.status_label.setTextFormat(Qt.TextFormat.PlainText)
             self.status_label.setText('No provider returned an answer. Your message has been restored for retry.')
-            self.composer.setPlainText(ctx.pending_prompt)
+            restored_retry = self._clean_composer_restore_text(ctx.question or ctx.pending_prompt)
+            if restored_retry and not self.composer.toPlainText().strip():
+                self.composer.setPlainText(restored_retry)
 
         failed_notes: list[str] = []
         for name, enabled in self.provider_states.items():
@@ -27968,8 +27986,9 @@ class PalaceWindow(QMainWindow):
         self._render_chat_items()
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setText(f'Could not complete the request: {error}')
-        if ctx.pending_prompt and not self.composer.toPlainText():
-            self.composer.setPlainText(ctx.pending_prompt)
+        restored_err = self._clean_composer_restore_text(ctx.question or ctx.pending_prompt)
+        if restored_err and not self.composer.toPlainText().strip():
+            self.composer.setPlainText(restored_err)
         for name, enabled in self.provider_states.items():
             if enabled is True:
                 self.set_provider_status(name, 'Unavailable', '#e2b96b', error)
@@ -28072,6 +28091,26 @@ class PalaceWindow(QMainWindow):
             self._relayout_composer_toolbar()
         self._sync_composer_live_bar_visibility()
 
+    @staticmethod
+    def _clean_composer_restore_text(raw_text: str) -> str:
+        """Strip delimited trailing internal attachment-excerpt/metadata blocks (case-insensitive) before restoring to composer."""
+        txt = str(raw_text or '')
+        if not txt:
+            return ''
+        txt = re.sub(
+            r'(?:\r?\n[ \t]*|\A)ATTACHED FILE EXCERPTS\s*\(user-provided reference material\):[\s\S]*\Z',
+            '',
+            txt,
+            flags=re.IGNORECASE,
+        )
+        txt = re.sub(
+            r'(?:\r?\n[ \t]*|\A)\[ATTACHED_FILE_META\b[^\]]*\][\s\S]*\Z',
+            '',
+            txt,
+            flags=re.IGNORECASE,
+        )
+        return txt.strip()
+
     @Slot(str)
     def task_failed(self, error):
         self._clear_primary_telemetry_and_bump_gen()
@@ -28083,8 +28122,9 @@ class PalaceWindow(QMainWindow):
         self._render_chat_items()
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setText(f'Could not complete the request: {error}')
-        if self.pending_prompt and not self.composer.toPlainText():
-            self.composer.setPlainText(self.pending_prompt)
+        restored_err = self._clean_composer_restore_text(getattr(self, 'last_question', '') or self.pending_prompt)
+        if restored_err and not self.composer.toPlainText().strip():
+            self.composer.setPlainText(restored_err)
         for name, enabled in self.provider_states.items():
             if enabled is True:
                 self.set_provider_status(name, 'Unavailable', '#e2b96b', error)

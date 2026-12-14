@@ -103,6 +103,10 @@ TEXT_EXTENSIONS = {
 IMAGE_EXTENSIONS = {
     '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp',
 }
+AUDIO_EXTENSIONS = {
+    '.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac', '.webm', '.wma',
+}
+MAX_AUDIO_BYTES = 512 * 1024 * 1024
 
 _EXT_MIME_MAP = {
     '.png': 'image/png',
@@ -111,7 +115,53 @@ _EXT_MIME_MAP = {
     '.webp': 'image/webp',
     '.gif': 'image/gif',
     '.bmp': 'image/bmp',
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.m4a': 'audio/mp4',
+    '.ogg': 'audio/ogg',
+    '.flac': 'audio/flac',
+    '.aac': 'audio/aac',
+    '.webm': 'audio/webm',
+    '.wma': 'audio/x-ms-wma',
 }
+
+
+def _get_transcript_cache_dir() -> Path:
+    try:
+        from palace_config import get_palace_data_root
+        base = get_palace_data_root() / "transcript_cache"
+    except Exception:
+        base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Fairybread" / "mempalace" / "transcript_cache"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def _lookup_cached_transcript_by_sha256(digest: str) -> str:
+    if not digest:
+        return ""
+    try:
+        import json as _json
+        p = _get_transcript_cache_dir() / f"{digest}.json"
+        if p.is_file():
+            data = _json.loads(p.read_text(encoding="utf-8", errors="replace"))
+            txt = str(data.get("transcript") or "").strip() if isinstance(data, dict) else ""
+            if txt:
+                return txt
+    except Exception:
+        pass
+    return ""
+
+
+def _save_cached_transcript_by_sha256(digest: str, filename: str, transcript: str, engine: str) -> None:
+    if not digest or not transcript:
+        return
+    try:
+        import json as _json
+        p = _get_transcript_cache_dir() / f"{digest}.json"
+        payload = {"sha256": digest, "filename": filename, "engine": engine, "transcript": transcript}
+        p.write_text(_json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
 
 
 @dataclass(frozen=True)
@@ -523,6 +573,62 @@ def extract_attachment(
             sha256=digest,
             file_size_bytes=file_sz,
             cached_ocr_asset_id=cached_aid,
+        )
+
+    if suffix in AUDIO_EXTENSIONS:
+        if file_sz <= 0:
+            raise ValueError('This audio file is empty.')
+        if file_sz > MAX_AUDIO_BYTES:
+            raise ValueError('Audio files must be 512 MB or smaller.')
+        stored_copy, digest = _archive_uploaded_file_stream(path, path.name, max_archive_bytes=MAX_AUDIO_BYTES)
+        mime_type = _EXT_MIME_MAP.get(suffix, 'audio/mpeg')
+        cached_txt = _lookup_cached_transcript_by_sha256(digest)
+        if cached_txt:
+            transcript = cached_txt
+            note = f'[Audio Transcript (cached SHA-256 · $0.00): {path.name}, {file_sz:,} bytes]\n\n{transcript}'
+        else:
+            transcript = ''
+            engine_used = ''
+            try:
+                from voice_service import (
+                    build_stt_custom_vocabulary,
+                    transcribe_audio_file,
+                    transcribe_audio_with_gemini_transcribe_1,
+                )
+                from palace_config import CredentialStore
+                c_store = credential_store or CredentialStore()
+                gem_key = c_store.get_api_key('gemini')
+                if gem_key:
+                    transcript = transcribe_audio_with_gemini_transcribe_1(
+                        path,
+                        api_key=gem_key,
+                        mime_type=mime_type,
+                        custom_vocab=build_stt_custom_vocabulary(),
+                        timeout_sec=300.0,
+                    )
+                    engine_used = 'gemini:gemini-transcribe-1'
+                if not transcript:
+                    transcript = transcribe_audio_file(path, credential_store=c_store)
+                    engine_used = 'fallback_stt'
+            except Exception as exc:
+                raise ValueError(f'Could not transcribe audio file ({path.name}): {exc}') from exc
+            if not transcript:
+                raise ValueError(f'No speech was transcribed from {path.name}.')
+            _save_cached_transcript_by_sha256(digest, path.name, transcript, engine_used)
+            note = f'[Audio Transcript ({engine_used}): {path.name}, {file_sz:,} bytes]\n\n{transcript}'
+        truncated = len(note) > MAX_TEXT_CHARS
+        if truncated:
+            note = note[:MAX_TEXT_CHARS] + '\n...[transcript truncated for prompt length]...'
+        return Attachment(
+            path=path,
+            text=note,
+            truncated=truncated,
+            kind="audio",
+            mime_type=mime_type,
+            image_base64="",
+            stored_path=stored_copy or path,
+            sha256=digest,
+            file_size_bytes=file_sz,
         )
 
     if suffix in TEXT_EXTENSIONS:

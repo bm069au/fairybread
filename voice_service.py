@@ -717,6 +717,7 @@ DEFAULT_VOICE_SETTINGS: dict[str, Any] = {
     "silence_timeout_ms": 950,
     "volume_percent": 100,
     "barge_in_enabled": True,
+    "gemini_live_streaming_stt": False,
     "interruption_sensitivity": 35,
     "ignore_vocal_noises": True,
     "highlight_spoken_fillers": True,
@@ -1096,6 +1097,8 @@ def load_voice_settings(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
     from palace_config import _coerce_safe_bool as _sb_v
     if "barge_in_enabled" in raw:
         merged["barge_in_enabled"] = _sb_v(raw["barge_in_enabled"], True)
+    if "gemini_live_streaming_stt" in raw:
+        merged["gemini_live_streaming_stt"] = _sb_v(raw["gemini_live_streaming_stt"], False)
     if "interruption_sensitivity" in raw:
         try:
             merged["interruption_sensitivity"] = max(0, min(100, int(raw["interruption_sensitivity"])))
@@ -1497,7 +1500,9 @@ def save_voice_settings(
         current["volume_percent"] = max(0, min(100, int(current.get("volume_percent", 100))))
     except (TypeError, ValueError):
         current["volume_percent"] = 100
-    current["barge_in_enabled"] = bool(current.get("barge_in_enabled", True))
+    from palace_config import _coerce_safe_bool as _sb_sv
+    current["barge_in_enabled"] = _sb_sv(current.get("barge_in_enabled", True), True)
+    current["gemini_live_streaming_stt"] = _sb_sv(current.get("gemini_live_streaming_stt", False), False)
     try:
         current["interruption_sensitivity"] = max(0, min(100, int(current.get("interruption_sensitivity", 35))))
     except (TypeError, ValueError):
@@ -2386,6 +2391,22 @@ class LiveAudioSession:
             return False, f"Could not open microphone: {dev.description()}"
 
         self.active = True
+        self._live_stt_client = None
+        if self.live_mode:
+            try:
+                v_cfg_live = load_voice_settings()
+                if v_cfg_live.get("gemini_live_streaming_stt", False):
+                    gem_k = CredentialStore().get_api_key("gemini")
+                    if gem_k:
+                        self._live_stt_client = GeminiLiveTranscribeClient(
+                            gem_k,
+                            custom_vocab=build_stt_custom_vocabulary(),
+                            idle_timeout_sec=45.0,
+                        )
+                        self._live_stt_client.start()
+            except Exception as _lse:
+                _log_voice_diagnostic(f"GeminiLiveTranscribeClient init skipped: {_lse}")
+                self._live_stt_client = None
         self._restart_attempts = 0
         self._healthy_ticks_since_restart = 0
         self._poll_err_count = 0
@@ -2668,6 +2689,12 @@ class LiveAudioSession:
                 elif not self.live_mode and not self._speech_detected:
                     self._speech_ticks = max(0, self._speech_ticks - 1)
 
+            if self._speech_detected and getattr(self, "_live_stt_client", None) is not None:
+                try:
+                    self._live_stt_client.push_pcm16(pcm16, sample_rate=self._sample_rate)
+                except Exception:
+                    pass
+
             if self.on_level is not None:
                 try:
                     self.on_level(lvl, bars, self._speech_detected)
@@ -2741,6 +2768,13 @@ class LiveAudioSession:
     def stop(self, filename: str = "fairybread_voice_input.wav", *, discard: bool = False) -> Path | None:
         """Stop capturing and return the recorded WAV file path (or discard buffered audio when discard=True)."""
         self.active = False
+        _lsc = getattr(self, "_live_stt_client", None)
+        if _lsc is not None:
+            try:
+                _lsc.close()
+            except Exception:
+                pass
+            self._live_stt_client = None
         if self._timer is not None:
             try:
                 self._timer.stop()
@@ -5450,6 +5484,329 @@ def start_streaming_speech(
     )
 
 
+_CORE_FAIRYBREAD_STT_VOCAB: tuple[str, ...] = (
+    "Fairybread",
+    "Nano Banana",
+    "Sunburst",
+    "Antigravity",
+    "OpenRouter",
+    "Ollama",
+    "ComfyUI",
+    "Memory Palace",
+    "Spend Ledger",
+    "Voice Mode",
+    "Gemini",
+    "DeepSeek",
+    "Groq",
+    "Qwen",
+    "Mistral",
+    "Cohere",
+    "Cerebras",
+    "EvidenceBench",
+    "Jellyfin",
+)
+
+_AUDIO_MIME_BY_SUFFIX: dict[str, str] = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".mp4": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+    ".webm": "audio/webm",
+    ".wma": "audio/x-ms-wma",
+}
+
+
+def build_stt_custom_vocabulary(config_path: Path = CONFIG_PATH, *, max_terms: int = 1000) -> list[str]:
+    """Build a deduplicated, strictly user-approved STT custom vocabulary list (capped at 1,000 terms).
+
+    Pulls only from curated core Fairybread terms + local config `always_included_words`
+    (never from chat history or untrusted attachment content).
+    """
+    seen: set[str] = set()
+    terms: list[str] = []
+    for base_term in _CORE_FAIRYBREAD_STT_VOCAB:
+        low = base_term.strip().lower()
+        if low and low not in seen:
+            seen.add(low)
+            terms.append(base_term.strip())
+    try:
+        user_words = get_always_included_words_set(config_path)
+    except Exception:
+        user_words = set()
+    for w in sorted(user_words):
+        clean = str(w or "").strip()
+        low = clean.lower()
+        if clean and len(clean) <= 64 and low not in seen:
+            seen.add(low)
+            terms.append(clean)
+            if len(terms) >= max_terms:
+                break
+    return terms[:max_terms]
+
+
+def _resample_pcm16_mono_to_16k(pcm16_bytes: bytes, src_rate: int) -> bytes:
+    """Explicitly resample mono signed 16-bit little-endian PCM to 16,000 Hz."""
+    sr = max(8000, int(src_rate or 16000))
+    if sr == 16000 or len(pcm16_bytes) < 4:
+        return pcm16_bytes
+    usable = len(pcm16_bytes) - (len(pcm16_bytes) % 2)
+    if usable < 4:
+        return b""
+    samples = array("h")
+    samples.frombytes(pcm16_bytes[:usable])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    n_in = len(samples)
+    n_out = max(1, int(round(n_in * 16000.0 / float(sr))))
+    out = array("h")
+    ratio = float(sr) / 16000.0
+    for i in range(n_out):
+        pos = i * ratio
+        idx = int(pos)
+        frac = pos - idx
+        if idx + 1 < n_in:
+            val = samples[idx] * (1.0 - frac) + samples[idx + 1] * frac
+        else:
+            val = samples[n_in - 1]
+        iv = max(-32768, min(32767, int(round(val))))
+        out.append(iv)
+    if sys.byteorder != "little":
+        out.byteswap()
+    return out.tobytes()
+
+
+def transcribe_audio_with_gemini_transcribe_1(
+    audio_path: Path,
+    *,
+    api_key: str,
+    mime_type: str = "",
+    custom_vocab: list[str] | None = None,
+    timeout_sec: float = 180.0,
+    audio_dur_sec: float | None = None,
+) -> str:
+    """Transcribe pre-recorded audio (up to 8 hours) using Google's `gemini-transcribe-1` via v1beta Files + Interactions API."""
+    if not api_key or not audio_path or not audio_path.is_file():
+        raise ValueError("Missing Gemini API key or audio file.")
+    eff_mime = (mime_type or _AUDIO_MIME_BY_SUFFIX.get(audio_path.suffix.lower()) or "audio/wav").strip()
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(api_version="v1beta", timeout=int(max(15, timeout_sec) * 1000)),
+    )
+    uploaded_file = None
+    try:
+        uploaded_file = client.files.upload(file=str(audio_path))
+        inp: list[dict[str, Any]] = [
+            {
+                "type": "audio",
+                "uri": getattr(uploaded_file, "uri", ""),
+                "mime_type": getattr(uploaded_file, "mime_type", None) or eff_mime,
+            }
+        ]
+        if custom_vocab:
+            vocab_str = ", ".join(custom_vocab[:1000])
+            inp.append({
+                "type": "text",
+                "text": (
+                    "Transcribe verbatim. Prefer these domain spellings when heard: "
+                    f"{vocab_str}"
+                ),
+            })
+        resp = client.interactions.create(
+            model="gemini-transcribe-1",
+            input=inp,
+        )
+        txt = str(getattr(resp, "output_text", None) or getattr(resp, "text", None) or "").strip()
+        if not txt and hasattr(resp, "outputs") and resp.outputs:
+            parts: list[str] = []
+            for o in resp.outputs:
+                ot = getattr(o, "text", None)
+                if ot:
+                    parts.append(str(ot).strip())
+            txt = "\n".join(p for p in parts if p).strip()
+        if txt:
+            dur = float(audio_dur_sec or 0.0)
+            if dur <= 0.0:
+                try:
+                    dur = max(1.0, audio_path.stat().st_size / 32000.0)
+                except Exception:
+                    dur = 1.0
+            _log_voice_diagnostic(f"STT succeeded via gemini:gemini-transcribe-1: {len(txt)} chars")
+            try:
+                from cost_service import emit_stt_cost
+                emit_stt_cost("gemini:gemini-transcribe-1", dur)
+            except Exception:
+                pass
+        return txt
+    finally:
+        if uploaded_file is not None:
+            try:
+                fname = getattr(uploaded_file, "name", None)
+                if fname:
+                    client.files.delete(name=fname)
+            except Exception:
+                pass
+
+
+class GeminiLiveTranscribeClient:
+    """Real-time WebSocket streaming STT client for `gemini-transcribe-live-1`.
+
+    Design guarantees:
+    - Explicit 16 kHz mono PCM16 conversion before transmission.
+    - Echo-gated against `is_speaking()` so TTS output does not loop back into a hot mic.
+    - Automatic idle disconnect (`idle_timeout_sec`) so abandoned streams never keep billing.
+    - Local VAD & barge-in remain authoritative; callers fall back to clip STT if stream drops.
+    """
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        custom_vocab: list[str] | None = None,
+        idle_timeout_sec: float = 45.0,
+        on_partial: Callable[[str], None] | None = None,
+        on_final: Callable[[str], None] | None = None,
+    ) -> None:
+        self.api_key = (api_key or "").strip()
+        self.custom_vocab = list(custom_vocab or [])[:1000]
+        self.idle_timeout_sec = max(10.0, float(idle_timeout_sec or 45.0))
+        self.on_partial = on_partial
+        self.on_final = on_final
+        self._stop_ev = threading.Event()
+        self._queue: list[bytes] = []
+        self._q_lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._connected = False
+        self._failed = False
+        self._opened_ts = 0.0
+        self._last_audio_ts = 0.0
+        self._final_chunks: list[str] = []
+
+    @property
+    def is_healthy(self) -> bool:
+        return self._connected and not self._failed and not self._stop_ev.is_set()
+
+    def start(self) -> bool:
+        if not self.api_key:
+            self._failed = True
+            return False
+        if self._thread is not None and self._thread.is_alive():
+            return True
+        self._stop_ev.clear()
+        self._failed = False
+        self._opened_ts = time.monotonic()
+        self._last_audio_ts = self._opened_ts
+        self._thread = threading.Thread(target=self._run_loop, name="gemini-live-stt", daemon=True)
+        self._thread.start()
+        return True
+
+    def push_pcm16(self, pcm16_bytes: bytes, *, sample_rate: int = 16000) -> bool:
+        """Queue voiced PCM16 audio for WebSocket streaming (echo-gated while TTS speaks)."""
+        if not pcm16_bytes or self._stop_ev.is_set() or self._failed:
+            return False
+        if is_speaking(cooldown_sec=0.35):
+            return False
+        pcm_16k = _resample_pcm16_mono_to_16k(pcm16_bytes, sample_rate)
+        if not pcm_16k:
+            return False
+        self._last_audio_ts = time.monotonic()
+        with self._q_lock:
+            if len(self._queue) < 200:
+                self._queue.append(pcm_16k)
+        return True
+
+    def drain_final_text(self) -> str:
+        with self._q_lock:
+            txt = " ".join(c for c in self._final_chunks if c).strip()
+            self._final_chunks.clear()
+        return txt
+
+    def close(self) -> None:
+        self._stop_ev.set()
+        if self._opened_ts > 0.0:
+            dur = max(0.0, time.monotonic() - self._opened_ts)
+            self._opened_ts = 0.0
+            if dur >= 1.0:
+                try:
+                    from cost_service import emit_stt_cost
+                    emit_stt_cost("gemini:gemini-transcribe-live-1", dur)
+                except Exception:
+                    pass
+        self._connected = False
+
+    def _run_loop(self) -> None:
+        import asyncio
+
+        async def _ws_main() -> None:
+            from google import genai
+            from google.genai import types
+
+            client = genai.Client(
+                api_key=self.api_key,
+                http_options=types.HttpOptions(api_version="v1beta"),
+            )
+            cfg: dict[str, Any] = {"response_modalities": ["TEXT"]}
+            if self.custom_vocab:
+                cfg["system_instruction"] = (
+                    "Transcribe spoken audio verbatim. Prefer these domain terms when heard: "
+                    + ", ".join(self.custom_vocab[:1000])
+                )
+            async with client.aio.live.connect(model="gemini-transcribe-live-1", config=cfg) as session:
+                self._connected = True
+                _log_voice_diagnostic("GeminiLiveTranscribeClient connected (gemini-transcribe-live-1)")
+
+                async def _sender() -> None:
+                    while not self._stop_ev.is_set():
+                        if (time.monotonic() - self._last_audio_ts) >= self.idle_timeout_sec:
+                            _log_voice_diagnostic("GeminiLiveTranscribeClient idle timeout — closing stream")
+                            self._stop_ev.set()
+                            break
+                        chunk = b""
+                        with self._q_lock:
+                            if self._queue:
+                                chunk = b"".join(self._queue)
+                                self._queue.clear()
+                        if chunk:
+                            await session.send_realtime_input(
+                                audio=types.Blob(data=chunk, mime_type="audio/pcm;rate=16000")
+                            )
+                        else:
+                            await asyncio.sleep(0.04)
+
+                async def _receiver() -> None:
+                    async for msg in session.receive():
+                        if self._stop_ev.is_set():
+                            break
+                        txt = str(getattr(msg, "text", None) or "").strip()
+                        if not txt:
+                            sc = getattr(msg, "server_content", None)
+                            it = getattr(sc, "input_transcription", None) if sc is not None else None
+                            txt = str(getattr(it, "text", None) or "").strip() if it is not None else ""
+                        if txt:
+                            with self._q_lock:
+                                self._final_chunks.append(txt)
+                            if self.on_final is not None:
+                                try:
+                                    self.on_final(txt)
+                                except Exception:
+                                    pass
+
+                await asyncio.gather(_sender(), _receiver())
+
+        try:
+            asyncio.run(_ws_main())
+        except Exception as exc:
+            self._failed = True
+            _log_voice_diagnostic(f"GeminiLiveTranscribeClient ended/fallback: {exc}")
+        finally:
+            self.close()
+
+
 def transcribe_audio_file(
     audio_path: Path,
     *,
@@ -5540,6 +5897,21 @@ def transcribe_audio_file(
 
     gem_key = store.get_api_key("gemini")
     if gem_key:
+        try:
+            vocab = build_stt_custom_vocabulary()
+            txt = transcribe_audio_with_gemini_transcribe_1(
+                audio_path,
+                api_key=gem_key,
+                mime_type="audio/wav",
+                custom_vocab=vocab,
+                timeout_sec=35.0,
+                audio_dur_sec=audio_dur_sec,
+            )
+            if txt:
+                return txt
+        except Exception as exc:
+            _log_voice_diagnostic(f"STT gemini-transcribe-1 failed, falling back: {exc}")
+
         from google import genai
         from google.genai import types
 
