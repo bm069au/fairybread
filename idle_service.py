@@ -137,9 +137,57 @@ _IDLE_PATCH_HEADER_ONLY_RE = re.compile(
 _IDLE_PATCH_CLOSE_ONLY_RE = re.compile(r'\[/IDLE_PATCH\]', re.IGNORECASE)
 
 _IDLE_HUNK_PATTERN = re.compile(
-    r'<<<TARGET[ \t]*\r?\n(?P<target>.*?)\r?\n?===(?:REPLACE)?[ \t]*\r?\n(?P<replacement>.*?)\r?\n>>>',
+    r'(?m)^[ \t]*<<<TARGET[ \t]*\r?\n(?P<target>.*?)\r?\n'
+    r'^[ \t]*===(?:REPLACE)?[ \t]*\r?\n(?P<replacement>.*?)\r?\n'
+    r'^[ \t]*>>>+[ \t]*(?=\r?$)',
     re.IGNORECASE | re.DOTALL,
 )
+
+def strip_unclosed_idle_patch_blocks(text: str) -> tuple[str, list[str]]:
+    """Strip complete or truncated [IDLE_PATCH] spans from prose and report truncated files."""
+    src = str(text or "")
+    if "[IDLE_PATCH" not in src.upper():
+        return src.strip(), []
+
+    headers = list(_IDLE_PATCH_HEADER_ONLY_RE.finditer(src))
+    if not headers:
+        marker = re.search(r'\[IDLE_PATCH\b', src, re.IGNORECASE)
+        if marker is None:
+            return src.strip(), []
+        cleaned = src[: marker.start()].strip()
+        note = "⚠ Incomplete patch block omitted."
+        return (f"{cleaned}\n\n{note}".strip() if cleaned else note), []
+
+    removals: list[tuple[int, int]] = []
+    truncated_files: list[str] = []
+    for idx, header in enumerate(headers):
+        if (
+            header.start() > 0
+            and src[header.start() - 1] == "`"
+            and header.end() < len(src)
+            and src[header.end()] == "`"
+        ):
+            continue
+        next_start = headers[idx + 1].start() if idx + 1 < len(headers) else len(src)
+        segment = src[header.end():next_start]
+        close_match = _IDLE_PATCH_CLOSE_ONLY_RE.search(segment)
+        if close_match is not None:
+            end = header.end() + close_match.end()
+        else:
+            end = next_start
+            filename = (header.group("file") or "").strip()
+            if filename and filename not in truncated_files:
+                truncated_files.append(filename)
+        removals.append((header.start(), end))
+
+    cleaned = src
+    for start, end in sorted(removals, reverse=True):
+        cleaned = cleaned[:start] + cleaned[end:]
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    if truncated_files:
+        note = "⚠ Incomplete patch block omitted for: " + ", ".join(truncated_files) + "."
+        cleaned = f"{cleaned}\n\n{note}".strip() if cleaned else note
+    return cleaned, truncated_files
 
 _IDLE_PATCH_APPROVE_PATTERN = re.compile(
     r'\[PATCH_APPROVE(?P<attrs>[^\]]*)\]',
@@ -277,6 +325,15 @@ def execute_sandbox_tool(
             except OSError:
                 pass
         return DEFAULT_IDLE_INSTRUCTION
+    if name == "list_unapplied_patches":
+        try:
+            from memory_service import list_unapplied_patches as _list_up
+            items = _list_up(limit=12, target_file=file_arg)
+            if not items:
+                return "No open unapplied/held patches recorded in Memory Palace."
+            return "\n".join(f"- {it['body'].replace(chr(10), ' | ')}" for it in items)
+        except Exception as exc:
+            return f"Could not read unapplied patches from Memory Palace: {exc}"
     if name == "list_source_files":
         try:
             from palace_config import get_live_version_verification_info
@@ -694,12 +751,143 @@ def _iter_idle_patch_blocks(text: str) -> list[dict[str, Any]]:
     return blocks
 
 
+def extract_patch_manifest_files(prompt_text: str) -> list[str]:
+    """Return ordered, deduplicated allowlisted .py files explicitly named in a patch request."""
+    text = str(prompt_text or "")
+    if not text:
+        return []
+    try:
+        from palace_ouroboros import EDITABLE_PALACE_FILES, normalize_editable_relpath
+        allow_map = {Path(f).name.lower(): f for f in EDITABLE_PALACE_FILES}
+    except Exception:
+        return []
+    found: list[str] = []
+    seen: set[str] = set()
+    for m in re.finditer(r'\b([A-Za-z0-9_./\\-]+\.py)\b', text):
+        raw = m.group(1)
+        norm = normalize_editable_relpath(raw) or Path(raw).name
+        key = Path(norm).name.lower()
+        canonical = allow_map.get(key)
+        if canonical and key not in seen:
+            seen.add(key)
+            found.append(canonical)
+    return found
+
+
+def extract_mismatch_context_snippet(file_path: Path, target_text: str, radius: int = 30) -> str:
+    """Locate the closest matching region in file_path for a mismatched <<<TARGET block and return exact lines."""
+    if not file_path or not file_path.exists():
+        return ""
+    try:
+        import difflib as _difflib
+        src_lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if not src_lines:
+            return ""
+        tgt_lines = [ln.strip() for ln in (target_text or "").splitlines() if ln.strip()]
+        anchor = tgt_lines[0] if tgt_lines else ""
+        if not anchor:
+            return ""
+        best_idx = 0
+        best_ratio = 0.0
+        for idx, line in enumerate(src_lines):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if anchor in stripped or stripped in anchor:
+                best_idx = idx
+                best_ratio = 1.0
+                break
+            ratio = _difflib.SequenceMatcher(None, anchor, stripped).ratio()
+            if ratio > best_ratio:
+                best_ratio = ratio
+                best_idx = idx
+        if best_ratio < 0.45:
+            return ""
+        lo = max(0, best_idx - max(5, int(radius)))
+        hi = min(len(src_lines), best_idx + max(10, int(radius)))
+        snippet = "\n".join(src_lines[lo:hi])
+        return f"\n[ACTUAL SURROUNDING LINES in {file_path.name} (L{lo + 1}-L{hi})]:\n{snippet}"
+    except Exception:
+        return ""
+
+
+def promote_staged_files_to_live(rel_files: list[str]) -> tuple[bool, str]:
+    """Verify py_compile across all staged files and atomically promote them to LIVE_DIR + source_mirror."""
+    import os as _os
+    import py_compile as _py_compile
+    import tempfile as _tempfile
+    if not rel_files:
+        return False, "No staged files to promote."
+    from palace_ouroboros import (
+        LIVE_DIR,
+        SANDBOX_ROOT,
+        SOURCE_REPO_DIR,
+        STAGING_DIR,
+        backup_live_to_last_known_good,
+        normalize_editable_relpath,
+    )
+    resolved: list[tuple[str, Path]] = []
+    for raw in rel_files:
+        rel = normalize_editable_relpath(raw) or Path(raw).name
+        fp = STAGING_DIR / rel
+        if not fp.exists():
+            return False, f"Missing staged file: {fp}"
+        try:
+            _py_compile.compile(str(fp), doraise=True)
+        except Exception as exc:
+            return False, f"py_compile failed for staged {rel}: {exc}"
+        resolved.append((rel, fp))
+    live_dir = LIVE_DIR.resolve(strict=True)
+    if live_dir == SOURCE_REPO_DIR.resolve():
+        return True, "Staged files verified (live runtime equals source repo; live copy skipped)."
+    try:
+        backup_live_to_last_known_good()
+    except Exception:
+        pass
+    mirror_dir = SANDBOX_ROOT / "source_mirror"
+    promoted: list[str] = []
+    for rel, staged_fp in resolved:
+        live_dst = live_dir / rel
+        live_dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp_live: Path | None = None
+        try:
+            with _tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=str(live_dst.parent),
+                prefix=f".{live_dst.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_fh:
+                tmp_fh.write(staged_fp.read_bytes())
+                tmp_live = Path(tmp_fh.name)
+            _os.replace(tmp_live, live_dst)
+            tmp_live = None
+            if mirror_dir.exists():
+                m_dst = mirror_dir / rel
+                m_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(staged_fp, m_dst)
+            promoted.append(rel)
+        finally:
+            if tmp_live is not None and tmp_live.exists():
+                try:
+                    tmp_live.unlink()
+                except OSError:
+                    pass
+    try:
+        from memory_service import resolve_unapplied_patches_for_files as _res_up
+        _res_up(promoted)
+    except Exception:
+        pass
+    return True, f"Atomically promoted {len(promoted)} staged file(s) to live runtime: {', '.join(promoted)}"
+
+
 def execute_live_autopatches_in_text(
     response_text: str,
     *,
     author: str = "council_autopatch",
     sync_before_apply: bool = True,
     notify_mailbox: bool = True,
+    stage_only: bool = False,
 ) -> tuple[str, list[str], str]:
     """Parse any [IDLE_PATCH file="..."] blocks in response_text, stage & preflight-verify them via palace_ouroboros,
     and return (cleaned_text, applied_files, status_or_reboot_summary).
@@ -810,7 +998,10 @@ def execute_live_autopatches_in_text(
                         applied_hunk_count += 1
                         last_msg = f"Hunk #{h_idx} already present in staged '{p_file}'."
                     else:
-                        hunk_errors.append(f"Hunk #{h_idx}: {msg}")
+                        ctx_hint = ""
+                        if "not found" in str(msg or "").lower() and staged_fp.exists():
+                            ctx_hint = extract_mismatch_context_snippet(staged_fp, p_target, radius=30)
+                        hunk_errors.append(f"Hunk #{h_idx}: {msg}{ctx_hint}")
 
             # Atomic multi-hunk gate: if ANY hunk failed, or if the combined post-block AST method check fails,
             # roll back staged_fp to pre_patch_snapshot so a half-patched file never leaks to LIVE_DIR!
@@ -931,6 +1122,11 @@ def execute_live_autopatches_in_text(
             else:
                 failed_files.add(rel_file)
                 joined_err = "; ".join(hunk_errors) or "No hunks matched"
+                try:
+                    from memory_service import record_unapplied_patch as _rec_up
+                    _rec_up([rel_file], p_sum, joined_err[:320], author=author)
+                except Exception:
+                    pass
                 status_notes.append(f"⚠ **Autopatch Rejected (`{p_file}`)**: {joined_err}")
                 return f"[⚠ Autopatch Rejected: `{p_file}` — {joined_err}]"
         except Exception as exc:
@@ -989,6 +1185,16 @@ def execute_live_autopatches_in_text(
         total_applied = rec["applied_hunk_count"]
         total_hunks = rec["total_hunks"]
         combined_sum = "; ".join(dict.fromkeys(rec["summaries"]))
+        if stage_only:
+            if rel_file not in applied_files:
+                applied_files.append(rel_file)
+            summaries.append(f"{rel_file} (staged {total_applied}/{total_hunks} hunk(s)): {combined_sum}")
+            for tok, m_pfile, m_sum, m_h, m_tot in rec["markers"]:
+                cleaned = cleaned.replace(
+                    tok,
+                    f"[✓ Staged in Transaction: `{m_pfile}` ({m_h}/{m_tot} hunk(s)) — {m_sum}]",
+                )
+            continue
         mirror_dir = sandbox_root / "source_mirror"
         if staged_fp.exists() and mirror_dir.exists():
             try:

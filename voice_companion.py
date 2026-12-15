@@ -934,7 +934,14 @@ class _IncrementalSentenceBuffer:
         if stripped_lead.startswith("{") or stripped_lead.startswith("```"):
             self._looks_like_json = True
             return
-        # If a bracket tag begins (e.g. [SAVE_MEMORY ...]), emit any clean text before '[' and stop streaming
+        # Strip known command tag spans and keep speaking whatever follows them.
+        self._buf = re.sub(
+            r"\[(?:SAVE_MEMORY|TOOL|SET_SETTING|SET_AGENT_NAME|MY_NAME|SET_VOICE_SOUND|SET_VOICE_SENSITIVITY|SET_MODEL_TIER|ADD_IGNORED_NOISE|ALWAYS_INCLUDE_WORD|REMOVE_IGNORED_NOISE|ADD_VOICE_SUBMIT_PHRASE)\b[^\]]*\]",
+            "",
+            self._buf,
+            flags=re.IGNORECASE,
+        )
+        # If an unknown bracket tag begins, emit any clean text before '[' and stop streaming.
         br_idx = self._buf.find("[")
         if br_idx != -1:
             prefix = self._buf[:br_idx].strip()
@@ -943,20 +950,33 @@ class _IncrementalSentenceBuffer:
             if prefix:
                 self._emit(prefix)
             return
-        # Extract complete sentences (at least 10 chars so abbreviations/single words don't stutter)
+        # Extract complete sentences (sentence 1 can flush as short as 3 chars on .!? e.g. 'Morning!'/'Got it.',
+        # while protecting common honorifics/abbreviations like Mr., Dr., Ms., e.g.)
+        _abbrev_tail = ("mr.", "mrs.", "ms.", "dr.", "st.", "jr.", "sr.", "vs.", "e.g.", "i.e.", "prof.")
         while True:
-            m = self._SENT_SPLIT_RE.match(self._buf)
-            if not m:
+            min_len = 3 if self.emitted_count == 0 else 10
+            split_end = -1
+            cand_out = ""
+            search_pos = 0
+            while search_pos < len(self._buf):
+                m = self._SENT_SPLIT_RE.match(self._buf, search_pos)
+                if not m:
+                    break
+                end_pos = m.end()
+                if end_pos >= len(self._buf) and not self._buf[-1].isspace():
+                    break
+                cand = self._buf[:end_pos].strip()
+                cand_low = cand.lower()
+                if len(cand) < min_len or any(cand_low == ab or cand_low.endswith(" " + ab) for ab in _abbrev_tail):
+                    search_pos = end_pos
+                    continue
+                split_end = end_pos
+                cand_out = cand
                 break
-            end_pos = m.end()
-            # Only flush on whitespace boundary (not end-of-string yet, since next chunk might continue a word/URL)
-            if end_pos >= len(self._buf) and not self._buf[-1].isspace():
+            if split_end == -1:
                 break
-            cand = m.group(1).strip()
-            if len(cand) < 10:
-                break
-            self._buf = self._buf[end_pos:]
-            self._emit(cand)
+            self._buf = self._buf[split_end:]
+            self._emit(cand_out)
 
     def flush(self) -> None:
         if self._looks_like_json:
@@ -1363,14 +1383,45 @@ class VoiceCompanion:
                             pieces: list[str] = []
                             stream_kw = dict(kw)
                             stream_kw["stream"] = True
-                            if low_latency and not om.lower().startswith("gpt-4o"):
-                                stream_kw["reasoning"] = {"effort": "low"}
+                            _oai_r_cache = getattr(self, "_openai_reasoning_effort_cache", None)
+                            if not isinstance(_oai_r_cache, dict):
+                                _oai_r_cache = {}
+                                self._openai_reasoning_effort_cache = _oai_r_cache
+                            _om_low = om.lower()
+                            if low_latency and not _om_low.startswith("gpt-4o"):
+                                _cached_eff = _oai_r_cache.get(_om_low, "__probe__")
+                                if _cached_eff == "__probe__":
+                                    stream_kw["reasoning"] = {"effort": "none"}
+                                elif _cached_eff:
+                                    stream_kw["reasoning"] = {"effort": _cached_eff}
                             try:
                                 stream_ev = cli.responses.create(**stream_kw)
+                                if "reasoning" in stream_kw and _oai_r_cache.get(_om_low, "__probe__") == "__probe__":
+                                    _oai_r_cache[_om_low] = stream_kw["reasoning"].get("effort", "")
                             except Exception as reasoning_exc:
-                                if "reasoning" in stream_kw:
-                                    stream_kw.pop("reasoning", None)
-                                    stream_ev = cli.responses.create(**stream_kw)
+                                _r_status = getattr(reasoning_exc, "status_code", None)
+                                _r_err_l = str(reasoning_exc).lower()
+                                _is_r_param_err = isinstance(reasoning_exc, TypeError) or (
+                                    _r_status == 400
+                                    and any(
+                                        tok in _r_err_l
+                                        for tok in ("reasoning", "effort", "unknown parameter", "unrecognized", "unsupported", "invalid value")
+                                    )
+                                )
+                                if "reasoning" in stream_kw and _is_r_param_err:
+                                    if stream_kw["reasoning"].get("effort") == "none":
+                                        try:
+                                            stream_kw["reasoning"] = {"effort": "low"}
+                                            stream_ev = cli.responses.create(**stream_kw)
+                                            _oai_r_cache[_om_low] = "low"
+                                        except Exception:
+                                            stream_kw.pop("reasoning", None)
+                                            _oai_r_cache[_om_low] = ""
+                                            stream_ev = cli.responses.create(**stream_kw)
+                                    else:
+                                        stream_kw.pop("reasoning", None)
+                                        _oai_r_cache[_om_low] = ""
+                                        stream_ev = cli.responses.create(**stream_kw)
                                 else:
                                     raise reasoning_exc
                             final_resp = None
@@ -2136,8 +2187,16 @@ class VoiceCompanion:
             else raw_bp
         )
         persona_label = str(p_meta.get("label") or eff_speaker).strip()
-        role_attr_txt = str(prov_attr.get("role_attribution") or "").strip()
-        role_attr_block = f"AGENT ROLE & ATTRIBUTION:\n{role_attr_txt}\n\n" if role_attr_txt else ""
+        role_attr_txt = str(prov_attr.get("effective_voice_role") or prov_attr.get("role_attribution") or "").strip()
+        _has_explicit_ai_role = bool(
+            (prov_attr.get("voice_role_override_enabled") and str(prov_attr.get("voice_role_attribution") or "").strip())
+            or (role_attr_txt and role_attr_txt != str(prov_attr.get("default_role_attribution") or "").strip())
+        )
+        if _has_explicit_ai_role:
+            # Explicit per-AI personality (or separate Voice Personality override) always wins over generic persona presets
+            persona_blueprint = role_attr_txt
+            persona_label = f"{eff_speaker} (Custom Voice Personality)" if prov_attr.get("voice_role_override_enabled") else eff_speaker
+        role_attr_block = f"AGENT ROLE & ATTRIBUTION:\n{role_attr_txt}\n\n" if (role_attr_txt and not _has_explicit_ai_role) else ""
         identity_rule = (
             f"AGENT IDENTITY & LIVE VERSION RULE: Your assigned Fairybread name is '{eff_speaker}' (provider id: {eff_prov or 'auto'}). "
             f"You are running inside Fairybread Live Runtime v{FAIRYBREAD_VERSION} (Windows Build {FAIRYBREAD_WINDOWS_VERSION}, {FAIRYBREAD_EDITION} edition), defined in `palace_config.py` as `FAIRYBREAD_VERSION = \"{FAIRYBREAD_VERSION}\"`. "
@@ -2951,11 +3010,19 @@ class VoiceCompanion:
             pal = str(raw_s.get("avatar_palette") or p_attr.get("avatar_palette") or p_meta.get("avatar_palette") or "tulsa_cyan").strip()
             raw_bp = str(p_meta.get("blueprint") or "").strip()
             preset_sp = str(p_meta.get("speaker_name") or "").strip()
-            clean_bp = (
-                _strip_preset_identity_prefix(raw_bp)
-                if (sp_name and preset_sp and sp_name.lower() != preset_sp.lower())
-                else raw_bp
+            _slot_eff_role = str(p_attr.get("effective_voice_role") or p_attr.get("role_attribution") or "").strip()
+            _slot_custom_role = bool(
+                (p_attr.get("voice_role_override_enabled") and str(p_attr.get("voice_role_attribution") or "").strip())
+                or (_slot_eff_role and _slot_eff_role != str(p_attr.get("default_role_attribution") or "").strip())
             )
+            if _slot_custom_role:
+                clean_bp = _slot_eff_role
+            else:
+                clean_bp = (
+                    _strip_preset_identity_prefix(raw_bp)
+                    if (sp_name and preset_sp and sp_name.lower() != preset_sp.lower())
+                    else raw_bp
+                )
             active_slots.append({
                 "slot_index": idx,
                 "provider": preferred_provider if (idx == 0 and preferred_provider) else prov,

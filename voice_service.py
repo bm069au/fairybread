@@ -26,7 +26,15 @@ import urllib.request
 import wave
 
 from credential_store import CredentialStore
-from palace_config import CONFIG_PATH, _read_raw_config, _write_raw_config, get_palace_data_root
+from palace_config import (
+    CONFIG_PATH,
+    _read_raw_config,
+    _write_raw_config,
+    canonical_voice_engine_key,
+    get_palace_data_root,
+    get_provider_attribution,
+    save_provider_attribution,
+)
 
 
 TTS_ENGINES: list[tuple[str, str]] = [
@@ -2922,11 +2930,21 @@ def _list_sapi5_voices() -> list[str]:
     return list(_CACHED_SAPI5_VOICES)
 
 
+def normalize_tts_engine_key(engine: str) -> str:
+    """Normalize a TTS engine identifier to a consistent lowercase lookup key."""
+    eng = str(engine or "auto").strip().lower().replace("-", "_").replace(" ", "_")
+    return canonical_voice_engine_key(eng)
+
+
 def list_voices_for_engine(engine: str = "auto") -> list[tuple[str, str]]:
     """Return (voice_id, display_label) choices appropriate for the selected TTS engine."""
-    eng = (engine or "auto").strip().lower()
+    eng = normalize_tts_engine_key(engine)
     if eng == "gemini":
         return list(GEMINI_TTS_VOICES)
+    if eng == "deepseek":
+        return list(DEEPSEEK_TTS_VOICES)
+    if eng == "mistral":
+        return [("default", "Mistral Default Neural")]
     if eng == "groq":
         return list(GROQ_ORPHEUS_VOICES)
     if eng == "cartesia":
@@ -3659,6 +3677,10 @@ def _resolve_openai_realtime_voice(voice: str) -> str:
     return mapped if mapped in _OPENAI_REALTIME_VOICES else "coral"
 
 
+_TTS_API_CLIENTS = {}
+_TTS_API_CLIENTS_LOCK = threading.Lock()
+
+
 def _stream_openai_pcm(
     chunk_text: str,
     *,
@@ -3675,7 +3697,11 @@ def _stream_openai_pcm(
     if not clean_text:
         return
 
-    client = OpenAI(api_key=api_key, timeout=25.0, max_retries=0)
+    with _TTS_API_CLIENTS_LOCK:
+        client = _TTS_API_CLIENTS.get(("openai", api_key))
+        if client is None:
+            client = OpenAI(api_key=api_key, timeout=20.0, max_retries=0)
+            _TTS_API_CLIENTS[("openai", api_key)] = client
     rt_voice = _resolve_openai_realtime_voice(voice)
     sp = _clamp_speed(speed)
     style_hint = str(instructions or "").strip()
@@ -3689,7 +3715,39 @@ def _stream_openai_pcm(
 
     last_exc: Exception | None = None
 
-    # 1. Primary: OpenAI Realtime WebSocket streaming (24 kHz 16-bit PCM deltas)
+    # 1. Fast HTTP streaming speech endpoint (24 kHz 16-bit PCM).
+    if cancel_event is not None and cancel_event.is_set():
+        return
+    fast_yielded = False
+    fast_carry = b""
+    try:
+        with client.audio.speech.with_streaming_response.create(
+            model="gpt-4o-mini-tts",
+            voice=rt_voice,
+            input=clean_text,
+            response_format="pcm",
+            speed=sp,
+            instructions=instructions or None,
+        ) as resp:
+            for raw_chunk in resp.iter_bytes(chunk_size=4096):
+                if cancel_event is not None and cancel_event.is_set():
+                    return
+                if not raw_chunk:
+                    continue
+                buf = fast_carry + raw_chunk
+                usable = len(buf) - (len(buf) % 2)
+                if usable:
+                    fast_yielded = True
+                    yield buf[:usable]
+                fast_carry = buf[usable:]
+        if fast_yielded:
+            return
+    except Exception as exc:
+        last_exc = exc
+        if fast_yielded:
+            return
+
+    # 2. Realtime WebSocket streaming (24 kHz 16-bit PCM deltas)
     if hasattr(client, "realtime"):
         for rt_model in ("gpt-realtime-2.1-mini", "gpt-realtime-2.1"):
             if cancel_event is not None and cancel_event.is_set():
@@ -3816,7 +3874,11 @@ def _synthesize_gemini_pcm(
 
     if cancel_event is not None and cancel_event.is_set():
         return b"", 24000, ""
-    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30000))
+    with _TTS_API_CLIENTS_LOCK:
+        client = _TTS_API_CLIENTS.get(("gemini", api_key))
+        if client is None:
+            client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=30000))
+            _TTS_API_CLIENTS[("gemini", api_key)] = client
     gv = _GEMINI_VOICE_IDS.get((voice or "Kore").strip().lower(), "Kore")
     # Pass ONLY the clean spoken text in `contents` — prepending instructions or
     # "Read aloud naturally:" causes Gemini TTS to read the prompt instructions out loud.
@@ -4565,6 +4627,26 @@ def resolve_effective_voice_override(
     return "", "global_default"
 
 
+def resolve_effective_tts_engine(
+    engine_id: str,
+    fallback_engine: str = "auto",
+    credential_store: CredentialStore | None = None,
+) -> str:
+    """Resolve 'auto' to the first actually ready TTS engine so voice lookups match real playback."""
+    eng = normalize_tts_engine_key(engine_id)
+    if eng and eng != "auto":
+        return eng
+    store = credential_store or CredentialStore()
+    for cand in ("openai", "gemini", "groq", "deepseek", "mistral", "openrouter", "cartesia", "elevenlabs", "deepgram", "system"):
+        try:
+            if cand == "system" or (store.get_api_key(cand) or "").strip():
+                return cand
+        except Exception:
+            continue
+    fb = normalize_tts_engine_key(fallback_engine)
+    return fb if fb and fb != "auto" else "system"
+
+
 def bump_voice_epoch() -> int:
     """[VOICE_SPEEDUP_v0.96j] Advance speech generation epoch & cancel stale in-flight TTS chunks on voice/persona switch."""
     stop_speaking()
@@ -4616,7 +4698,8 @@ def speak_agent_response(
     eleven_vid = str(cfg.get("elevenlabs_voice_id") or DEFAULT_VOICE_SETTINGS["elevenlabs_voice_id"]).strip()
     deepgram_voice = _normalize_deepgram_voice_model(str(cfg.get("deepgram_voice_name") or ""))
     deepgram_expressivity = _clamp_deepgram_expressivity(cfg.get("deepgram_expressivity", 0))
-    system_voice = str(cfg.get("system_voice_name") or "System Default").strip()
+    deepseek_voice = str(cfg.get("deepseek_voice_name") or "stella").strip().lower()
+    system_voice = str(cfg.get("sapi_voice_name") or cfg.get("system_voice_name") or "System Default").strip()
 
     ov_clean, voice_source = resolve_effective_voice_override(
         cfg,
@@ -4638,6 +4721,45 @@ def speak_agent_response(
         ov_dg = resolve_slot_tts_voice("deepgram", ov_clean, cfg, persona_id=persona_id)
         if ov_dg and ov_dg.lower() in _DEEPGRAM_VOICE_IDS:
             deepgram_voice = _DEEPGRAM_VOICE_IDS[ov_dg.lower()]
+        ov_ds = resolve_slot_tts_voice("deepseek", ov_clean, cfg, persona_id=persona_id)
+        if ov_ds:
+            deepseek_voice = ov_ds.lower()
+        ov_car = resolve_slot_tts_voice("cartesia", ov_clean, cfg, persona_id=persona_id)
+        if ov_car:
+            cartesia_vid = ov_car
+        ov_el = resolve_slot_tts_voice("elevenlabs", ov_clean, cfg, persona_id=persona_id)
+        if ov_el:
+            eleven_vid = ov_el
+        ov_sys = resolve_slot_tts_voice("system", ov_clean, cfg, persona_id=persona_id)
+        if ov_sys:
+            system_voice = ov_sys
+
+    if provider_id:
+        try:
+            _attr = get_provider_attribution(provider_id, config_path=config_path)
+            _vbe = _attr.get("voice_by_engine") or {}
+            for _eng_key in ("openai", "gemini", "deepseek", "groq", "deepgram", "cartesia", "elevenlabs", "system"):
+                _pk = str(_vbe.get(_eng_key) or "").strip()
+                if not _pk:
+                    continue
+                if _eng_key == "openai":
+                    voice_name = _pk
+                elif _eng_key == "gemini":
+                    gemini_voice = _pk
+                elif _eng_key == "deepseek":
+                    deepseek_voice = _pk.lower()
+                elif _eng_key == "groq":
+                    groq_voice = _pk
+                elif _eng_key == "deepgram":
+                    deepgram_voice = _normalize_deepgram_voice_model(_pk)
+                elif _eng_key == "cartesia":
+                    cartesia_vid = _pk
+                elif _eng_key == "elevenlabs":
+                    eleven_vid = _pk
+                elif _eng_key == "system":
+                    system_voice = _pk
+        except Exception:
+            pass
 
     cancel_ev = threading.Event()
     with _TTS_LOCK:
@@ -5244,6 +5366,8 @@ class StreamingSpeechQueue:
         deepgram_expressivity: int,
         cartesia_vid: str,
         eleven_vid: str,
+        gemini_voice: str = "Kore",
+        deepseek_voice: str = "stella",
         on_speech_meta: Callable[[dict[str, Any]], None] | None = None,
         on_finished: Callable[[], None] | None = None,
     ) -> None:
@@ -5261,9 +5385,13 @@ class StreamingSpeechQueue:
         self._eleven_vid = eleven_vid
         self._on_speech_meta = on_speech_meta
         self._on_finished = on_finished
-        self._gemini_voice = str(getattr(self, "_gemini_voice", "") or "Kore")
+        self._gemini_voice = str(gemini_voice or "Kore").strip()
+        self._deepseek_voice = str(deepseek_voice or "stella").strip().lower()
+        if self._deepseek_voice not in {"stella", "tide"}:
+            self._deepseek_voice = "stella"
         self._q: queue.Queue[str | None] = queue.Queue()
         self._pushed_count = 0
+        self._first_push_mono: float = 0.0
         self._played_any = False
         self._failed = False
         self._first_audio_mono: float = 0.0
@@ -5296,6 +5424,8 @@ class StreamingSpeechQueue:
         if not clean or self._cancel_ev.is_set() or self._failed:
             return
         with self._lock:
+            if self._pushed_count == 0:
+                self._first_push_mono = time.monotonic()
             self._pushed_count += 1
         self._q.put(clean)
 
@@ -5327,6 +5457,10 @@ class StreamingSpeechQueue:
         elif cand == "gemini":
             v_disp = self._gemini_voice
             model_tag = "gemini:gemini-3.8-flash-tts"
+            cand_sr = 24000
+        elif cand == "deepseek":
+            v_disp = dict(DEEPSEEK_TTS_VOICES).get(self._deepseek_voice, self._deepseek_voice.capitalize())
+            model_tag = f"deepseek:{self._deepseek_voice}"
             cand_sr = 24000
         else:
             v_disp = dict(DEEPGRAM_TTS_VOICES).get(self._deepgram_voice, self._deepgram_voice)
@@ -5366,19 +5500,33 @@ class StreamingSpeechQueue:
                         voice_id=self._eleven_vid,
                         cancel_event=self._cancel_ev,
                     )
+                elif cand == "deepseek":
+                    gen_pcm = _stream_deepseek_pcm(
+                        item,
+                        api_key=self._api_key,
+                        voice_id=self._deepseek_voice,
+                        cancel_event=self._cancel_ev,
+                    )
                 elif cand == "gemini":
-                    # Batch up to 2 queued sentences per Gemini TTS request to cut tone-drift seams & rate-limit load
+                    # Batch up to 2 queued sentences per Gemini TTS request ONLY after first audio has played,
+                    # so Sentence 1 is never delayed waiting for Sentence 2.
                     batch_txt = str(item or "").strip()
-                    try:
-                        nxt = self._q.get_nowait()
-                        if nxt is None:
-                            self._q.put(None)
-                        elif isinstance(nxt, str) and nxt.strip() and (len(batch_txt) + len(nxt) <= 320):
-                            batch_txt = f"{batch_txt} {nxt.strip()}".strip()
-                        elif nxt is not None:
-                            self._q.put(nxt)
-                    except queue.Empty:
-                        pass
+                    if self._played_any:
+                        try:
+                            nxt = self._q.get_nowait()
+                            if nxt is None:
+                                self._q.put(None)
+                            elif isinstance(nxt, str) and nxt.strip() and (len(batch_txt) + len(nxt) <= 320):
+                                batch_txt = f"{batch_txt} {nxt.strip()}".strip()
+                            elif nxt is not None:
+                                # [VOICE_FIX] Push back at the front so the None sentinel stays behind it.
+                                try:
+                                    with self._q.mutex:
+                                        self._q.queue.appendleft(nxt)
+                                except Exception:
+                                    self._q.put(nxt)
+                        except queue.Empty:
+                            pass
 
                     def _gen_gemini_pipelined(_txt=batch_txt):
                         if not _txt or self._cancel_ev.is_set():
@@ -5452,7 +5600,10 @@ class StreamingSpeechQueue:
                     if not self._played_any:
                         self._played_any = True
                         self._first_audio_mono = time.monotonic()
-                        _log_voice_diagnostic(f"[VOICE_SPEEDUP] Streaming TTS first audio via {model_tag} ({v_short})")
+                        ttfa_ms = max(0, int(round((self._first_audio_mono - self._first_push_mono) * 1000.0))) if self._first_push_mono else 0
+                        _log_voice_diagnostic(
+                            f"[VOICE_SPEEDUP] Streaming TTS first audio via {model_tag} ({v_short}) (ttfa={ttfa_ms}ms)"
+                        )
                     if not meta_emitted:
                         meta_emitted = True
                         meta = {
@@ -5533,7 +5684,7 @@ def start_streaming_speech(
     engine = str(cfg.get("tts_engine") or "auto").strip().lower()
     fb_engine = str(cfg.get("tts_fallback_engine") or "auto").strip().lower()
     order = _build_tts_candidate_order(engine, fb_engine, store)
-    streaming_capable = {"deepgram", "openai", "cartesia", "elevenlabs"}
+    streaming_capable = {"deepgram", "openai", "deepseek", "cartesia", "elevenlabs"}
     chosen_cand = ""
     chosen_key = ""
     for cand in order:
@@ -5568,10 +5719,15 @@ def start_streaming_speech(
         speed,
     )
     voice_name = str(cfg.get("voice_name") or "coral").strip()
+    gemini_voice = str(cfg.get("gemini_voice_name") or "Kore").strip()
+    groq_voice = str(cfg.get("groq_voice_name") or "autumn").strip()
     deepgram_voice = _normalize_deepgram_voice_model(str(cfg.get("deepgram_voice_name") or ""))
     deepgram_expressivity = _clamp_deepgram_expressivity(cfg.get("deepgram_expressivity", 0))
     cartesia_vid = str(cfg.get("cartesia_voice_id") or DEFAULT_VOICE_SETTINGS["cartesia_voice_id"]).strip()
     eleven_vid = str(cfg.get("elevenlabs_voice_id") or DEFAULT_VOICE_SETTINGS["elevenlabs_voice_id"]).strip()
+    deepseek_voice = str(cfg.get("deepseek_voice_name") or "stella").strip().lower()
+    system_voice = str(cfg.get("sapi_voice_name") or cfg.get("system_voice_name") or "System Default").strip()
+
     ov_clean, voice_source = resolve_effective_voice_override(
         cfg,
         voice_override=voice_override,
@@ -5583,9 +5739,27 @@ def start_streaming_speech(
         ov_oai = resolve_slot_tts_voice("openai", ov_clean, cfg, persona_id=persona_id)
         if ov_oai:
             voice_name = ov_oai
+        ov_gem = resolve_slot_tts_voice("gemini", ov_clean, cfg, persona_id=persona_id)
+        if ov_gem:
+            gemini_voice = ov_gem
+        ov_grq = resolve_slot_tts_voice("groq", ov_clean, cfg, persona_id=persona_id)
+        if ov_grq:
+            groq_voice = ov_grq
         ov_dg = resolve_slot_tts_voice("deepgram", ov_clean, cfg, persona_id=persona_id)
         if ov_dg and ov_dg.lower() in _DEEPGRAM_VOICE_IDS:
             deepgram_voice = _DEEPGRAM_VOICE_IDS[ov_dg.lower()]
+        ov_ds = resolve_slot_tts_voice("deepseek", ov_clean, cfg, persona_id=persona_id)
+        if ov_ds:
+            deepseek_voice = ov_ds.lower()
+        ov_car = resolve_slot_tts_voice("cartesia", ov_clean, cfg, persona_id=persona_id)
+        if ov_car:
+            cartesia_vid = ov_car
+        ov_el = resolve_slot_tts_voice("elevenlabs", ov_clean, cfg, persona_id=persona_id)
+        if ov_el:
+            eleven_vid = ov_el
+        ov_sys = resolve_slot_tts_voice("system", ov_clean, cfg, persona_id=persona_id)
+        if ov_sys:
+            system_voice = ov_sys
     _log_voice_diagnostic(
         f"[VOICE_STABILITY] StreamingSpeechQueue resolved cand={chosen_cand} oai={voice_name} dg={deepgram_voice} [source={voice_source}]"
     )
@@ -5596,6 +5770,40 @@ def start_streaming_speech(
         gen_token = _SPEECH_GEN
         _ACTIVE_CANCEL_EVENT = cancel_ev
         _TTS_SPEAKING = True
+
+    _gem_v = gemini_voice
+    if ov_clean:
+        _ov_gem = resolve_slot_tts_voice("gemini", ov_clean, cfg, persona_id=persona_id)
+        if _ov_gem:
+            _gem_v = _ov_gem
+
+    _ds_v = str(cfg.get("deepseek_voice_name") or "stella").strip().lower()
+    if provider_id:
+        try:
+            _attr = get_provider_attribution(provider_id, config_path=config_path)
+            _vbe = _attr.get("voice_by_engine") or {}
+            _eng_pick = str(_vbe.get(normalize_tts_engine_key(chosen_cand)) or "").strip()
+            if _eng_pick:
+                if chosen_cand == "openai":
+                    voice_name = _eng_pick
+                elif chosen_cand == "gemini":
+                    _gem_v = _eng_pick
+                elif chosen_cand == "deepseek":
+                    _ds_v = _eng_pick.lower() if _eng_pick.lower() in {"stella", "tide"} else _ds_v
+                elif chosen_cand == "deepgram":
+                    deepgram_voice = _normalize_deepgram_voice_model(_eng_pick)
+                elif chosen_cand == "cartesia":
+                    cartesia_vid = _eng_pick
+                elif chosen_cand == "elevenlabs":
+                    eleven_vid = _eng_pick
+                elif chosen_cand == "groq":
+                    groq_voice = _eng_pick
+                elif chosen_cand == "system":
+                    system_voice = _eng_pick
+        except Exception:
+            pass
+    if _ds_v not in {"stella", "tide"}:
+        _ds_v = "stella"
 
     _sq_obj = StreamingSpeechQueue(
         candidate=chosen_cand,
@@ -5610,16 +5818,340 @@ def start_streaming_speech(
         deepgram_expressivity=deepgram_expressivity,
         cartesia_vid=cartesia_vid,
         eleven_vid=eleven_vid,
+        gemini_voice=_gem_v,
+        deepseek_voice=_ds_v,
         on_speech_meta=on_speech_meta,
         on_finished=on_finished,
     )
-    _gem_v = str(cfg.get("gemini_voice_name") or "Kore").strip()
-    if ov_clean:
-        _ov_gem = resolve_slot_tts_voice("gemini", ov_clean, cfg, persona_id=persona_id)
-        if _ov_gem:
-            _gem_v = _ov_gem
-    _sq_obj._gemini_voice = _gem_v
     return _sq_obj
+
+
+# =============================================================================
+# Non-Regex AI Voice Matcher (Cached, Off-Thread, Zero Live-Turn Overhead)
+# =============================================================================
+_VOICE_MATCHER_CATALOG_VERSION = "v1"
+
+
+def get_voice_matcher_cache_path(config_path: Path = CONFIG_PATH) -> Path:
+    """Return path to voice_matcher_cache.json stored alongside config.json."""
+    try:
+        return Path(config_path).resolve().parent / "voice_matcher_cache.json"
+    except Exception:
+        return Path(config_path).parent / "voice_matcher_cache.json"
+
+
+def compute_voice_match_cache_key(
+    *,
+    provider_id: str,
+    ai_name: str,
+    effective_personality: str,
+    voice_role_override_enabled: bool,
+    engine_id: str,
+    voices: list[tuple[str, str]],
+) -> str:
+    """Compute a deterministic SHA-256 key capturing AI persona, engine, and voice catalog."""
+    import hashlib as _hl
+    eng = normalize_tts_engine_key(engine_id)
+    cat_sig = "|".join(f"{vid}:{lbl}" for vid, lbl in (voices or []))
+    payload = json.dumps(
+        {
+            "v": _VOICE_MATCHER_CATALOG_VERSION,
+            "provider": str(provider_id or "").strip().lower(),
+            "ai_name": str(ai_name or "").strip(),
+            "personality": str(effective_personality or "").strip(),
+            "override": bool(voice_role_override_enabled),
+            "engine": eng,
+            "catalog_hash": _hl.sha256(cat_sig.encode("utf-8")).hexdigest()[:16],
+        },
+        sort_keys=True,
+    )
+    return _hl.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _load_voice_matcher_cache_dict(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
+    cp = get_voice_matcher_cache_path(config_path)
+    if not cp.exists():
+        return {}
+    try:
+        data = json.loads(cp.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_voice_matcher_cache_dict(cache_data: dict[str, Any], config_path: Path = CONFIG_PATH) -> None:
+    cp = get_voice_matcher_cache_path(config_path)
+    try:
+        cp.parent.mkdir(parents=True, exist_ok=True)
+        # Cap cache size cleanly at 120 most recent entries
+        if len(cache_data) > 120:
+            items = sorted(
+                cache_data.items(),
+                key=lambda kv: float((kv[1] or {}).get("updated_at") or 0.0),
+                reverse=True,
+            )[:120]
+            cache_data = dict(items)
+        cp.write_text(json.dumps(cache_data, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def get_cached_voice_match(
+    *,
+    provider_id: str,
+    engine_id: str,
+    config_path: Path = CONFIG_PATH,
+    voices: list[tuple[str, str]] | None = None,
+) -> dict[str, Any] | None:
+    """Instant 0ms lookup of a cached AI voice classification for (provider, engine)."""
+    eng = normalize_tts_engine_key(engine_id)
+    v_list = list(voices) if voices is not None else list_voices_for_engine(eng)
+    if not v_list:
+        return None
+    attr = get_provider_attribution(provider_id, config_path=config_path)
+    ai_name = str(attr.get("given_name") or attr.get("display_name") or provider_id or "AI").strip()
+    eff_role = str(attr.get("effective_voice_role") or attr.get("role_attribution") or "").strip()
+    override_on = bool(attr.get("voice_role_override_enabled", False))
+    ckey = compute_voice_match_cache_key(
+        provider_id=provider_id,
+        ai_name=ai_name,
+        effective_personality=eff_role,
+        voice_role_override_enabled=override_on,
+        engine_id=eng,
+        voices=v_list,
+    )
+    entry = _load_voice_matcher_cache_dict(config_path).get(ckey)
+    return dict(entry) if isinstance(entry, dict) else None
+
+
+def resolve_active_voice_for_ai_and_engine(
+    provider_id: str,
+    engine_id: str,
+    *,
+    config_path: Path = CONFIG_PATH,
+    voices: list[tuple[str, str]] | None = None,
+) -> tuple[str, bool]:
+    """Return (voice_id, is_pinned) for the given Reasoning AI and Speaking Engine."""
+    eng = normalize_tts_engine_key(engine_id)
+    v_list = list(voices) if voices is not None else list_voices_for_engine(eng)
+    valid_ids = {vid for vid, _ in v_list}
+    attr = get_provider_attribution(provider_id, config_path=config_path) if provider_id else {}
+    vbe = attr.get("voice_by_engine") or {}
+    vpbe = attr.get("voice_pinned_by_engine") or {}
+    picked = str(vbe.get(eng) or "").strip()
+    pinned = bool(vpbe.get(eng, False))
+    if picked and (pinned or not valid_ids or picked in valid_ids):
+        return picked, pinned
+    # Fall back to global engine default in voice_settings
+    v_cfg = load_voice_settings(config_path)
+    if eng == "openai":
+        cand = str(v_cfg.get("voice_name") or "coral").strip()
+    elif eng == "gemini":
+        cand = str(v_cfg.get("gemini_voice_name") or "Kore").strip()
+    elif eng == "deepseek":
+        cand = str(v_cfg.get("deepseek_voice_name") or "stella").strip().lower()
+    elif eng == "deepgram":
+        cand = _normalize_deepgram_voice_model(str(v_cfg.get("deepgram_voice_name") or ""))
+    elif eng == "cartesia":
+        cand = str(v_cfg.get("cartesia_voice_id") or DEFAULT_VOICE_SETTINGS["cartesia_voice_id"]).strip()
+    elif eng == "elevenlabs":
+        cand = str(v_cfg.get("elevenlabs_voice_id") or DEFAULT_VOICE_SETTINGS["elevenlabs_voice_id"]).strip()
+    elif eng == "groq":
+        cand = str(v_cfg.get("groq_voice_name") or "autumn").strip().lower()
+    elif eng == "system":
+        cand = str(v_cfg.get("sapi_voice_name") or "System Default").strip()
+    else:
+        cand = v_list[0][0] if v_list else "default"
+    if valid_ids and cand not in valid_ids and v_list:
+        cand = v_list[0][0]
+    return cand, False
+
+
+def _call_fast_llm_json_for_voice_match(
+    prompt_text: str,
+    *,
+    credential_store: CredentialStore | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """Run a tiny, fast, strict-JSON LLM call on the fastest ready provider (non-regex)."""
+    store = credential_store or CredentialStore()
+    candidates = [
+        ("groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+        ("openai", None, "gpt-6-luna"),
+        ("deepseek", "https://api.deepseek.com/v1", "deepseek-chat"),
+        ("gemini", None, "gemini-3.8-flash"),
+        ("mistral", "https://api.mistral.ai/v1", "mistral-small-latest"),
+    ]
+    for prov, base_url, model_id in candidates:
+        key = store.get_api_key(prov)
+        if not key:
+            continue
+        try:
+            raw_txt = ""
+            if prov == "gemini":
+                from google import genai
+                from google.genai import types as _gtypes
+                cli = genai.Client(api_key=key)
+                resp = cli.models.generate_content(
+                    model=model_id,
+                    contents=prompt_text,
+                    config=_gtypes.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.1,
+                    ),
+                )
+                raw_txt = str(getattr(resp, "text", "") or "").strip()
+            else:
+                from openai import OpenAI
+                kw: dict[str, Any] = {"api_key": key, "timeout": 12.0, "max_retries": 0}
+                if base_url:
+                    kw["base_url"] = base_url
+                cli = OpenAI(**kw)
+                resp = cli.chat.completions.create(
+                    model=model_id,
+                    messages=[
+                        {"role": "system", "content": "Return strict JSON only. No markdown fences or extra text."},
+                        {"role": "user", "content": prompt_text},
+                    ],
+                    temperature=0.1,
+                    response_format={"type": "json_object"},
+                )
+                raw_txt = str((resp.choices[0].message.content or "") if resp.choices else "").strip()
+            if not raw_txt:
+                continue
+            if raw_txt.startswith("```"):
+                raw_txt = raw_txt.strip("`").lstrip("json").strip()
+            parsed = json.loads(raw_txt)
+            if isinstance(parsed, dict):
+                return parsed, f"{prov}:{model_id}"
+        except Exception:
+            continue
+    return None, "offline"
+
+
+def match_voices_with_ai(
+    *,
+    provider_id: str,
+    engine_id: str,
+    config_path: Path = CONFIG_PATH,
+    credential_store: CredentialStore | None = None,
+    voices: list[tuple[str, str]] | None = None,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """Classify an engine's voice catalog into Green (best matches), Neutral, and Red (likely mismatches)
+    using a real cached LLM call (non-regex). Safe offline fallback; NEVER called on live voice turns.
+    """
+    eng = normalize_tts_engine_key(engine_id)
+    v_list = list(voices) if voices is not None else list_voices_for_engine(eng)
+    valid_ids = [vid for vid, _ in v_list]
+    if len(v_list) <= 1:
+        only_id = valid_ids[0] if valid_ids else "default"
+        return {
+            "engine": eng,
+            "best_voice_id": only_id,
+            "green_ids": [only_id] if valid_ids else [],
+            "neutral_ids": [],
+            "red_ids": [],
+            "reasons": {only_id: "Only voice available on this engine."} if valid_ids else {},
+            "source": "single_voice",
+            "updated_at": time.time(),
+        }
+    attr = get_provider_attribution(provider_id, config_path=config_path)
+    ai_name = str(attr.get("given_name") or attr.get("display_name") or provider_id or "AI").strip()
+    eff_role = str(attr.get("effective_voice_role") or attr.get("role_attribution") or "").strip()
+    override_on = bool(attr.get("voice_role_override_enabled", False))
+    ckey = compute_voice_match_cache_key(
+        provider_id=provider_id,
+        ai_name=ai_name,
+        effective_personality=eff_role,
+        voice_role_override_enabled=override_on,
+        engine_id=eng,
+        voices=v_list,
+    )
+    cache_dict = _load_voice_matcher_cache_dict(config_path)
+    if not force_refresh and isinstance(cache_dict.get(ckey), dict):
+        return dict(cache_dict[ckey])
+
+    # Cap catalog passed to LLM cleanly (e.g. Deepgram's 89 voices -> send first 40 concise lines)
+    prompt_voices = v_list[:40]
+    catalog_lines = "\n".join(f'- "{vid}": {lbl}' for vid, lbl in prompt_voices)
+    prompt = (
+        "You are matching a Reasoning AI character to the best Speaking Voice from a TTS engine catalog.\n"
+        f"AI NAME: {ai_name}\n"
+        f"AI PERSONALITY / ROLE: {eff_role or 'Helpful, natural, grounded conversational AI'}\n"
+        f"SPEECH ENGINE: {eng}\n\n"
+        f"AVAILABLE VOICES:\n{catalog_lines}\n\n"
+        "Classify the voices based on natural fit (gender alignment with the name/character, tone, warmth, vibe, accent).\n"
+        "Return strict JSON with keys:\n"
+        '  "best_voice_id": "<single best voice id from AVAILABLE VOICES>",\n'
+        '  "green_ids": ["<voice ids that fit well>"],\n'
+        '  "red_ids": ["<voice ids that clearly clash, e.g. wrong gender or conflicting attitude/vibe>"],\n'
+        '  "reasons": {"<voice_id>": "<short <=8 word reason>"}\n'
+        "Only use exact voice_ids from AVAILABLE VOICES."
+    )
+    parsed, src_tag = _call_fast_llm_json_for_voice_match(prompt, credential_store=credential_store)
+    valid_set = set(valid_ids)
+    if not parsed:
+        return {
+            "engine": eng,
+            "best_voice_id": valid_ids[0],
+            "green_ids": [],
+            "neutral_ids": list(valid_ids),
+            "red_ids": [],
+            "reasons": {},
+            "source": "offline_fallback",
+            "updated_at": time.time(),
+        }
+
+    green_ids = [str(v).strip() for v in (parsed.get("green_ids") or []) if str(v).strip() in valid_set]
+    red_ids = [str(v).strip() for v in (parsed.get("red_ids") or []) if str(v).strip() in valid_set and str(v).strip() not in green_ids]
+    best_id = str(parsed.get("best_voice_id") or "").strip()
+    if best_id not in valid_set:
+        best_id = green_ids[0] if green_ids else valid_ids[0]
+    if best_id not in green_ids:
+        green_ids.insert(0, best_id)
+        if best_id in red_ids:
+            red_ids.remove(best_id)
+    assigned = set(green_ids) | set(red_ids)
+    neutral_ids = [vid for vid in valid_ids if vid not in assigned]
+    raw_reasons = parsed.get("reasons") if isinstance(parsed.get("reasons"), dict) else {}
+    reasons = {str(k).strip(): str(v).strip()[:120] for k, v in raw_reasons.items() if str(k).strip() in valid_set and str(v).strip()}
+    result = {
+        "engine": eng,
+        "best_voice_id": best_id,
+        "green_ids": green_ids,
+        "neutral_ids": neutral_ids,
+        "red_ids": red_ids,
+        "reasons": reasons,
+        "source": src_tag,
+        "updated_at": time.time(),
+    }
+    cache_dict[ckey] = result
+    _save_voice_matcher_cache_dict(cache_dict, config_path=config_path)
+    return result
+
+
+def apply_ai_voice_match_if_unpinned(
+    *,
+    provider_id: str,
+    engine_id: str,
+    match_result: dict[str, Any],
+    config_path: Path = CONFIG_PATH,
+) -> tuple[bool, str]:
+    """Save best_voice_id into provider's voice_by_engine[engine] ONLY if the user hasn't manually pinned it."""
+    eng = normalize_tts_engine_key(engine_id)
+    best_id = str((match_result or {}).get("best_voice_id") or "").strip()
+    if not provider_id or not best_id:
+        return False, ""
+    attr = get_provider_attribution(provider_id, config_path=config_path)
+    vpbe = dict(attr.get("voice_pinned_by_engine") or {})
+    if vpbe.get(eng, False):
+        return False, str((attr.get("voice_by_engine") or {}).get(eng) or "")
+    vbe = dict(attr.get("voice_by_engine") or {})
+    if vbe.get(eng) == best_id:
+        return False, best_id
+    vbe[eng] = best_id
+    save_provider_attribution(provider_id, {"voice_by_engine": vbe}, config_path=config_path)
+    return True, best_id
 
 
 _CORE_FAIRYBREAD_STT_VOCAB: tuple[str, ...] = (

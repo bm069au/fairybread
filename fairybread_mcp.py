@@ -809,9 +809,9 @@ def _launch_council_job(
                 _MCP_JOBS.pop(old_id, None)
         _MCP_JOBS[job_id] = job_rec
 
-    def _worker() -> None:
+    def _run_inprocess_worker() -> None:
         import importlib
-        for _mod_name in ("palace_config", "search_service", "idle_service", "orchestrator"):
+        for _mod_name in ("palace_config", "search_service", "idle_service", "orchestrator", "palace_cli"):
             if _mod_name in sys.modules:
                 try:
                     importlib.reload(sys.modules[_mod_name])
@@ -838,45 +838,175 @@ def _launch_council_job(
             contribs = list(getattr(res, "contributors", []) or [])
             applied_ap = list(getattr(res, "applied_autopatch_files", None) or [])
             ap_sum = str(getattr(res, "autopatch_reboot_summary", "") or "")
-            rebooted = False
-            if applied_ap:
-                if job_rec["auto_reboot"] and IS_DEVELOPER_EDITION and not is_frozen_app():
-                    wd_script = Path(__file__).with_name("palace_watchdog.py")
-                    if wd_script.exists():
-                        try:
-                            subprocess.Popen(
-                                [sys.executable, str(wd_script), "--skip-tests", "--summary", ap_sum or "MCP Self-Patch"],
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                            )
-                            rebooted = True
-                        except OSError:
-                            rebooted = False
-                elif not job_rec["auto_reboot"] and "REBOOTING TO CONTINUE NEXT STEP" in ans:
-                    ans = ans.replace(
-                        "REBOOTING TO CONTINUE NEXT STEP",
-                        "AUTOPATCH STAGED & SYNCED TO LIVE — REBOOT REQUIRED TO LOAD",
-                    )
-            if ans:
-                push_exchange_to_live_palace_window(
-                    f"🤖 [External Foreman Query]: {question}",
-                    ans,
-                    contributors=contribs,
-                    config_path=config_path,
-                )
-            with _MCP_JOBS_LOCK:
-                job_rec["final_answer"] = ans
-                job_rec["contributors"] = contribs
-                job_rec["applied_autopatch_files"] = applied_ap
-                job_rec["autopatch_reboot_summary"] = ap_sum
-                job_rec["hot_reboot_triggered"] = rebooted
-                job_rec["status"] = "done"
-                job_rec["phase"] = "Completed"
+            _finalize_job(ans, contribs, applied_ap, ap_sum)
         except Exception as exc:
             with _MCP_JOBS_LOCK:
                 job_rec["error"] = str(exc) or type(exc).__name__
                 job_rec["status"] = "error"
                 job_rec["phase"] = "Error"
         finally:
+            done_ev.set()
+
+    def _finalize_job(ans: str, contribs: list[str], applied_ap: list[str], ap_sum: str) -> None:
+        rebooted = False
+        if applied_ap:
+            if job_rec["auto_reboot"] and IS_DEVELOPER_EDITION and not is_frozen_app():
+                wd_script = Path(__file__).with_name("palace_watchdog.py")
+                if wd_script.exists():
+                    try:
+                        subprocess.Popen(
+                            [sys.executable, str(wd_script), "--skip-tests", "--summary", ap_sum or "MCP Self-Patch"],
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                        rebooted = True
+                    except OSError:
+                        rebooted = False
+            elif not job_rec["auto_reboot"] and "REBOOTING TO CONTINUE NEXT STEP" in ans:
+                ans = ans.replace(
+                    "REBOOTING TO CONTINUE NEXT STEP",
+                    "AUTOPATCH STAGED & SYNCED TO LIVE — REBOOT REQUIRED TO LOAD",
+                )
+        if ans:
+            push_exchange_to_live_palace_window(
+                f"🤖 [External Foreman Query]: {question}",
+                ans,
+                contributors=contribs,
+                config_path=config_path,
+            )
+        with _MCP_JOBS_LOCK:
+            job_rec["final_answer"] = ans
+            job_rec["contributors"] = contribs
+            job_rec["applied_autopatch_files"] = applied_ap
+            job_rec["autopatch_reboot_summary"] = ap_sum
+            job_rec["hot_reboot_triggered"] = rebooted
+            job_rec["status"] = "done"
+            job_rec["phase"] = "Completed"
+
+    def _worker() -> None:
+        # Spawn a fresh Python child subprocess for every Foreman job so zero stale modules
+        # remain stuck in RAM across patches, and all memory is freed cleanly when the job ends.
+        if is_frozen_app():
+            _run_inprocess_worker()
+            return
+        import tempfile as _tf
+        spec_path: Path | None = None
+        out_path: Path | None = None
+        try:
+            with _tf.NamedTemporaryFile(mode="w", suffix=".spec.json", delete=False, encoding="utf-8") as sf:
+                json.dump(
+                    {
+                        "question": question,
+                        "rounds": job_rec["rounds"],
+                        "config_path": str(config_path),
+                    },
+                    sf,
+                    ensure_ascii=False,
+                )
+                spec_path = Path(sf.name)
+            out_path = spec_path.with_suffix(".out.json")
+            py_exe = resolve_console_python_executable(sys.executable)
+            env = dict(os.environ)
+            env["PYTHONIOENCODING"] = "utf-8"
+            env["PYTHONUTF8"] = "1"
+            proc = subprocess.Popen(
+                [py_exe, str(Path(__file__).resolve()), "--run-job", str(spec_path), str(out_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                cwd=str(Path(__file__).resolve().parent),
+                env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            _stall_timeout_sec = 150.0
+            _last_progress_mono = time.monotonic()
+            _stalled_reason = ""
+            # Flush any earlier stalled/orphaned child process so nothing stays stuck in RAM
+            with _MCP_JOBS_LOCK:
+                for _old_jid, _old_rec in list(_MCP_JOBS.items()):
+                    if _old_jid != job_id and _old_rec.get("status") == "stalled":
+                        _old_p = _old_rec.pop("_proc", None)
+                        if _old_p is not None:
+                            try:
+                                _old_p.kill()
+                            except Exception:
+                                pass
+                job_rec["_proc"] = proc
+
+            def _read_stdout_phases():
+                nonlocal _last_progress_mono
+                if proc.stdout is None:
+                    return
+                for raw_ln in proc.stdout:
+                    ln = raw_ln.strip()
+                    if ln.startswith("FAIRYBREAD_PHASE:"):
+                        ph = ln[len("FAIRYBREAD_PHASE:"):].strip()
+                        if ph:
+                            _last_progress_mono = time.monotonic()
+                            with _MCP_JOBS_LOCK:
+                                job_rec["phase"] = ph
+
+            _reader_t = threading.Thread(target=_read_stdout_phases, daemon=True)
+            _reader_t.start()
+            while proc.poll() is None:
+                if (time.monotonic() - _last_progress_mono) >= _stall_timeout_sec:
+                    with _MCP_JOBS_LOCK:
+                        _stuck_ph = str(job_rec.get("phase") or "Dispatching")
+                    _stalled_reason = (
+                        f"⚠ Job stalled during '{_stuck_ph}' ({int(_stall_timeout_sec)}s with no progress) "
+                        f"and was cleanly stopped. Do you want to resubmit the task?"
+                    )
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=3.0)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                    break
+                time.sleep(0.5)
+            _reader_t.join(timeout=2.0)
+            with _MCP_JOBS_LOCK:
+                job_rec.pop("_proc", None)
+            if _stalled_reason:
+                with _MCP_JOBS_LOCK:
+                    job_rec["status"] = "stalled"
+                    job_rec["phase"] = "Stalled (Stopped Cleanly)"
+                    job_rec["error"] = _stalled_reason
+                    job_rec["resubmit_prompt"] = _stalled_reason
+                    job_rec["resubmit_args"] = {
+                        "question": question,
+                        "rounds": job_rec["rounds"],
+                        "auto_reboot": job_rec["auto_reboot"],
+                    }
+                return
+            rc = proc.wait()
+            stderr_txt = proc.stderr.read().strip() if proc.stderr is not None else ""
+            if rc != 0 or not out_path.exists():
+                raise RuntimeError(stderr_txt or f"Child council job exited with code {rc}")
+            payload = json.loads(out_path.read_text(encoding="utf-8"))
+            if payload.get("error"):
+                raise RuntimeError(str(payload["error"]))
+            _finalize_job(
+                str(payload.get("final_answer") or ""),
+                list(payload.get("contributors") or []),
+                list(payload.get("applied_autopatch_files") or []),
+                str(payload.get("autopatch_reboot_summary") or ""),
+            )
+        except Exception as exc:
+            with _MCP_JOBS_LOCK:
+                job_rec["error"] = str(exc) or type(exc).__name__
+                job_rec["status"] = "error"
+                job_rec["phase"] = "Error"
+        finally:
+            for p_tmp in (spec_path, out_path):
+                if p_tmp is not None and p_tmp.exists():
+                    try:
+                        p_tmp.unlink()
+                    except OSError:
+                        pass
             done_ev.set()
 
     threading.Thread(target=_worker, daemon=True).start()
@@ -900,8 +1030,12 @@ def _snapshot_council_job(job_rec: dict[str, Any]) -> dict[str, Any]:
             out["autopatch_reboot_summary"] = job_rec.get("autopatch_reboot_summary") or ""
             out["reboot_required"] = bool(applied_ap)
             out["hot_reboot_triggered"] = bool(job_rec.get("hot_reboot_triggered"))
-        elif job_rec["status"] == "error":
+        elif job_rec["status"] in {"error", "stalled"}:
             out["error"] = job_rec.get("error") or "Unknown error"
+            if job_rec.get("resubmit_prompt"):
+                out["resubmit_prompt"] = job_rec["resubmit_prompt"]
+            if job_rec.get("resubmit_args"):
+                out["resubmit_args"] = job_rec["resubmit_args"]
         return out
 
 
@@ -1249,8 +1383,42 @@ def test_mcp_bridge_live(
     return True, f"MCP stdio verified ({Path(py_exe).name}): {len(tools)} tools ready, {len(provs)} AI(s) active."
 
 
+def _execute_child_job_cli(spec_path_str: str, out_path_str: str) -> int:
+    """Entry point for fresh child-subprocess Foreman jobs (guarantees zero stale modules in RAM)."""
+    spec = json.loads(Path(spec_path_str).read_text(encoding="utf-8"))
+    question = str(spec.get("question") or "")
+    rounds = max(1, min(2, int(spec.get("rounds", 2))))
+    cfg_p = Path(str(spec.get("config_path") or CONFIG_PATH))
+    out_p = Path(out_path_str)
+    try:
+        from palace_cli import build_configured_palace
+        palace = build_configured_palace(exclude_local_cli_providers=True, config_path=cfg_p)
+
+        def _on_phase(ev: Any) -> None:
+            if isinstance(ev, dict):
+                txt = str(ev.get("text") or "").strip().replace("\n", " ")
+                if txt:
+                    print(f"FAIRYBREAD_PHASE:{txt}", flush=True)
+
+        res = palace.run(question, max_rounds=rounds, on_phase_status=_on_phase)
+        payload = {
+            "final_answer": str(getattr(res, "final_answer", "") or ""),
+            "contributors": list(getattr(res, "contributors", []) or []),
+            "applied_autopatch_files": list(getattr(res, "applied_autopatch_files", None) or []),
+            "autopatch_reboot_summary": str(getattr(res, "autopatch_reboot_summary", "") or ""),
+            "error": "",
+        }
+        out_p.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return 0
+    except Exception as exc:
+        out_p.write_text(json.dumps({"error": str(exc) or type(exc).__name__}, ensure_ascii=False), encoding="utf-8")
+        return 1
+
+
 if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "--cleanup-install-dir":
+    if len(sys.argv) >= 4 and sys.argv[1] == "--run-job":
+        sys.exit(_execute_child_job_cli(sys.argv[2], sys.argv[3]))
+    elif len(sys.argv) >= 3 and sys.argv[1] == "--cleanup-install-dir":
         removed = cleanup_external_mcp_for_dir(sys.argv[2])
         print(json.dumps({"removed": removed}, indent=2))
     elif len(sys.argv) >= 3 and sys.argv[1] == "--cli":

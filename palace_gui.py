@@ -19,7 +19,7 @@ from uuid import uuid4
 import webbrowser
 
 from PySide6.QtCore import QBuffer, QEvent, QIODevice, QMimeData, QObject, QPoint, QRect, QRectF, QSize, QStringListModel, QThread, QTimer, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QAction, QActionGroup, QBrush, QCloseEvent, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QImageReader, QKeySequence, QPainter, QPen, QPixmap, QShortcut, QSyntaxHighlighter, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QAction, QActionGroup, QBrush, QCloseEvent, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QImageReader, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut, QSyntaxHighlighter, QTextCharFormat, QTextCursor
 try:
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
 except Exception:
@@ -1024,7 +1024,7 @@ class BackdropPanelWidget(QFrame):
         self._source_img = source_img if (source_img is not None and not source_img.isNull()) else None
         self._base_hex = str(base_hex or '#11161d')
         self._border_hex = str(border_hex or '#21262d')
-        self._washout_pct = max(60, min(96, int(washout_pct or 90)))
+        self._washout_pct = max(0, min(95, int(washout_pct if washout_pct is not None else 42)))
         self._cached_pix = None
         self._cached_key = None
         self.update()
@@ -1054,6 +1054,61 @@ class BackdropPanelWidget(QFrame):
                 p.setPen(QPen(QColor(self._border_hex), 1))
                 bx = (self.width() - 1) if self._border_side == 'right' else 0
                 p.drawLine(bx, 0, bx, self.height())
+            p.end()
+        super().paintEvent(event)
+
+
+class ChatSurroundPanel(QWidget):
+    """Main chat workspace container that paints the Surround Frame dim overlay
+    directly over the raw 0%-washed root canvas, excluding the rounded chatView box
+    so Surround Frame Dim and Conversation Dim never double-stack."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._dim_enabled = False
+        self._base_hex = '#0d1117'
+        self._dim_pct = 0
+        self._chat_widget = None
+        self._chat_radius = 10
+
+    def set_surround_dim(
+        self,
+        enabled: bool,
+        base_hex: str,
+        dim_pct: int,
+        *,
+        chat_widget=None,
+        chat_radius: int = 10,
+    ) -> None:
+        self._dim_enabled = bool(enabled)
+        self._base_hex = str(base_hex or '#0d1117')
+        self._dim_pct = max(0, min(95, int(dim_pct)))
+        if chat_widget is not None:
+            self._chat_widget = chat_widget
+        self._chat_radius = max(0, min(24, int(chat_radius)))
+        self.update()
+
+    def paintEvent(self, event):
+        if self._dim_enabled and self._dim_pct > 0 and self.width() > 2 and self.height() > 2:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            path = QPainterPath()
+            path.addRect(QRectF(self.rect()))
+            cw = self._chat_widget
+            if cw is not None and cw.isVisible() and cw.width() > 2 and cw.height() > 2:
+                tl = cw.mapTo(self, QPoint(0, 0))
+                hole = QPainterPath()
+                hole.addRoundedRect(
+                    QRectF(float(tl.x()), float(tl.y()), float(cw.width()), float(cw.height())),
+                    float(self._chat_radius),
+                    float(self._chat_radius),
+                )
+                path = path.subtracted(hole)
+            dim_c = QColor(self._base_hex)
+            dim_c.setAlpha(max(0, min(245, int(round(self._dim_pct * 2.55)))))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(dim_c)
+            p.drawPath(path)
             p.end()
         super().paintEvent(event)
 
@@ -1174,6 +1229,16 @@ class ChatBrowser(QTextBrowser):
         self.user_bubble_bg = str(theme_dict.get('user_bubble_bg', '#1c2128'))
         self.user_bubble_border = str(theme_dict.get('user_bubble_border', '#30363d'))
         self.sprinkles_enabled = bool(theme_dict.get('sprinkles', False))
+        self._work_dim_hex = str(theme_dict.get('bg_main', '#0d1117'))
+        try:
+            self._work_dim_pct = max(0, min(95, int(theme_dict.get('work_area_dim', 22))))
+        except (TypeError, ValueError):
+            self._work_dim_pct = 22
+        try:
+            self._work_dim_rad = max(0, min(24, int(theme_dict.get('chat_radius', 10))))
+        except (TypeError, ValueError):
+            self._work_dim_rad = 10
+        self._work_dim_enabled = not bool(theme_dict.get('disable_backdrop', False))
         self.viewport().update()
 
     def paintEvent(self, event):
@@ -7533,39 +7598,102 @@ class ManageAIsDialog(QDialog):
             self.bg_source_combo.setCurrentIndex(bs_idx)
         badge_form.addRow('Background Artwork:', self.bg_source_combo)
 
-        self.bg_placement_combo = QComboBox()
-        self.bg_placement_combo.setToolTip('Choose which panels display the washed-out background picture')
-        self.bg_placement_combo.addItem('Chat + Left Sidebar', 'chat_sidebar')
-        self.bg_placement_combo.addItem('Chat Area Only', 'chat')
-        self.bg_placement_combo.addItem('Left Sidebar Only', 'sidebar')
-        self.bg_placement_combo.addItem('All Panels (Chat + Sidebars)', 'all')
-        bp_idx = self.bg_placement_combo.findData(str(ui_cfg.get('bg_image_placement') or 'chat_sidebar'))
-        if bp_idx >= 0:
-            self.bg_placement_combo.setCurrentIndex(bp_idx)
-        badge_form.addRow('Background Areas:', self.bg_placement_combo)
+        _cur_tid_opt = str(self.theme_combo.currentData() or ui_cfg.get('theme') or 'dark').strip().lower()
+        _cur_t_dict = load_theme_dict(_cur_tid_opt)
 
-        wash_row = QHBoxLayout()
-        wash_row.setSpacing(6)
-        self.bg_washout_slider = QSlider(Qt.Orientation.Horizontal)
-        self.bg_washout_slider.setRange(60, 96)
-        self.bg_washout_slider.setValue(int(ui_cfg.get('bg_washout_percent', 90)))
-        self.bg_washout_slider.setToolTip('Higher washout blends more of the solid theme color over the picture (60–96%; 82% shows picture art clearly)')
-        self.bg_washout_spin = QSpinBox()
-        self.bg_washout_spin.setRange(60, 96)
-        self.bg_washout_spin.setSuffix('%')
-        self.bg_washout_spin.setValue(self.bg_washout_slider.value())
-        self.bg_washout_spin.setFixedWidth(74)
-        self.bg_washout_spin.setKeyboardTracking(False)
-        self.bg_washout_lbl = QLabel(f"{self.bg_washout_slider.value()}% washout")
-        self.bg_washout_lbl.hide()
-        wash_row.addWidget(self.bg_washout_slider, 1)
-        wash_row.addWidget(self.bg_washout_spin)
-        badge_form.addRow('Washout Strength:', wash_row)
+        self.theme_disable_pic_chk = QCheckBox('Disable background picture for this theme')
+        self.theme_disable_pic_chk.setChecked(bool(_cur_t_dict.get('disable_backdrop', False)))
+        self.theme_disable_pic_chk.setToolTip('Turns off the background picture for this theme only (saved inside this theme).')
+        badge_form.addRow('', self.theme_disable_pic_chk)
+
+        work_dim_row = QHBoxLayout()
+        work_dim_row.setSpacing(6)
+        self.theme_work_dim_slider = QSlider(Qt.Orientation.Horizontal)
+        self.theme_work_dim_slider.setRange(0, 95)
+        self.theme_work_dim_slider.setValue(int(_cur_t_dict.get('work_area_dim', 22)))
+        self.theme_work_dim_slider.setToolTip('Dims the inside of the main conversation box (saved in this theme).')
+        self.theme_work_dim_lbl = QLabel(f"{self.theme_work_dim_slider.value()}%")
+        self.theme_work_dim_lbl.setFixedWidth(36)
+        work_dim_row.addWidget(self.theme_work_dim_slider, 1)
+        work_dim_row.addWidget(self.theme_work_dim_lbl)
+        work_dim_row.addStretch(1)
+        badge_form.addRow('Conversation Dim:', work_dim_row)
+
+        info_dim_row = QHBoxLayout()
+        info_dim_row.setSpacing(6)
+        self.theme_info_dim_slider = QSlider(Qt.Orientation.Horizontal)
+        self.theme_info_dim_slider.setRange(0, 95)
+        self.theme_info_dim_slider.setValue(int(_cur_t_dict.get('info_area_dim', 42)))
+        self.theme_info_dim_slider.setToolTip('Dims the surround frame around the discussion box (header, margins, bottom bar).')
+        self.theme_info_dim_lbl = QLabel(f"{self.theme_info_dim_slider.value()}%")
+        self.theme_info_dim_lbl.setFixedWidth(36)
+        info_dim_row.addWidget(self.theme_info_dim_slider, 1)
+        info_dim_row.addWidget(self.theme_info_dim_lbl)
+        info_dim_row.addStretch(1)
+        badge_form.addRow('Surround Frame Dim:', info_dim_row)
+
+        side_dim_row = QHBoxLayout()
+        side_dim_row.setSpacing(6)
+        self.theme_side_dim_slider = QSlider(Qt.Orientation.Horizontal)
+        self.theme_side_dim_slider.setRange(0, 95)
+        self.theme_side_dim_slider.setValue(int(_cur_t_dict.get('sidebar_dim', _cur_t_dict.get('info_area_dim', 42))))
+        self.theme_side_dim_slider.setToolTip('Dims the left sidebar column independently (saved in this theme).')
+        self.theme_side_dim_lbl = QLabel(f"{self.theme_side_dim_slider.value()}%")
+        self.theme_side_dim_lbl.setFixedWidth(36)
+        side_dim_row.addWidget(self.theme_side_dim_slider, 1)
+        side_dim_row.addWidget(self.theme_side_dim_lbl)
+        side_dim_row.addStretch(1)
+        badge_form.addRow('Sidebar Dim:', side_dim_row)
+
+        self.theme_comp_shape_combo = QComboBox()
+        for _sv, _sl in (
+            ('rounded', 'Soft Rounded / Beveled'),
+            ('chamfered_console', 'Chamfered Console (Wide Edge)'),
+            ('angular_bevel', 'Angular 3D Bevel (Borg)'),
+            ('hud_bracket', 'HUD Double-Line'),
+            ('winamp_deck', 'Winamp 3D Ridge Deck'),
+        ):
+            self.theme_comp_shape_combo.addItem(_sl, _sv)
+        _cs_i = self.theme_comp_shape_combo.findData(str(_cur_t_dict.get('composer_shape') or 'rounded'))
+        if _cs_i >= 0:
+            self.theme_comp_shape_combo.setCurrentIndex(_cs_i)
+        badge_form.addRow('Input Box Edges:', self.theme_comp_shape_combo)
+
+        self.theme_chat_bdr_combo = QComboBox()
+        for _bv, _bl in (
+            ('subtle', 'Subtle Line'),
+            ('bevel', '3D Bevel Edge'),
+            ('double', 'HUD Double Line'),
+            ('glow', 'Accent Glow'),
+            ('none', 'Borderless'),
+        ):
+            self.theme_chat_bdr_combo.addItem(_bl, _bv)
+        _cb_i = self.theme_chat_bdr_combo.findData(str(_cur_t_dict.get('chat_border_style') or 'subtle'))
+        if _cb_i >= 0:
+            self.theme_chat_bdr_combo.setCurrentIndex(_cb_i)
+        badge_form.addRow('Discussion Border:', self.theme_chat_bdr_combo)
+
+        rad_opt_row = QHBoxLayout()
+        rad_opt_row.setSpacing(8)
+        rad_opt_row.addWidget(QLabel('Input:'))
+        self.theme_comp_rad_spin = QSpinBox()
+        self.theme_comp_rad_spin.setRange(0, 24)
+        self.theme_comp_rad_spin.setSuffix(' px')
+        self.theme_comp_rad_spin.setValue(int(_cur_t_dict.get('composer_radius', 12)))
+        rad_opt_row.addWidget(self.theme_comp_rad_spin)
+        rad_opt_row.addWidget(QLabel('Discussion:'))
+        self.theme_chat_rad_spin = QSpinBox()
+        self.theme_chat_rad_spin.setRange(0, 24)
+        self.theme_chat_rad_spin.setSuffix(' px')
+        self.theme_chat_rad_spin.setValue(int(_cur_t_dict.get('chat_radius', 10)))
+        rad_opt_row.addWidget(self.theme_chat_rad_spin)
+        rad_opt_row.addStretch(1)
+        badge_form.addRow('Corner Radius:', rad_opt_row)
 
         pic_row = QHBoxLayout()
         self.bg_path_edit = QLineEdit(str(ui_cfg.get('bg_image_path') or ''))
         self.bg_path_edit.setPlaceholderText('Select a .png, .jpg, or .webp image…')
-        self.bg_path_edit.setToolTip('Path to custom background picture (pre-baked at your chosen washout strength)')
+        self.bg_path_edit.setToolTip('Path to custom background picture')
         bg_browse_btn = QPushButton('Browse…')
         bg_browse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         bg_browse_btn.setToolTip('Pick a picture from your PC or Fairybread generated_images folder')
@@ -7580,28 +7708,87 @@ class ManageAIsDialog(QDialog):
 
         self._bg_washout_timer = QTimer(self)
         self._bg_washout_timer.setSingleShot(True)
-        self._bg_washout_timer.setInterval(140)
+        self._bg_washout_timer.setInterval(120)
+
+        def _sync_theme_controls_from_dict(tid_sync: str):
+            td = load_theme_dict(tid_sync)
+            for _w in (
+                self.theme_disable_pic_chk,
+                self.theme_work_dim_slider,
+                self.theme_info_dim_slider,
+                self.theme_side_dim_slider,
+                self.theme_comp_shape_combo,
+                self.theme_chat_bdr_combo,
+                self.theme_comp_rad_spin,
+                self.theme_chat_rad_spin,
+            ):
+                _w.blockSignals(True)
+            try:
+                self.theme_disable_pic_chk.setChecked(bool(td.get('disable_backdrop', False)))
+                self.theme_work_dim_slider.setValue(int(td.get('work_area_dim', 22)))
+                self.theme_work_dim_lbl.setText(f"{self.theme_work_dim_slider.value()}%")
+                self.theme_info_dim_slider.setValue(int(td.get('info_area_dim', 42)))
+                self.theme_info_dim_lbl.setText(f"{self.theme_info_dim_slider.value()}%")
+                self.theme_side_dim_slider.setValue(int(td.get('sidebar_dim', td.get('info_area_dim', 42))))
+                self.theme_side_dim_lbl.setText(f"{self.theme_side_dim_slider.value()}%")
+                _ci = self.theme_comp_shape_combo.findData(str(td.get('composer_shape') or 'rounded'))
+                if _ci >= 0:
+                    self.theme_comp_shape_combo.setCurrentIndex(_ci)
+                _bi = self.theme_chat_bdr_combo.findData(str(td.get('chat_border_style') or 'subtle'))
+                if _bi >= 0:
+                    self.theme_chat_bdr_combo.setCurrentIndex(_bi)
+                self.theme_comp_rad_spin.setValue(int(td.get('composer_radius', 12)))
+                self.theme_chat_rad_spin.setValue(int(td.get('chat_radius', 10)))
+            finally:
+                for _w in (
+                    self.theme_disable_pic_chk,
+                    self.theme_work_dim_slider,
+                    self.theme_info_dim_slider,
+                    self.theme_side_dim_slider,
+                    self.theme_comp_shape_combo,
+                    self.theme_chat_bdr_combo,
+                    self.theme_comp_rad_spin,
+                    self.theme_chat_rad_spin,
+                ):
+                    _w.blockSignals(False)
+
+        self._sync_theme_controls_from_dict = _sync_theme_controls_from_dict
 
         def _preview_backdrop_live(*_args):
             self._bg_washout_timer.stop()
-            self.bg_washout_lbl.setText(f"{self.bg_washout_slider.value()}% washout")
+            self.theme_work_dim_lbl.setText(f"{self.theme_work_dim_slider.value()}%")
+            self.theme_info_dim_lbl.setText(f"{self.theme_info_dim_slider.value()}%")
+            self.theme_side_dim_lbl.setText(f"{self.theme_side_dim_slider.value()}%")
             if not getattr(self, '_init_complete', False):
                 return
             p_txt = self.bg_path_edit.text().strip()
             if p_txt.upper().startswith('M:'):
                 return
+            tid_now = str(self.theme_combo.currentData() or 'dark').strip().lower()
+            from palace_theme import save_theme_overrides
+            save_theme_overrides(
+                tid_now,
+                {
+                    'disable_backdrop': bool(self.theme_disable_pic_chk.isChecked()),
+                    'work_area_dim': int(self.theme_work_dim_slider.value()),
+                    'info_area_dim': int(self.theme_info_dim_slider.value()),
+                    'sidebar_dim': int(self.theme_side_dim_slider.value()),
+                    'composer_shape': str(self.theme_comp_shape_combo.currentData() or 'rounded'),
+                    'chat_border_style': str(self.theme_chat_bdr_combo.currentData() or 'subtle'),
+                    'composer_radius': int(self.theme_comp_rad_spin.value()),
+                    'chat_radius': int(self.theme_chat_rad_spin.value()),
+                },
+            )
             save_ui_settings(
                 {
                     'bg_image_source': str(self.bg_source_combo.currentData() or 'none'),
-                    'bg_image_placement': str(self.bg_placement_combo.currentData() or 'chat_sidebar'),
-                    'bg_washout_percent': int(self.bg_washout_slider.value()),
                     'bg_image_path': p_txt,
                 },
                 config_path=self.config_path,
             )
             parent = self.parent()
             if parent is not None and hasattr(parent, 'apply_theme'):
-                parent.apply_theme(str(self.theme_combo.currentData() or 'dark'), render_chat=False)
+                parent.apply_theme(tid_now, render_chat=False)
 
         def _browse_bg_picture():
             from palace_theme import get_generated_images_dir
@@ -7627,13 +7814,10 @@ class ManageAIsDialog(QDialog):
                     self.bg_source_combo.setCurrentIndex(n_idx)
             _preview_backdrop_live()
 
-        def _queue_washout_preview(val, other_control):
-            was_blocked = other_control.blockSignals(True)
-            try:
-                other_control.setValue(val)
-            finally:
-                other_control.blockSignals(was_blocked)
-            self.bg_washout_lbl.setText(f"{val}% washout")
+        def _queue_dim_preview(_val=None):
+            self.theme_work_dim_lbl.setText(f"{self.theme_work_dim_slider.value()}%")
+            self.theme_info_dim_lbl.setText(f"{self.theme_info_dim_slider.value()}%")
+            self.theme_side_dim_lbl.setText(f"{self.theme_side_dim_slider.value()}%")
             if getattr(self, '_init_complete', False):
                 self._bg_washout_timer.start()
 
@@ -7645,21 +7829,33 @@ class ManageAIsDialog(QDialog):
         bg_browse_btn.clicked.connect(_browse_bg_picture)
         bg_clear_btn.clicked.connect(_clear_bg_picture)
         self.bg_source_combo.currentIndexChanged.connect(_preview_backdrop_live)
-        self.bg_placement_combo.currentIndexChanged.connect(_preview_backdrop_live)
-        self.bg_washout_slider.valueChanged.connect(
-            lambda val: _queue_washout_preview(val, self.bg_washout_spin)
-        )
-        self.bg_washout_spin.valueChanged.connect(
-            lambda val: _queue_washout_preview(val, self.bg_washout_slider)
-        )
-        self.bg_washout_slider.sliderReleased.connect(_flush_washout_preview)
-        self.bg_washout_spin.editingFinished.connect(_flush_washout_preview)
+        self.theme_disable_pic_chk.toggled.connect(_preview_backdrop_live)
+        self.theme_work_dim_slider.valueChanged.connect(_queue_dim_preview)
+        self.theme_info_dim_slider.valueChanged.connect(_queue_dim_preview)
+        self.theme_side_dim_slider.valueChanged.connect(_queue_dim_preview)
+        self.theme_work_dim_slider.sliderReleased.connect(_flush_washout_preview)
+        self.theme_info_dim_slider.sliderReleased.connect(_flush_washout_preview)
+        self.theme_side_dim_slider.sliderReleased.connect(_flush_washout_preview)
+        self.theme_comp_shape_combo.currentIndexChanged.connect(_preview_backdrop_live)
+        self.theme_chat_bdr_combo.currentIndexChanged.connect(_preview_backdrop_live)
+        self.theme_comp_rad_spin.valueChanged.connect(_preview_backdrop_live)
+        self.theme_chat_rad_spin.valueChanged.connect(_preview_backdrop_live)
         self.bg_path_edit.editingFinished.connect(_preview_backdrop_live)
 
         theme_btn_row = QHBoxLayout()
+        import_skin_btn = QPushButton('📥 Import Skin / Theme (.fbskin, .json)…')
+        import_skin_btn.setToolTip('Install a downloaded .fbskin package or .json theme file into Fairybread.')
+
+        def _import_from_opts():
+            parent = self.parent()
+            if parent is not None and hasattr(parent, 'import_custom_theme_file'):
+                parent.import_custom_theme_file()
+
+        import_skin_btn.clicked.connect(_import_from_opts)
         open_themes_btn = QPushButton('📂 Themes Folder…')
-        open_themes_btn.setToolTip('Open %LOCALAPPDATA%\\Fairybread\\themes in Explorer to create, edit, or inspect custom JSON theme files')
+        open_themes_btn.setToolTip('Open %LOCALAPPDATA%\\Fairybread\\themes in Explorer')
         open_themes_btn.clicked.connect(lambda: webbrowser.open(str(get_themes_dir())))
+        theme_btn_row.addWidget(import_skin_btn)
         theme_btn_row.addWidget(open_themes_btn)
         theme_btn_row.addStretch()
         lay.addLayout(theme_btn_row)
@@ -7674,6 +7870,8 @@ class ManageAIsDialog(QDialog):
         tid = str(self.theme_combo.currentData() or 'dark').strip().lower()
         if not tid:
             return
+        if hasattr(self, '_sync_theme_controls_from_dict'):
+            self._sync_theme_controls_from_dict(tid)
         ui_patch: dict[str, Any] = {'theme': tid}
         if tid in PICTURE_BACKED_THEMES and hasattr(self, 'bg_source_combo'):
             cur_src = str(self.bg_source_combo.currentData() or 'none')
@@ -12698,7 +12896,8 @@ class PalaceWindow(QMainWindow):
 
         self._build_menu_bar()
 
-        root = QWidget()
+        root = BackdropPanelWidget(border_side='none')
+        self._root_canvas = root
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -12867,8 +13066,9 @@ class PalaceWindow(QMainWindow):
         splitter.addWidget(sidebar)
 
         # --- MAIN CHAT WORKSPACE ---
-        panel = QWidget(splitter)
+        panel = ChatSurroundPanel(splitter)
         panel.setObjectName('chatPanel')
+        self.chat_panel = panel
         panel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         panel.setMinimumWidth(380)
         layout = QVBoxLayout(panel)
@@ -14085,11 +14285,11 @@ class PalaceWindow(QMainWindow):
         self.workspace_tabs.addTab(plugins_tab, '⊞ Skills & Plugins')
         self.connectors_config_changed.connect(self._refresh_plugins_view)
 
-        # --- DEDICATED INLINE STATUS LABEL (Outside QTextBrowser so scrolling up NEVER locks!) ---
+        # --- DEDICATED INLINE STATUS LABEL (Fixed 16px height so appearing/disappearing NEVER shifts the UI!) ---
         self.inline_status_label = QLabel('')
         self.inline_status_label.setTextFormat(Qt.TextFormat.RichText)
-        self.inline_status_label.setStyleSheet('padding: 2px 6px; font-size: 12.5px;')
-        self.inline_status_label.hide()
+        self.inline_status_label.setFixedHeight(16)
+        self.inline_status_label.setStyleSheet('padding: 0px 6px; font-size: 10.5px; font-weight: 400; background: transparent;')
         layout.addWidget(self.inline_status_label)
 
         # --- THE WORKBENCH: AGENT AVATAR CHIP ROW (Visible Across All Workspace Tabs) ---
@@ -14735,6 +14935,10 @@ class PalaceWindow(QMainWindow):
         guide_act.setShortcut(QKeySequence('F1'))
         guide_act.triggered.connect(self.show_user_guide_dialog)
         help_menu.addAction(guide_act)
+        draw_guide_act = QAction('🎨 Drawing Pictures Guide…', self)
+        draw_guide_act.setToolTip('Learn how to write great image prompts for photorealism, banners, logos, and edits')
+        draw_guide_act.triggered.connect(self.show_drawing_guide_dialog)
+        help_menu.addAction(draw_guide_act)
         slash_help_act = QAction('Slash Commands && Voice Commands…', self)
         slash_help_act.setToolTip('Browse all /slash commands and learn how to use them in both Text Mode and Voice Mode')
         slash_help_act.triggered.connect(self.show_slash_commands_help_dialog)
@@ -15002,6 +15206,14 @@ class PalaceWindow(QMainWindow):
         except Exception:
             recent_list = []
         active_id = str(getattr(self, 'active_theme', 'dark') or 'dark').strip().lower()
+        prev_id = str(getattr(self, '_previous_theme_id', '') or '').strip().lower()
+        if prev_id and prev_id != active_id:
+            prev_name = dict(all_themes).get(prev_id, prev_id.replace('_', ' ').title()).replace('&', '&&')
+            rev_act = QAction(f'↩ Revert to Previous Theme ({prev_name})', self.theme_menu)
+            rev_act.setToolTip('Switch straight back to the theme you were using before.')
+            rev_act.triggered.connect(lambda _c=False, pid=prev_id: self._switch_theme_and_persist(pid))
+            self.theme_menu.addAction(rev_act)
+            self.theme_menu.addSeparator()
         pinned_themes, remaining_themes = order_themes_with_recent(
             all_themes,
             active_id,
@@ -15095,7 +15307,11 @@ class PalaceWindow(QMainWindow):
             self._theme_list_widget_action = wa
 
         self.theme_menu.addSeparator()
-        import_theme_act = QAction('📥 Import Custom Theme (.json)…', self.theme_menu)
+        tune_theme_act = QAction('⚙ Tune Active Theme (Dimming, Picture, Edges)…', self.theme_menu)
+        tune_theme_act.setToolTip('Adjust Conversation Dimming, Rest-of-Screen Dimming, Background Picture, and Edges for this theme.')
+        tune_theme_act.triggered.connect(self._open_active_theme_tuner_dialog)
+        self.theme_menu.addAction(tune_theme_act)
+        import_theme_act = QAction('📥 Import Custom Theme / Skin (.fbskin, .json)…', self.theme_menu)
         import_theme_act.triggered.connect(self.import_custom_theme_file)
         self.theme_menu.addAction(import_theme_act)
         get_skins_act = QAction('🌐 Get More Skins on Fairybread.me ↗', self.theme_menu)
@@ -15105,17 +15321,181 @@ class PalaceWindow(QMainWindow):
         open_themes_act.triggered.connect(lambda: os.startfile(str(get_themes_dir())) if hasattr(os, 'startfile') else None)
         self.theme_menu.addAction(open_themes_act)
 
+    def _open_active_theme_tuner_dialog(self) -> None:
+        """Live per-theme tuner saving Conversation Dimming, Rest-of-Screen Dimming, Picture toggle, and Edge styles into the active theme's own .json."""
+        from palace_theme import load_theme_dict, save_theme_overrides
+        tid = str(getattr(self, 'active_theme', 'dark') or 'dark').strip().lower()
+        t = load_theme_dict(tid)
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f'Tune Theme — {t.get("name", tid)}')
+        dlg.setMinimumWidth(420)
+        lay = QVBoxLayout(dlg)
+        lay.setSpacing(10)
+
+        hdr = QLabel(f'🎨 {t.get("name", tid)} — Saved Inside This Theme')
+        hdr.setStyleSheet('font-size: 13.5px; font-weight: 800;')
+        lay.addWidget(hdr)
+
+        no_pic_chk = QCheckBox('Disable background picture for this theme')
+        no_pic_chk.setChecked(bool(t.get('disable_backdrop', False)))
+        lay.addWidget(no_pic_chk)
+
+        work_lbl = QLabel(f'Conversation Area Dimming: {int(t.get("work_area_dim", 22))}%')
+        work_sl = QSlider(Qt.Orientation.Horizontal)
+        work_sl.setRange(0, 90)
+        work_sl.setValue(int(t.get('work_area_dim', 22)))
+        lay.addWidget(work_lbl)
+        lay.addWidget(work_sl)
+
+        info_lbl = QLabel(f'Rest of Screen Dimming (Sidebar / Header / Footer): {int(t.get("info_area_dim", 42))}%')
+        info_sl = QSlider(Qt.Orientation.Horizontal)
+        info_sl.setRange(0, 90)
+        info_sl.setValue(int(t.get('info_area_dim', 42)))
+        lay.addWidget(info_lbl)
+        lay.addWidget(info_sl)
+
+        shape_row = QHBoxLayout()
+        shape_row.addWidget(QLabel('Input Box Edges:'))
+        comp_combo = QComboBox()
+        for val, lbl in (
+            ('rounded', 'Soft Rounded / Beveled'),
+            ('chamfered_console', 'Chamfered Console (Wide Edge)'),
+            ('angular_bevel', 'Angular 3D Bevel (Borg)'),
+            ('hud_bracket', 'HUD Double-Line'),
+            ('winamp_deck', 'Winamp 3D Ridge Deck'),
+        ):
+            comp_combo.addItem(lbl, val)
+        idx_c = comp_combo.findData(str(t.get('composer_shape') or 'rounded'))
+        if idx_c >= 0:
+            comp_combo.setCurrentIndex(idx_c)
+        shape_row.addWidget(comp_combo, 1)
+        lay.addLayout(shape_row)
+
+        chat_bdr_row = QHBoxLayout()
+        chat_bdr_row.addWidget(QLabel('Discussion Border:'))
+        cb_combo = QComboBox()
+        for val, lbl in (
+            ('subtle', 'Subtle Line'),
+            ('bevel', '3D Bevel Edge'),
+            ('double', 'HUD Double Line'),
+            ('glow', 'Accent Glow'),
+            ('none', 'Borderless'),
+        ):
+            cb_combo.addItem(lbl, val)
+        idx_cb = cb_combo.findData(str(t.get('chat_border_style') or 'subtle'))
+        if idx_cb >= 0:
+            cb_combo.setCurrentIndex(idx_cb)
+        chat_bdr_row.addWidget(cb_combo, 1)
+        lay.addLayout(chat_bdr_row)
+
+        rad_row = QHBoxLayout()
+        rad_row.addWidget(QLabel('Input Corner Radius:'))
+        comp_rad_sp = QSpinBox()
+        comp_rad_sp.setRange(0, 24)
+        comp_rad_sp.setValue(int(t.get('composer_radius', 12)))
+        rad_row.addWidget(comp_rad_sp)
+        rad_row.addWidget(QLabel('Discussion Radius:'))
+        chat_rad_sp = QSpinBox()
+        chat_rad_sp.setRange(0, 24)
+        chat_rad_sp.setValue(int(t.get('chat_radius', 10)))
+        rad_row.addWidget(chat_rad_sp)
+        lay.addLayout(rad_row)
+
+        def _apply_live():
+            work_lbl.setText(f'Conversation Area Dimming: {work_sl.value()}%')
+            info_lbl.setText(f'Rest of Screen Dimming (Sidebar / Header / Footer): {info_sl.value()}%')
+            save_theme_overrides(
+                tid,
+                {
+                    'disable_backdrop': bool(no_pic_chk.isChecked()),
+                    'work_area_dim': int(work_sl.value()),
+                    'info_area_dim': int(info_sl.value()),
+                    'composer_shape': str(comp_combo.currentData() or 'rounded'),
+                    'chat_border_style': str(cb_combo.currentData() or 'subtle'),
+                    'composer_radius': int(comp_rad_sp.value()),
+                    'chat_radius': int(chat_rad_sp.value()),
+                },
+            )
+            self.apply_theme(tid, render_chat=False)
+
+        no_pic_chk.toggled.connect(lambda _c: _apply_live())
+        work_sl.valueChanged.connect(lambda _v: _apply_live())
+        info_sl.valueChanged.connect(lambda _v: _apply_live())
+        comp_combo.currentIndexChanged.connect(lambda _i: _apply_live())
+        cb_combo.currentIndexChanged.connect(lambda _i: _apply_live())
+        comp_rad_sp.valueChanged.connect(lambda _v: _apply_live())
+        chat_rad_sp.valueChanged.connect(lambda _v: _apply_live())
+
+        close_b = QPushButton('Done')
+        close_b.clicked.connect(dlg.accept)
+        lay.addWidget(close_b)
+        dlg.exec()
+
+    def install_and_activate_fbskin(self, path_str: str) -> bool:
+        """Install a downloaded .fbskin package into Fairybread/themes and activate it live."""
+        from palace_theme import install_fbskin_package
+        ok, skin_id, msg = install_fbskin_package(path_str)
+        if not ok or not skin_id:
+            self.show_notice(f'⚠ Could not install skin: {msg}')
+            return False
+        self._switch_theme_and_persist(skin_id)
+        prev_id = str(getattr(self, '_previous_theme_id', '') or '').strip()
+        rev_hint = f' — use View → Theme → ↩ Revert to switch back' if prev_id else ''
+        self.show_notice(f'🎨 {msg}{rev_hint}')
+        return True
+
+    def show_drawing_guide_dialog(self):
+        """Show the built-in Drawing Pictures & Prompting Guide (ChatGPT/Grok/Midjourney/Flux/Nano Banana best practices)."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle('Fairybread — Drawing Pictures Guide')
+        dlg.setMinimumSize(620, 560)
+        lay = QVBoxLayout(dlg)
+        tb = QTextBrowser(dlg)
+        tb.setOpenExternalLinks(True)
+        tb.setHtml(
+            "<h2>🎨 Drawing Pictures in Fairybread — Prompting Guide</h2>"
+            "<p>Great images come from <b>clear photography &amp; art direction</b>, not generic buzzwords like <i>'8k ultra-realistic hyper-detailed'</i> (which often cause fake plastic textures and oversized CGI droplets).</p>"
+            "<h3>1. The 5-Part Formula (Works on Sunburst, Nano Banana, Grok, Flux &amp; Midjourney)</h3>"
+            "<ol>"
+            "<li><b>Subject &amp; Scale:</b> What is the focus and how much of the frame should it fill? <i>(e.g. 'One red garden rose filling the lower-right quarter of the frame')</i></li>"
+            "<li><b>Setting &amp; Depth:</b> Foreground, midground, background <i>(e.g. 'in a real rose garden, soft trees and misty distant hills behind')</i></li>"
+            "<li><b>Lighting &amp; Time of Day:</b> Direction + mood <i>(e.g. 'low golden early-morning side sunlight, soft natural shadows')</i></li>"
+            "<li><b>Camera / Medium:</b> Real lens or art style <i>(e.g. 'candid 85mm DSLR photograph, f/2.8 shallow depth of field, natural film grain' OR 'clean flat vector logo')</i></li>"
+            "<li><b>Restraint (What to Avoid):</b> Prevent over-cooked AI clichés <i>(e.g. 'barely-there micro-mist on petals — NO large glass water beads, NO oversaturated HDR')</i></li>"
+            "</ol>"
+            "<h3>2. Quick Copy-Paste Templates</h3>"
+            "<ul>"
+            "<li><b>True Photorealism:</b> <i>'Candid 85mm photograph of [subject], natural [morning/overcast] light, subtle organic imperfections, authentic shallow depth of field, natural color grading, no plastic sheen or heavy HDR.'</i></li>"
+            "<li><b>Banners &amp; Covers:</b> <i>'16:9 widescreen banner of [subject], clean quiet negative space on the left for text, balanced studio lighting, crisp edges.'</i> (You can also ask for <code>youtube_banner</code>, <code>facebook_cover</code>, or <code>8x10</code>.)</li>"
+            "<li><b>Logos &amp; Icons:</b> <i>'Minimalist flat vector emblem of [concept], 2–3 bold colors, clean geometric silhouette on a solid dark background, no gradients or clutter.'</i></li>"
+            "<li><b>Editing an Existing Image:</b> Just reply naturally right after an image (e.g. <i>'Remove the heavy water droplets and make the morning light softer'</i>) — Fairybread locks onto your previous image automatically!</li>"
+            "</ul>"
+            "<h3>3. Fairybread Controls</h3>"
+            "<ul>"
+            "<li><b>1× vs 3× pill in the composer:</b> Use <b>1×</b> for one immediate flagship high-res render, or <b>3×</b> to compare 3 fast concept drafts before picking a winner.</li>"
+            "<li><b>Ask in chat anytime:</b> Just type <code>help drawing pictures</code> to pull up these tips right inside your conversation.</li>"
+            "</ul>"
+        )
+        lay.addWidget(tb, 1)
+        close_btn = QPushButton('Close')
+        close_btn.clicked.connect(dlg.accept)
+        lay.addWidget(close_btn)
+        dlg.exec()
+
     def import_custom_theme_file(self):
         path_str, _ = QFileDialog.getOpenFileName(
             self,
-            'Import Fairybread Theme (.json)',
+            'Import Fairybread Skin or Theme (.fbskin, .json)',
             '',
-            'Fairybread Theme JSON (*.json)',
+            'Fairybread Skins & Themes (*.fbskin *.json);;Fairybread Skin (*.fbskin);;Theme JSON (*.json)',
         )
         if not path_str:
             return
+        src = Path(path_str)
+        if src.suffix.lower() == '.fbskin':
+            self.install_and_activate_fbskin(path_str)
+            return
         try:
-            src = Path(path_str)
             data = json.loads(src.read_text(encoding='utf-8'))
             if not isinstance(data, dict) or 'bg_main' not in data:
                 self.show_notice('Invalid theme file: expected a JSON dictionary containing "bg_main".')
@@ -19950,10 +20330,18 @@ class PalaceWindow(QMainWindow):
 
     def _switch_theme_and_persist(self, theme_id: str):
         clean_tid = str(theme_id or 'dark').strip().lower() or 'dark'
+        old_tid = str(getattr(self, 'active_theme', '') or '').strip().lower()
+        if old_tid and old_tid != clean_tid:
+            self._previous_theme_id = old_tid
         try:
             ui_cfg = load_ui_settings(self.config_path)
+            t_preview = load_theme_dict(clean_tid)
             ui_patch: dict[str, Any] = {'theme': clean_tid}
-            if clean_tid in PICTURE_BACKED_THEMES and str(ui_cfg.get('bg_image_source') or 'none') == 'none':
+            has_custom_art = bool(str(t_preview.get('backdrop_image_path') or '').strip())
+            if has_custom_art:
+                ui_patch['bg_image_source'] = 'ambient'
+                ui_patch['bg_washout_percent'] = int(t_preview.get('backdrop_wash', 72) or 72)
+            elif clean_tid in PICTURE_BACKED_THEMES and str(ui_cfg.get('bg_image_source') or 'none') == 'none':
                 ui_patch['bg_image_source'] = 'ambient'
                 if int(ui_cfg.get('bg_washout_percent', 90)) == 90:
                     ui_patch['bg_washout_percent'] = 82
@@ -20060,7 +20448,52 @@ class PalaceWindow(QMainWindow):
         bg_side = str(t_dict.get('bg_sidebar') or '#11161d')
         border = str(t_dict.get('border') or '#21262d')
 
-        if hasattr(self, 'chat') and isinstance(self.chat, ChatBrowser):
+        # Edge-to-edge Full-Window Skin Canvas for ALL themes (removes dead blank gutters around chatView!)
+        backdrop_disabled = bool(t_dict.get('disable_backdrop', False))
+        if backdrop_disabled:
+            src_img = None
+        full_canvas_on = bool(src_img is not None and not backdrop_disabled)
+        root_canvas = getattr(self, '_root_canvas', None)
+        chat_panel = getattr(self, 'chat_panel', None)
+        if isinstance(root_canvas, BackdropPanelWidget):
+            if full_canvas_on:
+                # Paint the raw 0%-washed backdrop on root_canvas so each of the 3 zones
+                # (Sidebar, Surround Frame, Conversation) applies its own independent 0-95% dim.
+                root_canvas.set_washed_backdrop(src_img, base_hex=bg_main, border_hex=border, washout_pct=0)
+                raw_info_dim = t_dict.get('info_area_dim')
+                if raw_info_dim is None:
+                    raw_info_dim = t_dict.get('frame_washout', 42)
+                try:
+                    info_dim = max(0, min(95, int(raw_info_dim)))
+                except (TypeError, ValueError):
+                    info_dim = 42
+                try:
+                    chat_rad = max(0, min(24, int(t_dict.get('chat_radius', 10))))
+                except (TypeError, ValueError):
+                    chat_rad = 10
+                if isinstance(chat_panel, ChatSurroundPanel):
+                    chat_panel.set_surround_dim(
+                        True,
+                        bg_main,
+                        info_dim,
+                        chat_widget=getattr(self, 'chat', None),
+                        chat_radius=chat_rad,
+                    )
+                # Clear per-panel duplicate backdrops so the single continuous image flows edge-to-edge under margins
+                want_chat = False
+                want_side = False
+                want_mem = False
+                if hasattr(self, 'chat') and isinstance(self.chat, ChatBrowser):
+                    self.chat.set_washed_backdrop(None, base_hex=bg_main, washout_pct=washout)
+                    self.chat.viewport().setAutoFillBackground(False)
+            else:
+                root_canvas.set_washed_backdrop(None, base_hex=bg_main, border_hex=border, washout_pct=washout)
+                if isinstance(chat_panel, ChatSurroundPanel):
+                    chat_panel.set_surround_dim(False, bg_main, 0)
+                if hasattr(self, 'chat') and isinstance(self.chat, ChatBrowser):
+                    self.chat.set_washed_backdrop(None, base_hex=bg_main, washout_pct=washout)
+
+        if hasattr(self, 'chat') and isinstance(self.chat, ChatBrowser) and not full_canvas_on:
             self.chat.set_washed_backdrop(src_img if want_chat else None, base_hex=bg_main, washout_pct=washout)
 
         side_w = getattr(self, 'sidebar_widget', None)
@@ -20111,6 +20544,7 @@ class PalaceWindow(QMainWindow):
         if hasattr(self, 'chat') and isinstance(self.chat, ChatBrowser):
             self.chat.set_theme_colors(t_dict)
         self._apply_backdrop_images(t_dict)
+        self._apply_fbskin_chrome_and_layout(t_dict)
         if render_chat:
             if getattr(self, 'chat_items', None):
                 self._render_chat_items(scroll_to_bottom=False)
@@ -20118,6 +20552,61 @@ class PalaceWindow(QMainWindow):
                 self.load_history()
         if hasattr(self, '_apply_voice_avatar_settings'):
             self._apply_voice_avatar_settings()
+
+    def _apply_fbskin_chrome_and_layout(self, t_dict: dict[str, Any]):
+        """Apply Full-Winamp skin chrome: Qt drop-shadows/conduit glows, layout relocation, and uppercase chrome."""
+        from PySide6.QtWidgets import QGraphicsDropShadowEffect
+        sh_style = str(t_dict.get('shadow_style') or 'none').strip().lower()
+        sh_col = str(t_dict.get('shadow_color') or t_dict.get('send_bg') or '#00c795').strip()
+        try:
+            sh_blur = max(0, min(36, int(t_dict.get('shadow_blur', 18) or 18)))
+        except (TypeError, ValueError):
+            sh_blur = 18
+
+        def _set_shadow(widget: QWidget | None, blur_mult: float = 1.0):
+            if widget is None:
+                return
+            if sh_style == 'none' or sh_blur <= 0:
+                widget.setGraphicsEffect(None)
+                return
+            eff = QGraphicsDropShadowEffect(widget)
+            eff.setBlurRadius(max(4, int(sh_blur * blur_mult)))
+            if sh_style in {'neon_glow', 'conduit_glow'}:
+                eff.setOffset(0, 0)
+                c = QColor(sh_col)
+                c.setAlpha(185 if sh_style == 'conduit_glow' else 160)
+                eff.setColor(c)
+            else:
+                eff.setOffset(0, 4)
+                eff.setColor(QColor(0, 0, 0, 180))
+            widget.setGraphicsEffect(eff)
+
+        _set_shadow(getattr(self, 'composer_card', None), 1.0)
+        _set_shadow(getattr(self, 'send_button', None), 0.75)
+        _set_shadow(getattr(self, 'new_button', None), 0.65)
+
+        # Layout relocation (sidebar_left | sidebar_right | compact_rail)
+        splitter = getattr(self, 'main_splitter', None)
+        side_w = getattr(self, 'sidebar_widget', None)
+        if splitter is not None and side_w is not None and splitter.count() >= 2:
+            lay_mode = str(t_dict.get('layout_mode') or 'sidebar_left').strip().lower()
+            cur_idx = splitter.indexOf(side_w)
+            if lay_mode == 'sidebar_right' and cur_idx == 0:
+                splitter.insertWidget(splitter.count() - 1, side_w)
+            elif lay_mode != 'sidebar_right' and cur_idx > 0:
+                splitter.insertWidget(0, side_w)
+            if lay_mode == 'compact_rail':
+                side_w.setMinimumWidth(168)
+                side_w.setMaximumWidth(230)
+            else:
+                side_w.setMinimumWidth(200)
+                side_w.setMaximumWidth(520)
+
+        # Tactical uppercase chrome (restores cleanly on standard themes)
+        upper_on = bool(t_dict.get('uppercase_chrome', False))
+        new_btn = getattr(self, 'new_button', None)
+        if new_btn is not None:
+            new_btn.setText('+ NEW LINK // SESSION' if upper_on else '+ New Conversation')
 
     def reload_provider_bar(self):
         from fairybread_mcp import get_council_cli_platforms
@@ -20973,15 +21462,50 @@ class PalaceWindow(QMainWindow):
             if not s.get('archived')
         ]
         for session in pinned:
-            age = self.store.session_relative_age(session['id']) if hasattr(self.store, 'session_relative_age') else ''
-            title_txt = f"{session['title']}   {age}".strip()
-            p_item = QListWidgetItem(title_txt)
-            p_item.setData(Qt.ItemDataRole.UserRole, session['id'])
+            sid_p = session['id']
+            age = self.store.session_relative_age(sid_p) if hasattr(self.store, 'session_relative_age') else ''
+            p_item = QListWidgetItem()
+            p_item.setData(Qt.ItemDataRole.UserRole, sid_p)
             p_item.setToolTip(session['title'])
+            p_item.setSizeHint(QSize(0, 28))
             self.pinned_list.addItem(p_item)
-            if session['id'] == self.session_id:
+
+            row_w = QWidget(self.pinned_list)
+            row_w.setStyleSheet('background: transparent;')
+            row_l = QHBoxLayout(row_w)
+            row_l.setContentsMargins(6, 0, 2, 0)
+            row_l.setSpacing(4)
+            t_lbl = QLabel(str(session['title'] or 'Untitled'))
+            t_lbl.setStyleSheet('background: transparent; font-size: 12px;')
+            t_lbl.setToolTip(str(session['title'] or ''))
+            row_l.addWidget(t_lbl, 1)
+            if age:
+                a_lbl = QLabel(str(age))
+                a_lbl.setStyleSheet('background: transparent; color: #8b949e; font-size: 11px;')
+                row_l.addWidget(a_lbl)
+            dots_btn = QPushButton('⋯')
+            dots_btn.setFixedSize(22, 22)
+            dots_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            dots_btn.setToolTip('Unpin, rename, archive, or delete this pinned conversation')
+            dots_btn.setStyleSheet(
+                'QPushButton { background: transparent; border: none; color: #8b949e; font-weight: 700; padding: 0px; border-radius: 4px; } '
+                'QPushButton:hover { background: rgba(148, 163, 184, 0.18); color: #f0f6fc; }'
+            )
+            dots_btn.clicked.connect(
+                lambda _c=False, it=p_item: self._show_session_context_menu(
+                    self.pinned_list,
+                    self.pinned_list.visualItemRect(it).center(),
+                )
+            )
+            row_l.addWidget(dots_btn)
+            self.pinned_list.setItemWidget(p_item, row_w)
+            if sid_p == self.session_id:
                 self.pinned_list.setCurrentItem(p_item)
         self.pinned_toggle_btn.setVisible(bool(pinned))
+        if pinned:
+            self.pinned_list.setFixedHeight(min(110, max(28, len(pinned) * 28 + 6)))
+        else:
+            self.pinned_list.setFixedHeight(0)
         self.pinned_list.setVisible(self.pinned_toggle_btn.isChecked() and bool(pinned))
         self.pinned_list.blockSignals(False)
 
@@ -21416,8 +21940,14 @@ class PalaceWindow(QMainWindow):
                 )
             else:
                 col = provider_color(_sum_p)
-                self.voice_brain_btn.setText(f'🧠 {model_pill_txt}')
-                self.voice_brain_btn.setToolTip('Thinking AI & Model Version (🧠): click to open Control Panel (switch AI, Light/Intermediate/Heavy tier, or Auto)')
+                _gn_pill = ''
+                try:
+                    _gn_pill = str(get_provider_attribution(_sum_p, config_path=self.config_path).get('given_name') or '').strip()
+                except Exception:
+                    _gn_pill = ''
+                _brain_txt = f'{_gn_pill} · {model_pill_txt}' if (_gn_pill and not model_pill_txt.lower().startswith(_gn_pill.lower())) else model_pill_txt
+                self.voice_brain_btn.setText(f'🧠 {_brain_txt}')
+                self.voice_brain_btn.setToolTip('Reasoning Agent (🧠): switch AI/model or edit this AI\'s personality live.')
                 self.voice_brain_btn.setStyleSheet(
                     f'QPushButton {{ background: #161b22; color: {col}; border: 1px solid {col}; '
                     f'padding: 3px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; }} '
@@ -21425,19 +21955,39 @@ class PalaceWindow(QMainWindow):
                 )
             win_av = getattr(self, '_voice_avatar_window', None)
             if win_av is not None and hasattr(win_av, 'top_profile_pill_btn'):
-                # Left pill = single active AI model (never a wide A->B range)
+                # Left pill = single active AI model (+ given name if set)
                 _av_ai = model_pill_txt
                 if '→' in _av_ai and '·' in _av_ai:
                     _p_left, _m_right = _av_ai.split('·', 1)
                     _m_single = _m_right.split('→')[-1].strip()
                     _av_ai = f'{_p_left.strip()} · {_m_single}'
-                win_av.top_profile_pill_btn.setText(f'🧠 {_av_ai}')
+                _av_gn = ''
+                try:
+                    _av_gn = str(get_provider_attribution(_sum_p, config_path=self.config_path).get('given_name') or '').strip()
+                except Exception:
+                    _av_gn = ''
+                _av_lbl = f'{_av_gn} · {_av_ai}' if (_av_gn and not _av_ai.lower().startswith(_av_gn.lower())) else _av_ai
+                win_av.top_profile_pill_btn.setText(f'🧠 {_av_lbl}')
+                win_av.top_profile_pill_btn.setToolTip('Reasoning Agent (🧠): switch AI or edit its personality live.')
                 win_av.top_profile_pill_btn.adjustSize()
 
         if hasattr(self, 'voice_tts_btn'):
-            eng = str(v_cfg.get('tts_engine') or 'auto').strip().lower()
+            from voice_service import normalize_tts_engine_key, resolve_active_voice_for_ai_and_engine, resolve_effective_tts_engine
+            eng = resolve_effective_tts_engine(str(v_cfg.get('tts_engine') or 'auto'))
             short = active_tts_label or TTS_ENGINE_SHORT_LABELS.get(eng, eng.title())
-            _speech_lbl = f'⚠ 🔊 Speech: {short} ▾' if tts_fell_back else f'🔊 Speech: {short} ▾'
+            _sp_short = ''
+            try:
+                _act_p, _act_m, _ = self._active_brain_and_model_summary()
+                _sp_id, _ = resolve_active_voice_for_ai_and_engine(_act_p, eng, config_path=self.config_path)
+                if _sp_id and _sp_id.lower() not in {'default', 'system default'}:
+                    _sp_short = _sp_id.split('-', 1)[-1].replace('-en', '').title() if '-' in _sp_id and len(_sp_id) > 12 else _sp_id.title()
+                    if len(_sp_short) > 14:
+                        _sp_short = _sp_short[:12] + '…'
+            except Exception:
+                _sp_short = ''
+            _eng_and_sp = f'{short} · {_sp_short}' if (_sp_short and _sp_short.lower() not in short.lower()) else short
+            _speech_lbl = f'⚠ 🔊 {_eng_and_sp} ▾' if tts_fell_back else f'🔊 {_eng_and_sp} ▾'
+            self.voice_tts_btn.setToolTip('Speaking Voice (🔊): switch engine, speaker, speed, mood, or test voice live.')
             if tts_fell_back:
                 self.voice_tts_btn.setText(_speech_lbl)
                 self.voice_tts_btn.setStyleSheet(
@@ -21453,8 +22003,18 @@ class PalaceWindow(QMainWindow):
                 )
             win_av_s = getattr(self, '_voice_avatar_window', None)
             if win_av_s is not None and hasattr(win_av_s, 'top_model_pill_btn'):
-                # Right pill = clearly labelled Speech Conversion Engine
+                # Right pill = Speaking Engine + Active Speaker (fallback state mirrors main badge)
                 win_av_s.top_model_pill_btn.setText(_speech_lbl)
+                win_av_s.top_model_pill_btn.setToolTip(
+                    'Speaking Voice (🔊): switch engine, speaker, speed, or test voice live.' + (' (fallback active)' if tts_fell_back else '')
+                )
+                if tts_fell_back:
+                    win_av_s.top_model_pill_btn.setStyleSheet(
+                        'QPushButton { background: #29230f; color: #eab308; border: 1px solid #eab308; '
+                        'padding: 3px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; }'
+                    )
+                else:
+                    win_av_s.top_model_pill_btn.setStyleSheet('')
                 win_av_s.top_model_pill_btn.adjustSize()
 
     def _sync_voice_footer_state(self):
@@ -21775,6 +22335,22 @@ class PalaceWindow(QMainWindow):
             dlg.accept()
 
         apply_b.clicked.connect(_apply_changes)
+        edit_pers_b = QPushButton('⚙ Edit AI Personality…')
+        edit_pers_b.setCursor(Qt.CursorShape.PointingHandCursor)
+        edit_pers_b.setToolTip('Edit this AI\'s name, text personality, or separate Voice Mode personality live.')
+        edit_pers_b.setStyleSheet(
+            'QPushButton { background: #1a2334; color: #93c5fd; border: 1px solid #334155; '
+            'border-radius: 7px; padding: 6px 10px; font-size: 12px; font-weight: 700; } '
+            'QPushButton:hover { background: #24324a; color: #f8fafc; border-color: #60a5fa; }'
+        )
+
+        def _open_edit_pers():
+            p_now = state['provider']
+            dlg.accept()
+            self._open_quick_ai_personality_dialog(p_now, parent_win=parent_win)
+
+        edit_pers_b.clicked.connect(_open_edit_pers)
+        outer.addWidget(edit_pers_b)
         _refresh_card_ui(repopulate_models=True)
         dlg.adjustSize()
 
@@ -21785,19 +22361,188 @@ class PalaceWindow(QMainWindow):
             dlg.move(max(12, g_pos.x()), max(12, g_pos.y()))
         dlg.exec()
 
+    @staticmethod
+    def _make_color_dot_icon(hex_color: str) -> QIcon:
+        from PySide6.QtGui import QColor, QPainter, QPixmap
+        pm = QPixmap(10, 10)
+        pm.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setBrush(QColor(hex_color))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(1, 1, 8, 8)
+        painter.end()
+        return QIcon(pm)
+
+    def _trigger_async_ai_voice_match(self, provider_id: str, engine_id: str, *, force_refresh: bool = False) -> None:
+        from voice_service import (
+            apply_ai_voice_match_if_unpinned,
+            match_voices_with_ai,
+            normalize_tts_engine_key,
+        )
+        eng = normalize_tts_engine_key(engine_id)
+        prov = str(provider_id or '').strip().lower()
+        if not prov or eng in {'auto', 'mistral'}:
+            return
+        tok = int(getattr(self, '_voice_match_req_token', 0)) + 1
+        self._voice_match_req_token = tok
+
+        def _worker():
+            try:
+                res = match_voices_with_ai(
+                    provider_id=prov,
+                    engine_id=eng,
+                    config_path=self.config_path,
+                    force_refresh=force_refresh,
+                )
+                changed, best_id = apply_ai_voice_match_if_unpinned(
+                    provider_id=prov,
+                    engine_id=eng,
+                    match_result=res,
+                    config_path=self.config_path,
+                )
+                def _finish_ui():
+                    if int(getattr(self, '_voice_match_req_token', 0)) != tok:
+                        return
+                    self._refresh_voice_bar_pills()
+                    if changed and best_id:
+                        self.show_notice(f'✨ AI matched {provider_display_name(prov)} → {best_id} ({eng})')
+                QTimer.singleShot(0, _finish_ui)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True, name='FairybreadAIVoiceMatcher').start()
+
+    def _open_quick_ai_personality_dialog(self, provider_id: str, parent_win: QWidget | None = None) -> None:
+        """Compact live dialog to edit one Reasoning AI's Name, Text Personality, and optional Separate Voice Personality."""
+        from palace_config import get_provider_attribution, save_provider_attribution
+        from voice_service import load_voice_settings, normalize_tts_engine_key
+
+        prov = str(provider_id or '').strip().lower()
+        if not prov:
+            return
+        attr = get_provider_attribution(prov, config_path=self.config_path)
+        disp = str(attr.get('display_name') or prov.title())
+        dlg = QDialog(parent_win or self)
+        dlg.setWindowTitle(f'Edit {disp} Personality')
+        dlg.setMinimumWidth(440)
+        dlg.setStyleSheet(
+            'QDialog { background: #141923; color: #e6edf3; } '
+            'QLabel { color: #cbd5e1; } '
+            'QLineEdit, QPlainTextEdit { background: #0d1117; color: #f0f6fc; border: 1px solid #30363d; '
+            'border-radius: 6px; padding: 6px; font-size: 12.5px; } '
+            'QCheckBox { color: #e2e8f0; font-weight: 600; }'
+        )
+        lay = QVBoxLayout(dlg)
+        lay.setSpacing(10)
+
+        hdr = QLabel(f'🧠 {disp} — Reasoning Agent Personality')
+        hdr.setStyleSheet('font-size: 14px; font-weight: 800; color: #f8fafc;')
+        lay.addWidget(hdr)
+
+        lay.addWidget(QLabel('AI Name (how it introduces itself):'))
+        name_edit = QLineEdit(str(attr.get('given_name') or ''))
+        name_edit.setPlaceholderText(f'e.g. Ash, Max, {disp}')
+        lay.addWidget(name_edit)
+
+        lay.addWidget(QLabel('Text Personality / Role (inherited by Voice Mode by default):'))
+        text_role_edit = QPlainTextEdit(str(attr.get('role_attribution') or ''))
+        text_role_edit.setFixedHeight(78)
+        text_role_edit.setPlaceholderText('e.g. Cool, relaxed, slightly friendly, direct — no corporate filler.')
+        lay.addWidget(text_role_edit)
+
+        sep_chk = QCheckBox('Use separate personality for Voice Mode')
+        sep_chk.setChecked(bool(attr.get('voice_role_override_enabled', False)))
+        sep_chk.setToolTip('Unticked = Voice inherits Text personality. Ticked = custom personality just for speaking.')
+        lay.addWidget(sep_chk)
+
+        voice_role_lbl = QLabel('Voice Mode Personality / Roleplay:')
+        voice_role_edit = QPlainTextEdit(str(attr.get('voice_role_attribution') or ''))
+        voice_role_edit.setFixedHeight(78)
+        voice_role_edit.setPlaceholderText('e.g. Warm, witty, casual mate — short spoken replies, zero robot fluff.')
+        lay.addWidget(voice_role_lbl)
+        lay.addWidget(voice_role_edit)
+
+        def _sync_voice_role_vis(checked: bool):
+            voice_role_lbl.setVisible(bool(checked))
+            voice_role_edit.setVisible(bool(checked))
+            dlg.adjustSize()
+
+        sep_chk.toggled.connect(_sync_voice_role_vis)
+        _sync_voice_role_vis(sep_chk.isChecked())
+
+        btn_row = QHBoxLayout()
+        reset_b = QPushButton('Reset to Default')
+        reset_b.setToolTip('Restore this AI\'s default name and personality.')
+        cancel_b = QPushButton('Cancel')
+        save_b = QPushButton('Save Live')
+        save_b.setStyleSheet(
+            'QPushButton { background: #2563eb; color: #ffffff; border: none; border-radius: 6px; '
+            'padding: 6px 14px; font-weight: 700; } QPushButton:hover { background: #3b82f6; }'
+        )
+        btn_row.addWidget(reset_b)
+        btn_row.addStretch(1)
+        btn_row.addWidget(cancel_b)
+        btn_row.addWidget(save_b)
+        lay.addLayout(btn_row)
+
+        def _do_reset():
+            name_edit.setText('')
+            text_role_edit.setPlainText(str(attr.get('default_role_attribution') or ''))
+            sep_chk.setChecked(False)
+            voice_role_edit.setPlainText('')
+
+        def _do_save():
+            save_provider_attribution(
+                prov,
+                {
+                    'given_name': name_edit.text().strip(),
+                    'role_attribution': text_role_edit.toPlainText().strip(),
+                    'voice_role_override_enabled': bool(sep_chk.isChecked()),
+                    'voice_role_attribution': voice_role_edit.toPlainText().strip(),
+                },
+                config_path=self.config_path,
+            )
+            self._refresh_voice_bar_pills()
+            v_cfg = load_voice_settings(self.config_path)
+            cur_eng = normalize_tts_engine_key(str(v_cfg.get('tts_engine') or 'auto'))
+            if cur_eng != 'auto':
+                self._trigger_async_ai_voice_match(prov, cur_eng, force_refresh=False)
+                self.show_notice(f'✓ Saved {disp} personality (applies next turn · voice auto-match updating in background…)')
+            else:
+                self.show_notice(f'✓ Saved {disp} personality (applies on next turn)')
+            dlg.accept()
+
+        reset_b.clicked.connect(_do_reset)
+        cancel_b.clicked.connect(dlg.reject)
+        save_b.clicked.connect(_do_save)
+        dlg.exec()
+
     @Slot()
-    def _show_voice_tts_menu(self):
+    def _show_voice_tts_menu(self, anchor_widget=None):
+        from palace_config import get_provider_attribution, save_provider_attribution
         from voice_service import (
             TTS_ENGINES,
             TTS_ENGINE_SHORT_LABELS,
+            VOICE_STYLE_PRESETS,
+            get_cached_voice_match,
             get_tts_engine_display_label,
             is_tts_engine_ready,
+            list_voices_for_engine,
             load_voice_settings,
+            normalize_tts_engine_key,
+            resolve_active_voice_for_ai_and_engine,
+            resolve_effective_tts_engine,
             save_voice_settings,
+            speak_agent_response,
         )
         v_cfg = load_voice_settings(self.config_path)
-        cur = str(v_cfg.get('tts_engine') or 'auto').lower()
+        cur = resolve_effective_tts_engine(str(v_cfg.get('tts_engine') or 'auto'))
         cred = CredentialStore()
+        act_prov, _act_m, _ = self._active_brain_and_model_summary()
+        prov_attr = get_provider_attribution(act_prov, config_path=self.config_path) if act_prov else {}
+        ai_label = str(prov_attr.get('given_name') or prov_attr.get('display_name') or act_prov or 'AI').strip()
+
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
         menu.setStyleSheet(
@@ -21805,31 +22550,241 @@ class PalaceWindow(QMainWindow):
             'QMenu::item { padding: 6px 14px; border-radius: 5px; font-size: 12.5px; } '
             'QMenu::item:selected { background: #232938; }'
         )
-        hdr = menu.addAction('🔊 Speaking Voice — only changes sound aloud')
+        hdr = menu.addAction('🔊 Speaking Voice — engine, speaker & live fine-tuning')
         hdr.setEnabled(False)
         menu.addSeparator()
 
-        def _pick_tts(eid: str):
-            save_voice_settings({'tts_engine': eid}, config_path=self.config_path)
-            self._refresh_voice_bar_pills()
-            self.show_notice(f'🔊 Switched Speaking Voice to {TTS_ENGINE_SHORT_LABELS.get(eid, eid)}')
+        # --- Top-Level Live Fine-Tuning (Never closes active Voice Session) ---
+        eff_eng_for_voices = cur if cur != 'auto' else 'openai'
+        eng_voices = list_voices_for_engine(eff_eng_for_voices)
+        cur_voice_id, is_pinned = resolve_active_voice_for_ai_and_engine(
+            act_prov, eff_eng_for_voices, config_path=self.config_path, voices=eng_voices
+        )
+        cached_match = get_cached_voice_match(
+            provider_id=act_prov, engine_id=eff_eng_for_voices, config_path=self.config_path, voices=eng_voices
+        )
+        if cached_match is None and len(eng_voices) > 1 and act_prov:
+            self._trigger_async_ai_voice_match(act_prov, eff_eng_for_voices, force_refresh=False)
 
+        sp_display = dict(eng_voices).get(cur_voice_id, cur_voice_id)
+        sp_short_lbl = sp_display.split('—', 1)[0].strip() if '—' in sp_display else sp_display
+        pin_tag = ' 📌' if is_pinned else ' (Auto)'
+        sp_menu = menu.addMenu(f'🗣️ Voice Speaker: {sp_short_lbl}{pin_tag}')
+        sp_menu.setToolTipsVisible(True)
+        sp_menu.setStyleSheet(menu.styleSheet())
+
+        def _save_speaker_pick(vid: str, *, pin: bool = True):
+            vbe = dict(prov_attr.get('voice_by_engine') or {})
+            vpbe = dict(prov_attr.get('voice_pinned_by_engine') or {})
+            vbe[eff_eng_for_voices] = vid
+            if pin:
+                vpbe[eff_eng_for_voices] = True
+            else:
+                vpbe.pop(eff_eng_for_voices, None)
+            if act_prov:
+                save_provider_attribution(
+                    act_prov,
+                    {'voice_by_engine': vbe, 'voice_pinned_by_engine': vpbe},
+                    config_path=self.config_path,
+                )
+            # Keep legacy global engine voice key synced too so direct single-engine calls match
+            key_map = {
+                'openai': 'voice_name',
+                'gemini': 'gemini_voice_name',
+                'deepseek': 'deepseek_voice_name',
+                'deepgram': 'deepgram_voice_name',
+                'cartesia': 'cartesia_voice_id',
+                'elevenlabs': 'elevenlabs_voice_id',
+                'groq': 'groq_voice_name',
+                'system': 'sapi_voice_name',
+            }
+            if eff_eng_for_voices in key_map:
+                save_voice_settings({key_map[eff_eng_for_voices]: vid}, config_path=self.config_path)
+            self._refresh_voice_bar_pills()
+            self.show_notice(f'🗣️ {ai_label} speaker set to {vid} ({TTS_ENGINE_SHORT_LABELS.get(eff_eng_for_voices, eff_eng_for_voices)})')
+
+        if cached_match and cached_match.get('best_voice_id'):
+            best_v = str(cached_match['best_voice_id'])
+            auto_act = QAction(f'✨ Auto (AI Matched): {best_v}', sp_menu)
+            auto_act.setToolTip('Let AI pick the best matching speaker and clear manual pin.')
+            auto_act.triggered.connect(lambda _c=False, bv=best_v: _save_speaker_pick(bv, pin=False))
+            sp_menu.addAction(auto_act)
+        elif len(eng_voices) > 1:
+            matching_hdr = sp_menu.addAction('✨ Auto — AI matching voices in background…')
+            matching_hdr.setEnabled(False)
+
+        rematch_act = QAction('🔄 Re-match Voices to Personality', sp_menu)
+        rematch_act.setToolTip('Ask AI to re-score this engine\'s voices for the current personality.')
+        rematch_act.triggered.connect(
+            lambda _c=False: (
+                self._trigger_async_ai_voice_match(act_prov, eff_eng_for_voices, force_refresh=True),
+                self.show_notice(f'🔄 Re-matching {eff_eng_for_voices} voices for {ai_label}…'),
+            )
+        )
+        sp_menu.addAction(rematch_act)
+        sp_menu.addSeparator()
+
+        green_icon = self._make_color_dot_icon('#2ecc71')
+        neutral_icon = self._make_color_dot_icon('#94a3b8')
+        red_icon = self._make_color_dot_icon('#e74c3c')
+        v_map = dict(eng_voices)
+        reasons = (cached_match or {}).get('reasons') or {}
+
+        def _add_voice_group(title: str, ids: list[str], dot_icon: QIcon, max_items: int = 18):
+            if not ids:
+                return
+            gh = sp_menu.addAction(title)
+            gh.setEnabled(False)
+            for vid in ids[:max_items]:
+                lbl = v_map.get(vid, vid)
+                va = QAction(dot_icon, lbl, sp_menu)
+                va.setCheckable(True)
+                va.setChecked(vid == cur_voice_id)
+                rsn = str(reasons.get(vid) or '').strip()
+                if rsn:
+                    va.setToolTip(rsn)
+                va.triggered.connect(lambda _c=False, v=vid: _save_speaker_pick(v, pin=True))
+                sp_menu.addAction(va)
+            if len(ids) > max_items:
+                more_v = QAction(f'… {len(ids) - max_items} more in Voice Settings', sp_menu)
+                more_v.triggered.connect(lambda: self.open_manage_ais('Voice & Audio'))
+                sp_menu.addAction(more_v)
+
+        if cached_match and (cached_match.get('green_ids') or cached_match.get('red_ids')):
+            _add_voice_group(f'🟢 Best Matches for {ai_label}', list(cached_match.get('green_ids') or []), green_icon, max_items=12)
+            _add_voice_group('⚪ Other Voices', list(cached_match.get('neutral_ids') or []), neutral_icon, max_items=10)
+            _add_voice_group('🔴 Likely Mismatch (Still Clickable)', list(cached_match.get('red_ids') or []), red_icon, max_items=10)
+        else:
+            _add_voice_group('Available Voices', [vid for vid, _ in eng_voices], neutral_icon, max_items=16)
+
+        # Live Speed Quick-Picker (1 click, never closes session)
+        cur_spd = float(v_cfg.get('speech_speed', 1.0) or 1.0)
+        spd_menu = menu.addMenu(f'⚡ Speed: {cur_spd:.2g}x')
+        spd_menu.setToolTipsVisible(True)
+        spd_menu.setStyleSheet(menu.styleSheet())
+        for spd_val, spd_lbl in (
+            (0.85, '0.85x — Slower, relaxed'),
+            (0.95, '0.95x — Slightly calm'),
+            (1.0, '1.0x — Normal (Default)'),
+            (1.10, '1.10x — Brisk, snappy'),
+            (1.20, '1.20x — Fast'),
+            (1.30, '1.30x — Very fast'),
+        ):
+            sa = QAction(spd_lbl, spd_menu)
+            sa.setCheckable(True)
+            sa.setChecked(abs(cur_spd - spd_val) < 0.03)
+            sa.triggered.connect(
+                lambda _c=False, sv=spd_val: (
+                    save_voice_settings({'speech_speed': sv}, config_path=self.config_path),
+                    self.show_notice(f'⚡ Speech speed set to {sv:.2g}x (applies immediately)'),
+                )
+            )
+            spd_menu.addAction(sa)
+
+        # Engine-Aware Delivery / Mood Submenu
+        mood_menu = menu.addMenu('🎭 Delivery / Mood')
+        mood_menu.setToolTipsVisible(True)
+        mood_menu.setStyleSheet(menu.styleSheet())
+        if eff_eng_for_voices in {'openai', 'gemini'}:
+            cur_style = str(v_cfg.get('voice_style') or 'warm_american').strip().lower()
+            for skey, (s_title, s_desc) in VOICE_STYLE_PRESETS.items():
+                ma = QAction(s_title, mood_menu)
+                ma.setCheckable(True)
+                ma.setChecked(cur_style == skey)
+                ma.setToolTip(s_desc[:120])
+                ma.triggered.connect(
+                    lambda _c=False, sk=skey, st=s_title: (
+                        save_voice_settings({'voice_style': sk}, config_path=self.config_path),
+                        self.show_notice(f'🎭 Delivery style set to {st}'),
+                    )
+                )
+                mood_menu.addAction(ma)
+        elif eff_eng_for_voices == 'deepgram':
+            cur_expr = int(v_cfg.get('deepgram_expressivity', 0) or 0)
+            for ex_v, ex_lbl in (
+                (-2, '-2 — Very calm / flat'),
+                (-1, '-1 — Subdued'),
+                (0, '0 — Balanced (Default)'),
+                (1, '+1 — Warm & lively'),
+                (2, '+2 — Highly expressive'),
+            ):
+                ea = QAction(ex_lbl, mood_menu)
+                ea.setCheckable(True)
+                ea.setChecked(cur_expr == ex_v)
+                ea.triggered.connect(
+                    lambda _c=False, ev=ex_v: (
+                        save_voice_settings({'deepgram_expressivity': ev}, config_path=self.config_path),
+                        self.show_notice(f'🎭 Deepgram expressivity set to {ev:+d}'),
+                    )
+                )
+                mood_menu.addAction(ea)
+        else:
+            na = mood_menu.addAction(f'Fixed tone on {TTS_ENGINE_SHORT_LABELS.get(eff_eng_for_voices, eff_eng_for_voices)} (use Voice Speaker & Speed)')
+            na.setEnabled(False)
+
+        # 1-Click Live Test Voice
+        test_act = QAction('▶ Test Voice Now', menu)
+        test_act.setToolTip('Hear a quick sample using this engine, speaker, speed, and mood without ending Voice Mode.')
+
+        def _run_test_voice():
+            from voice_service import bump_voice_epoch
+            self.show_notice(f'▶ Testing {TTS_ENGINE_SHORT_LABELS.get(eff_eng_for_voices, eff_eng_for_voices)} · {sp_short_lbl}…')
+            # [VOICE_FIX] Cancel stale speech and advance the voice epoch before test playback.
+            bump_voice_epoch()
+            threading.Thread(
+                target=lambda: speak_agent_response(
+                    f'Hey, this is {ai_label}. Quick voice check — clear, snappy, and ready to go.',
+                    config_path=self.config_path,
+                    voice_override=cur_voice_id,
+                    provider_id=act_prov,
+                ),
+                daemon=True,
+                name='FairybreadVoiceTestSample',
+            ).start()
+
+        test_act.triggered.connect(_run_test_voice)
+        menu.addAction(test_act)
+        menu.addSeparator()
+
+        # --- Speech Engine Picker (Clean single checkmark — no redundant leading '✓ ') ---
+        eng_hdr = menu.addAction('Switch Speech Engine:')
+        eng_hdr.setEnabled(False)
+
+        def _pick_tts(eid: str):
+            norm_e = normalize_tts_engine_key(eid)
+            save_voice_settings({'tts_engine': norm_e}, config_path=self.config_path)
+            if norm_e != 'auto' and act_prov:
+                self._trigger_async_ai_voice_match(act_prov, norm_e, force_refresh=False)
+            self._refresh_voice_bar_pills()
+            self.show_notice(f'🔊 Switched Speaking Engine to {TTS_ENGINE_SHORT_LABELS.get(norm_e, norm_e)}')
+
+        missing_any = False
         for eid, _ in TTS_ENGINES:
             if not is_tts_engine_ready(eid, credential_store=cred):
+                missing_any = True
                 continue
-            act = QAction(get_tts_engine_display_label(eid, credential_store=cred), menu)
+            raw_lbl = get_tts_engine_display_label(eid, credential_store=cred)
+            clean_lbl = raw_lbl.lstrip('✓✔ ').strip()
+            act = QAction(clean_lbl, menu)
             act.setCheckable(True)
-            act.setChecked(cur == eid)
+            act.setChecked(cur == normalize_tts_engine_key(eid))
             act.triggered.connect(lambda _checked=False, e=eid: _pick_tts(e))
             menu.addAction(act)
 
         menu.addSeparator()
-        more_act = QAction('＋ Add Cartesia / ElevenLabs / Pick Voices in Settings…', menu)
+        footer_lbl = '⚙ All Voice Settings & Missing API Keys…' if missing_any else '⚙ All Voice Settings & API Keys…'
+        more_act = QAction(footer_lbl, menu)
+        more_act.setToolTip('Open full Voice & Audio settings panel.')
         more_act.triggered.connect(lambda: self.open_manage_ais('Voice & Audio'))
         menu.addAction(more_act)
-        pos = self.voice_tts_btn.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 4))
-        if pos.y() < 40:
-            pos = self.voice_tts_btn.mapToGlobal(QPoint(0, self.voice_tts_btn.height() + 4))
+        target_w = anchor_widget if isinstance(anchor_widget, QWidget) else getattr(self, 'voice_tts_btn', None)
+        if isinstance(target_w, QWidget):
+            pos = target_w.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 4))
+            if pos.y() < 40:
+                pos = target_w.mapToGlobal(QPoint(0, target_w.height() + 4))
+        else:
+            from PySide6.QtGui import QCursor
+            pos = QCursor.pos()
         menu.exec(pos)
 
     def _on_voice_level_update(self, lvl: int, bars: str, speech_detected: bool):
@@ -22105,7 +23060,9 @@ class PalaceWindow(QMainWindow):
                 lambda: self._show_stage_fast_agent_menu(getattr(win, 'top_profile_pill_btn', None))
             )
         if hasattr(win, 'model_control_requested'):
-            win.model_control_requested.connect(self._show_voice_tts_menu)
+            win.model_control_requested.connect(
+                lambda w=win: self._show_voice_tts_menu(getattr(w, 'top_model_pill_btn', None))
+            )
         self._voice_avatar_window = win
         return win
 
@@ -23724,6 +24681,11 @@ class PalaceWindow(QMainWindow):
                 self.refresh_sessions()
                 self.load_history()
                 self.show_notice('🤖 Live External Foreman exchange rendered in active chat.')
+        elif cmd == 'INSTALL_SKIN':
+            skin_p = str(payload.get('path') or '').strip()
+            if skin_p:
+                self.restore_from_tray()
+                self.install_and_activate_fbskin(skin_p)
         elif cmd == 'EXTERNAL_PROMPT':
             p_txt = str(payload.get('prompt') or '').strip()
             if p_txt:
@@ -23736,6 +24698,8 @@ class PalaceWindow(QMainWindow):
     def _render_single_chat_item(self, item: dict, *, theme_dict: dict | None = None) -> str:
         role = item['role']
         content = item['content']
+        if role == 'user' and isinstance(content, str):
+            content = re.sub(r'^\s*/fullrender\b\s*', '', content, flags=re.IGNORECASE)
         speaker = item.get('speaker')
         phase = item.get('phase')
         contributors = item.get('contributors') or []
@@ -24027,7 +24991,7 @@ class PalaceWindow(QMainWindow):
         if not hasattr(self, 'inline_status_label'):
             return
         if not self.pending_status_text:
-            self.inline_status_label.hide()
+            self.inline_status_label.setText('')
             return
         pulse_colors = ['#6e7681', '#8b949e', '#c9d1d9', '#3b82f6', '#c9d1d9', '#8b949e']
         col = pulse_colors[self.pulse_step % len(pulse_colors)]
@@ -24035,9 +24999,8 @@ class PalaceWindow(QMainWindow):
         safe_status = html.escape(self.pending_status_text)
         self.inline_status_label.setTextFormat(Qt.TextFormat.RichText)
         self.inline_status_label.setText(
-            f'<span style="color:{col}; font-weight:600;">● {safe_status}{dots}</span>'
+            f'<span style="color:{col}; font-weight:400; font-size:10.5px;">● {safe_status}{dots}</span>'
         )
-        self.inline_status_label.show()
 
     def _get_cached_status_style(self) -> str:
         try:
@@ -28565,6 +29528,12 @@ def main(argv=None):
     except Exception:
         pass
 
+    cli_fbskin_path = ''
+    for _arg in sys.argv[1:]:
+        if str(_arg).lower().endswith('.fbskin') and Path(_arg).is_file():
+            cli_fbskin_path = str(Path(_arg).resolve())
+            break
+
     server_name = 'FairybreadPalaceDesktopSingleInstance_v1'
     single_server = None
     if (
@@ -28577,9 +29546,13 @@ def main(argv=None):
         probe.connectToServer(server_name)
         if probe.waitForConnected(250):
             try:
-                probe.write(b'ACTIVATE\n')
+                if cli_fbskin_path:
+                    msg_b = (json.dumps({'cmd': 'INSTALL_SKIN', 'path': cli_fbskin_path}) + '\n').encode('utf-8')
+                    probe.write(msg_b)
+                else:
+                    probe.write(b'ACTIVATE\n')
                 probe.flush()
-                probe.waitForBytesWritten(250)
+                probe.waitForBytesWritten(350)
                 probe.disconnectFromServer()
             except Exception:
                 pass
@@ -28677,6 +29650,8 @@ def main(argv=None):
         )
         return 1
     window.show()
+    if cli_fbskin_path:
+        QTimer.singleShot(150, lambda p=cli_fbskin_path: window.install_and_activate_fbskin(p))
     if single_server is not None:
         def _on_second_instance():
             while single_server.hasPendingConnections():

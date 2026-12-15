@@ -4226,10 +4226,281 @@ _THEME_DICT_CACHE: dict[str, tuple[int | None, dict[str, Any]]] = {}
 _THEME_ART_QIMAGE_CACHE: dict[str, QImage] = {}
 
 
+_SAFE_SKIN_FONTS: frozenset[str] = frozenset({
+    "Segoe UI Variable",
+    "Segoe UI",
+    "Cascadia Mono",
+    "Consolas",
+    "Lucida Console",
+    "JetBrains Mono",
+    "Courier New",
+    "Inter",
+    "Aptos",
+    "monospace",
+    "sans-serif",
+})
+_SAFE_SKIN_ASSETS: frozenset[str] = frozenset({
+    "manifest.json",
+    "backdrop.png",
+    "sidebar.png",
+    "header.png",
+    "preview.png",
+})
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_THEMES_MIGRATED = False
+
+
 def get_themes_dir() -> Path:
-    d = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "Palace" / "themes"
+    """Return %LOCALAPPDATA%\\Fairybread\\themes, non-destructively migrating any legacy Palace/themes once."""
+    global _THEMES_MIGRATED
+    local_root = Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
+    d = local_root / "Fairybread" / "themes"
     d.mkdir(parents=True, exist_ok=True)
+    if not _THEMES_MIGRATED:
+        _THEMES_MIGRATED = True
+        legacy_dir = local_root / "Palace" / "themes"
+        if legacy_dir.is_dir() and legacy_dir.resolve() != d.resolve():
+            try:
+                for item in legacy_dir.iterdir():
+                    dst = d / item.name
+                    if not dst.exists():
+                        if item.is_file():
+                            shutil.copy2(item, dst)
+                        elif item.is_dir():
+                            shutil.copytree(item, dst, dirs_exist_ok=True)
+            except Exception:
+                pass
     return d
+
+
+def _sanitize_skin_font(raw_font: Any, default_font: str = "Segoe UI Variable") -> str:
+    clean = str(raw_font or "").strip().strip('"').strip("'")
+    if clean in _SAFE_SKIN_FONTS:
+        return clean
+    return default_font
+
+
+def install_fbskin_package(fbskin_path: str | Path) -> tuple[bool, str, str]:
+    """Validate and atomically install a safe declarative .fbskin (.zip) bundle into Fairybread/themes.
+
+    Returns (ok, skin_id, status_message). Zero executable code or raw CSS is ever accepted.
+    """
+    import zipfile as _zf
+    src = Path(fbskin_path)
+    if not src.is_file():
+        return False, "", f"Skin file not found: {src}"
+    if src.suffix.lower() != ".fbskin":
+        return False, "", "Only .fbskin packages can be installed here."
+    try:
+        if src.stat().st_size > 25 * 1024 * 1024:
+            return False, "", "Skin archive exceeds 25 MB compressed limit."
+    except OSError as exc:
+        return False, "", str(exc)
+
+    try:
+        with _zf.ZipFile(src, "r") as zf:
+            infos = zf.infolist()
+            if not infos or len(infos) > 12:
+                return False, "", "Invalid .fbskin archive: must contain 1-12 top-level files."
+            total_uncomp = 0
+            extracted_bytes: dict[str, bytes] = {}
+            for info in infos:
+                name = info.filename
+                if info.is_dir():
+                    return False, "", f"Nested directories are not allowed in .fbskin ({name})."
+                if "/" in name or "\\" in name or ".." in name or ":" in name or name.startswith("."):
+                    return False, "", f"Rejected unsafe archive path: {name}"
+                # Reject Unix symlinks if present
+                if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                    return False, "", f"Symlinks are not allowed in .fbskin ({name})."
+                if name not in _SAFE_SKIN_ASSETS:
+                    return False, "", f"Disallowed file inside .fbskin: {name}"
+                total_uncomp += int(info.file_size or 0)
+                if total_uncomp > 35 * 1024 * 1024:
+                    return False, "", "Skin archive exceeds 35 MB uncompressed limit."
+                raw_b = zf.read(info)
+                if len(raw_b) > 20 * 1024 * 1024:
+                    return False, "", f"Asset {name} exceeds 20 MB limit."
+                extracted_bytes[name] = raw_b
+    except _zf.BadZipFile:
+        return False, "", "Corrupt or invalid .fbskin archive."
+    except Exception as exc:
+        return False, "", f"Failed to read .fbskin archive: {exc}"
+
+    if "manifest.json" not in extracted_bytes:
+        return False, "", "Missing manifest.json inside .fbskin package."
+
+    try:
+        manifest = json.loads(extracted_bytes["manifest.json"].decode("utf-8"))
+    except Exception as exc:
+        return False, "", f"Invalid manifest.json: {exc}"
+    if not isinstance(manifest, dict):
+        return False, "", "manifest.json must be a JSON object."
+
+    raw_id = str(manifest.get("id") or src.stem).strip().lower()
+    skin_id = re.sub(r"[^a-z0-9_]+", "_", raw_id).strip("_")
+    skin_name = str(manifest.get("name") or "").strip()[:80]
+    if not skin_id or not skin_name:
+        return False, "", "manifest.json must include non-empty 'id' and 'name'."
+
+    color_keys = (
+        "bg_main", "bg_sidebar", "bg_card", "bg_hover", "border",
+        "text_primary", "text_secondary", "text_muted",
+        "send_bg", "send_fg", "user_bubble_bg", "user_bubble_border", "user_bubble_text",
+    )
+    if not _HEX_COLOR_RE.match(str(manifest.get("bg_main") or "")):
+        return False, "", "manifest.json must include a valid hex color for 'bg_main'."
+
+    clean_theme: dict[str, Any] = dict(BUILTIN_THEMES["dark"])
+    clean_theme["id"] = skin_id
+    clean_theme["name"] = skin_name
+    clean_theme["author"] = str(manifest.get("author") or "Community").strip()[:64]
+    clean_theme["description"] = str(manifest.get("description") or "").strip()[:240]
+    for ck in color_keys:
+        if ck in manifest:
+            cv = str(manifest.get(ck) or "").strip()
+            if not _HEX_COLOR_RE.match(cv):
+                return False, "", f"Invalid hex color for '{ck}': {cv}"
+            clean_theme[ck] = cv
+
+    skin_mode = str(manifest.get("skin_mode") or "subtle").strip().lower()
+    clean_theme["skin_mode"] = skin_mode if skin_mode in {"subtle", "transformed"} else "subtle"
+    btn_style = str(manifest.get("button_style") or "modern").strip().lower()
+    clean_theme["button_style"] = btn_style if btn_style in {"modern", "beveled_3d", "sharp_angular", "pill", "glass", "neon"} else "modern"
+    bdr_style = str(manifest.get("border_style") or "clean").strip().lower()
+    clean_theme["border_style"] = bdr_style if bdr_style in {"clean", "hud_double", "bevel_plate", "glow"} else "clean"
+    chat_style = str(manifest.get("chat_style") or "bubbles").strip().lower()
+    clean_theme["chat_style"] = chat_style if chat_style in {"bubbles", "terminal", "lcd_readout", "glass_cards"} else "bubbles"
+    comp_shape = str(manifest.get("composer_shape") or "rounded").strip().lower()
+    clean_theme["composer_shape"] = comp_shape if comp_shape in {"rounded", "chamfered_console", "angular_bevel", "hud_bracket", "winamp_deck"} else "rounded"
+    sh_style = str(manifest.get("shadow_style") or "none").strip().lower()
+    clean_theme["shadow_style"] = sh_style if sh_style in {"none", "drop", "neon_glow", "conduit_glow"} else "none"
+    sh_col = str(manifest.get("shadow_color") or "").strip()
+    clean_theme["shadow_color"] = sh_col if _HEX_COLOR_RE.match(sh_col) else clean_theme.get("send_bg", "#00c795")
+    try:
+        clean_theme["shadow_blur"] = max(0, min(36, int(manifest.get("shadow_blur", 18))))
+    except (TypeError, ValueError):
+        clean_theme["shadow_blur"] = 18
+    lay_mode = str(manifest.get("layout_mode") or "sidebar_left").strip().lower()
+    clean_theme["layout_mode"] = lay_mode if lay_mode in {"sidebar_left", "sidebar_right", "compact_rail"} else "sidebar_left"
+    clean_theme["full_window_canvas"] = bool(manifest.get("full_window_canvas", True))
+    clean_theme["uppercase_chrome"] = bool(manifest.get("uppercase_chrome", False))
+    try:
+        clean_theme["info_area_dim"] = max(0, min(95, int(manifest.get("info_area_dim", 42))))
+    except (TypeError, ValueError):
+        clean_theme["info_area_dim"] = 42
+    try:
+        clean_theme["sidebar_dim"] = max(0, min(95, int(manifest.get("sidebar_dim", clean_theme["info_area_dim"]))))
+    except (TypeError, ValueError):
+        clean_theme["sidebar_dim"] = clean_theme["info_area_dim"]
+    try:
+        clean_theme["work_area_dim"] = max(0, min(95, int(manifest.get("work_area_dim", 18))))
+    except (TypeError, ValueError):
+        clean_theme["work_area_dim"] = 18
+    try:
+        clean_theme["frame_washout"] = max(10, min(90, int(manifest.get("frame_washout", 28))))
+    except (TypeError, ValueError):
+        clean_theme["frame_washout"] = 28
+    clean_theme["disable_backdrop"] = bool(manifest.get("disable_backdrop", False))
+    for _rk, _rdef in (("chat_radius", 10), ("composer_radius", 12), ("bubble_radius", 12)):
+        try:
+            clean_theme[_rk] = max(0, min(24, int(manifest.get(_rk, _rdef))))
+        except (TypeError, ValueError):
+            clean_theme[_rk] = _rdef
+    cb_style = str(manifest.get("chat_border_style") or "subtle").strip().lower()
+    clean_theme["chat_border_style"] = cb_style if cb_style in {"subtle", "solid", "double", "bevel", "glow", "none"} else "subtle"
+    try:
+        clean_theme["button_radius"] = max(0, min(20, int(manifest.get("button_radius", 6))))
+    except (TypeError, ValueError):
+        clean_theme["button_radius"] = 6
+    try:
+        clean_theme["backdrop_wash"] = max(0, min(95, int(manifest.get("backdrop_wash", 72))))
+    except (TypeError, ValueError):
+        clean_theme["backdrop_wash"] = 72
+    clean_theme["font_main"] = _sanitize_skin_font(manifest.get("font_main"), "Segoe UI Variable")
+    clean_theme["font_accent"] = _sanitize_skin_font(manifest.get("font_accent"), "Segoe UI Variable")
+    clean_theme["sprinkles"] = bool(manifest.get("sprinkles", False))
+
+    # Validate EVERY raster image in memory via QImage BEFORE writing anything to disk
+    valid_images: dict[str, bytes] = {}
+    for asset_name, raw_b in extracted_bytes.items():
+        if asset_name == "manifest.json":
+            continue
+        qimg = QImage()
+        if not qimg.loadFromData(raw_b) or qimg.isNull():
+            return False, "", f"Corrupt or unreadable image asset: {asset_name}"
+        if qimg.width() > 4096 or qimg.height() > 4096:
+            return False, "", f"Image asset {asset_name} exceeds 4096x4096 max dimensions."
+        valid_images[asset_name] = raw_b
+
+    # Atomic installation into %LOCALAPPDATA%\Fairybread\themes\<skin_id>\
+    tdir = get_themes_dir()
+    skin_dir = tdir / skin_id
+    tmp_dir = tdir / f".tmp_{skin_id}_{int(time.time() * 1000)}"
+    try:
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        for asset_name, raw_b in valid_images.items():
+            (tmp_dir / asset_name).write_bytes(raw_b)
+        if "backdrop.png" in valid_images:
+            clean_theme["backdrop_image_path"] = str((skin_dir / "backdrop.png").resolve())
+        (tmp_dir / "manifest.json").write_text(json.dumps(clean_theme, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if skin_dir.exists():
+            shutil.rmtree(skin_dir, ignore_errors=True)
+        tmp_dir.replace(skin_dir)
+        json_fp = tdir / f"{skin_id}.json"
+        tmp_json = tdir / f".{skin_id}.json.tmp"
+        tmp_json.write_text(json.dumps(clean_theme, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp_json.replace(json_fp)
+    except Exception as exc:
+        if tmp_dir.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        return False, "", f"Failed to write installed skin: {exc}"
+
+    with _THEME_CACHE_LOCK:
+        _THEME_DICT_CACHE.clear()
+        _THEME_ART_QIMAGE_CACHE.clear()
+    return True, skin_id, f"Installed skin '{skin_name}' into {skin_dir}"
+
+
+def save_theme_overrides(theme_id: str, updates: dict[str, Any]) -> dict[str, Any]:
+    """Persist per-theme visual overrides (dimming, disable_backdrop, corner radii) inside that theme's own .json."""
+    clean = (theme_id or "dark").strip().lower()
+    if clean == "system":
+        clean = "light" if _detect_windows_light_theme() else "dark"
+    tdir = ensure_builtin_theme_files()
+    current = load_theme_dict(clean)
+    merged = dict(current)
+    for k, v in (updates or {}).items():
+        if k in {"work_area_dim", "info_area_dim", "sidebar_dim", "frame_washout"}:
+            try:
+                merged[k] = max(0, min(95, int(v)))
+            except (TypeError, ValueError):
+                pass
+        elif k == "disable_backdrop":
+            merged[k] = bool(v)
+        elif k in {"chat_radius", "composer_radius", "button_radius", "bubble_radius"}:
+            try:
+                merged[k] = max(0, min(24, int(v)))
+            except (TypeError, ValueError):
+                pass
+        elif k in {"composer_shape", "button_style", "border_style", "chat_border_style", "shadow_style", "layout_mode"}:
+            merged[k] = str(v or "").strip().lower()
+        elif k == "shadow_color" and _HEX_COLOR_RE.match(str(v or "").strip()):
+            merged[k] = str(v).strip()
+        elif k == "shadow_blur":
+            try:
+                merged[k] = max(0, min(36, int(v)))
+            except (TypeError, ValueError):
+                pass
+        elif k == "uppercase_chrome":
+            merged[k] = bool(v)
+    fp = tdir / f"{clean}.json"
+    tmp_fp = tdir / f".{clean}.json.tmp"
+    tmp_fp.write_text(json.dumps(merged, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp_fp.replace(fp)
+    with _THEME_CACHE_LOCK:
+        _THEME_DICT_CACHE.clear()
+    return load_theme_dict(clean)
 
 
 def ensure_builtin_theme_files() -> Path:
@@ -4620,9 +4891,127 @@ def build_theme_stylesheet(theme_id: str = "dark") -> str:
     txt_muted = t["text_muted"]
     send_bg = t["send_bg"]
     send_fg = t["send_fg"]
+    font_main = _sanitize_skin_font(t.get("font_main"), "Segoe UI Variable")
+    font_accent = _sanitize_skin_font(t.get("font_accent"), font_main)
+    btn_style = str(t.get("button_style") or "modern").strip().lower()
+    bdr_style = str(t.get("border_style") or "clean").strip().lower()
+    try:
+        btn_rad = max(0, min(20, int(t.get("button_radius", 6))))
+    except (TypeError, ValueError):
+        btn_rad = 6
+    if btn_style == "beveled_3d":
+        btn_qss = (
+            f'QPushButton {{ background: {bg_card}; border-top: 2px solid {send_bg}; border-left: 2px solid {send_bg}; '
+            f'border-right: 2px solid #05080b; border-bottom: 2px solid #05080b; border-radius: {btn_rad}px; '
+            f'padding: 5px 10px; color: {txt}; font-family: "{font_accent}", "{font_main}"; font-weight: 700; }}\n'
+            f'QPushButton:hover {{ background: {bg_hover}; border-top-color: {txt}; border-left-color: {txt}; }}'
+        )
+    elif btn_style == "sharp_angular":
+        btn_qss = (
+            f'QPushButton {{ background: {bg_card}; border: 1.5px solid {border}; border-radius: 0px; '
+            f'padding: 5px 10px; color: {txt}; font-family: "{font_accent}", "{font_main}"; font-weight: 600; }}\n'
+            f'QPushButton:hover {{ background: {bg_hover}; border-color: {send_bg}; }}'
+        )
+    elif btn_style == "glass":
+        btn_qss = (
+            f'QPushButton {{ background: {bg_card}; border: 1px solid {border}; border-radius: {max(8, btn_rad)}px; '
+            f'padding: 5px 11px; color: {txt}; }}\n'
+            f'QPushButton:hover {{ background: {bg_hover}; border-color: {send_bg}; }}'
+        )
+    elif btn_style == "neon":
+        btn_qss = (
+            f'QPushButton {{ background: {bg_main}; border: 1.5px solid {send_bg}; border-radius: {btn_rad}px; '
+            f'padding: 5px 10px; color: {txt}; font-family: "{font_accent}", "{font_main}"; }}\n'
+            f'QPushButton:hover {{ background: {bg_hover}; border-color: {txt}; }}'
+        )
+    elif btn_style == "pill":
+        btn_qss = (
+            f'QPushButton {{ background: {bg_card}; border: 1px solid {border}; border-radius: 14px; '
+            f'padding: 5px 12px; color: {txt_sec}; }}\n'
+            f'QPushButton:hover {{ background: {bg_hover}; color: {txt}; }}'
+        )
+    else:
+        btn_qss = (
+            f'QPushButton {{ background: {bg_card}; border: 1px solid {border}; border-radius: {btn_rad}px; '
+            f'padding: 5px 10px; color: {txt_sec}; }}\n'
+            f'QPushButton:hover {{ background: {bg_hover}; color: {txt}; }}'
+        )
+    if bdr_style == "hud_double":
+        frame_bdr = f"2px double {send_bg}"
+        frame_rad = "0px"
+    elif bdr_style == "bevel_plate":
+        frame_bdr = f"2px outset {border}"
+        frame_rad = "2px"
+    elif bdr_style == "glow":
+        frame_bdr = f"1.5px solid {send_bg}"
+        frame_rad = "12px"
+    else:
+        frame_bdr = f"1px solid {border}"
+        frame_rad = "12px"
+
+    comp_shape = str(t.get("composer_shape") or "rounded").strip().lower()
+    comp_rad = max(0, min(24, int(t.get("composer_radius", 12) or 12)))
+    chat_rad = max(0, min(24, int(t.get("chat_radius", 10) or 10)))
+    chat_bdr_style = str(t.get("chat_border_style") or "subtle").strip().lower()
+    if chat_bdr_style == "double":
+        chat_border_css = f"2px double {send_bg}"
+    elif chat_bdr_style == "bevel":
+        chat_border_css = f"2px outset {border}"
+    elif chat_bdr_style == "glow":
+        chat_border_css = f"1.5px solid {send_bg}"
+    elif chat_bdr_style == "none":
+        chat_border_css = "none"
+    else:
+        chat_border_css = f"1px solid {border}"
+
+    if comp_shape == "chamfered_console":
+        comp_css = (
+            f"background: {bg_card}; border-top: 2px solid {send_bg}; border-bottom: 2px solid {send_bg}; "
+            f"border-left: 4px solid {send_bg}; border-right: 4px solid {border}; border-radius: 0px;"
+        )
+        send_rad = "2px"
+    elif comp_shape == "angular_bevel":
+        comp_css = (
+            f"background: {bg_card}; border-top: 2px solid {send_bg}; border-left: 2px solid {border}; "
+            f"border-right: 3px solid #04080a; border-bottom: 3px solid #04080a; "
+            f"border-top-left-radius: 14px; border-bottom-right-radius: 14px; border-top-right-radius: 0px; border-bottom-left-radius: 0px;"
+        )
+        send_rad = "3px"
+    elif comp_shape == "hud_bracket":
+        comp_css = (
+            f"background: {bg_card}; border: 2px double {send_bg}; border-radius: 0px;"
+        )
+        send_rad = "0px"
+    elif comp_shape == "winamp_deck":
+        comp_css = (
+            f"background: {bg_card}; border: 2px ridge {border}; border-radius: 3px;"
+        )
+        send_rad = "4px"
+    else:
+        comp_css = f"background: {bg_card}; border: {frame_bdr}; border-radius: {comp_rad}px;"
+        send_rad = "15px"
+
+    backdrop_disabled = bool(t.get("disable_backdrop", False))
+    has_full_canvas = not backdrop_disabled
+    r_m, g_m, b_m = _parse_rgb_hex(bg_main)
+    r_s, g_s, b_s = _parse_rgb_hex(bg_side)
+    r_c, g_c, b_c = _parse_rgb_hex(bg_card)
+    info_a = round(max(0.0, min(0.95, int(t.get("info_area_dim", 42)) / 100.0)), 2)
+    side_a = round(max(0.0, min(0.95, int(t.get("sidebar_dim", t.get("info_area_dim", 42))) / 100.0)), 2)
+    work_a = round(max(0.0, min(0.95, int(t.get("work_area_dim", 22)) / 100.0)), 2)
+    comp_a = round(min(0.92, work_a + 0.36), 2)
+    if has_full_canvas:
+        chat_panel_bg = "transparent"
+        chat_view_bg = f"rgba({r_m}, {g_m}, {b_m}, {work_a})"
+        sidebar_bg = f"rgba({r_m}, {g_m}, {b_m}, {side_a})"
+        comp_css = comp_css.replace(f"background: {bg_card};", f"background: rgba({r_c}, {g_c}, {b_c}, {comp_a});")
+    else:
+        chat_panel_bg = bg_main
+        chat_view_bg = bg_main
+        sidebar_bg = bg_side
     chk_qss = build_checkbox_qss(send_bg, bg_card, border, bg_main)
     return f"""
-QMainWindow {{ background: {bg_main}; color: {txt}; font-family: "Segoe UI Variable", "Segoe UI"; font-size: 13px; }}
+QMainWindow {{ background: {bg_main}; color: {txt}; font-family: "{font_main}", "Segoe UI"; font-size: 13px; }}
 QDialog, QDialog QLabel, QDialog QCheckBox, QDialog QPushButton, QDialog QComboBox, QDialog QLineEdit, QDialog QSpinBox, QDialog QTextEdit, QDialog QListWidget#sidebarList {{ background: transparent; color: {txt}; font-family: "Segoe UI Variable Text", "Inter", "Aptos", "Segoe UI", sans-serif; font-size: 11.5px; }}
 QDialog {{ background: {bg_main}; color: {txt}; }}
 QDialog QScrollArea, QDialog QScrollArea > QWidget, QDialog QScrollArea > QWidget > QWidget, QDialog QStackedWidget {{ background: {bg_main}; color: {txt}; border: none; }}
@@ -4635,8 +5024,8 @@ QMenuBar::item:selected {{ background: {bg_card}; }}
 QMenu {{ background: {bg_card}; color: {txt}; border: 1px solid {border}; padding: 4px; border-radius: 8px; }}
 QMenu::item {{ padding: 6px 12px; border-radius: 5px; }}
 QMenu::item:selected {{ background: {bg_hover}; }}
-QWidget#sidebar {{ background: {bg_side}; border-right: 1px solid {border}; }}
-QWidget#chatPanel {{ background: {bg_main}; }}
+QWidget#sidebar {{ background: {sidebar_bg}; border-right: 1px solid {border}; }}
+QWidget#chatPanel {{ background: {chat_panel_bg}; }}
 QFrame#memoryPanel {{ background: {bg_side}; border-left: 1px solid {border}; }}
 QFrame#loadedAIsBar {{ background: transparent; border: none; border-bottom: 1px solid {border}; border-radius: 0px; }}
 QFrame#agentWorkbenchBar {{ background: transparent; border: none; }}
@@ -4657,8 +5046,8 @@ QDialog QListWidget#sidebarList {{ background: {bg_side}; border: 1px solid {bor
 QListWidget#sidebarList::item:hover {{ background: {bg_hover}; }}
 QListWidget#pinnedList::item:selected, QListWidget#sidebarList::item:selected {{ background: {bg_card}; color: {txt}; font-weight: 600; }}
 QDialog QListWidget#sidebarList::item:selected {{ background: #0078d4; color: #ffffff; font-weight: 600; border-radius: 2px; }}
-QTextBrowser#chatView {{ background: {bg_main}; color: {txt}; border: none; padding: 4px 0px; font-size: 13px; }}
-QFrame#composerCard {{ background: {bg_card}; border: 1px solid {border}; border-radius: 12px; }}
+QTextBrowser#chatView {{ background: {chat_view_bg}; color: {txt}; border: {chat_border_css}; border-radius: {chat_rad}px; padding: 16px 22px; font-size: 13px; }}
+QFrame#composerCard {{ {comp_css} }}
 QTextEdit#composerInput {{ background: transparent; border: none; color: {txt}; font-size: 13px; padding: 2px; }}
 QListWidget#attachmentList {{ background: {bg_side}; border: 1px solid {border}; border-radius: 6px; padding: 4px; }}
 QLineEdit, QComboBox, QListWidget, QTextBrowser, QTextEdit {{ background: {bg_card}; border: 1px solid {border}; border-radius: 4px; padding: 4px 8px; color: {txt}; selection-background-color: #0078d4; selection-color: #ffffff; }}
@@ -4681,8 +5070,7 @@ QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ width: 0px; height: 0px; border-
 QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ width: 0px; height: 0px; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid {txt}; }}
 QComboBox QAbstractItemView {{ background: {bg_card}; color: {txt}; border: 1px solid {border}; selection-background-color: #1f4b8e; selection-color: #ffffff; padding: 4px; outline: none; }}
 QComboBox QAbstractItemView::item {{ min-height: 26px; padding: 4px 10px; }}
-QPushButton {{ background: {bg_card}; border: 1px solid {border}; border-radius: 6px; padding: 5px 10px; color: {txt_sec}; }}
-QPushButton:hover {{ background: {bg_hover}; color: {txt}; }}
+{btn_qss}
 QPushButton#newConvoButton {{ background: {bg_card}; border: 1px solid {border}; border-radius: 8px; padding: 8px 12px; text-align: left; font-weight: 600; color: {txt}; }}
 QPushButton#newConvoButton:hover {{ background: {bg_hover}; }}
 QPushButton#settingsButton {{ background: transparent; border: none; text-align: left; color: {txt_muted}; padding: 7px 6px; border-radius: 6px; }}
@@ -4693,7 +5081,7 @@ QPushButton#plusAttachButton {{ background: transparent; border: none; color: {t
 QPushButton#plusAttachButton:hover {{ background: {bg_hover}; color: {txt}; }}
 QPushButton#aiPillButton {{ background: {bg_card}; border: 1px solid {border}; border-radius: 8px; padding: 4px 10px; font-size: 12px; font-weight: 600; color: {txt_sec}; }}
 QPushButton#aiPillButton:hover {{ background: {bg_hover}; color: {txt}; }}
-QPushButton#sendButton {{ background: {send_bg}; color: {send_fg}; font-size: 14px; font-weight: 700; border: none; border-radius: 15px; padding: 0px; }}
+QPushButton#sendButton {{ background: {send_bg}; color: {send_fg}; font-size: 14px; font-weight: 700; border: none; border-radius: {send_rad}; padding: 0px; }}
 QPushButton#sendButton:hover {{ opacity: 0.92; }}
 QPushButton#sendButton:disabled {{ background: {border}; color: {txt_muted}; }}
 QCheckBox {{ color: {txt_sec}; font-size: 12px; spacing: 6px; }}
@@ -4715,6 +5103,26 @@ def render_theme_ambient_qimage(theme_id: str = "dark", width: int = 1280, heigh
     tid = (theme_id or "dark").strip().lower()
     if tid == "system":
         tid = "light" if _detect_windows_light_theme() else "dark"
+
+    # 1. Check custom installed .fbskin backdrop artwork first
+    try:
+        t_cfg = load_theme_dict(tid)
+        custom_art_str = str(t_cfg.get("backdrop_image_path") or "").strip()
+        if custom_art_str:
+            custom_art_p = Path(custom_art_str)
+            if custom_art_p.is_file():
+                cache_k = f"fbskin:{custom_art_p}:{custom_art_p.stat().st_mtime_ns}"
+                with _THEME_CACHE_LOCK:
+                    cached_c = _THEME_ART_QIMAGE_CACHE.get(cache_k)
+                if cached_c is not None and not cached_c.isNull():
+                    return cached_c
+                loaded_c = QImage(str(custom_art_p))
+                if not loaded_c.isNull():
+                    with _THEME_CACHE_LOCK:
+                        _THEME_ART_QIMAGE_CACHE[cache_k] = loaded_c
+                    return loaded_c
+    except Exception:
+        pass
 
     rel_asset = PICTURE_BACKED_THEMES.get(tid)
     if rel_asset:
@@ -4845,9 +5253,10 @@ def bake_washed_backdrop_pixmap(
         sy = max(0, (scaled.height() - ph) // 2)
         painter = QPainter(pix)
         painter.drawImage(0, 0, scaled, sx, sy, pw, ph)
-        wash_alpha = max(0.60, min(0.96, float(washout_pct) / 100.0))
-        overlay = QColor(base_col.red(), base_col.green(), base_col.blue(), int(round(wash_alpha * 255)))
-        painter.fillRect(0, 0, pw, ph, overlay)
+        wash_alpha = max(0.0, min(0.95, float(washout_pct) / 100.0))
+        if wash_alpha > 0.0:
+            overlay = QColor(base_col.red(), base_col.green(), base_col.blue(), int(round(wash_alpha * 255)))
+            painter.fillRect(0, 0, pw, ph, overlay)
         painter.end()
     pix.setDevicePixelRatio(eff_dpr)
     return pix

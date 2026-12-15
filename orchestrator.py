@@ -20,6 +20,7 @@ from palace_config import (
     build_project_folder_context,
     format_democratic_roster,
     get_live_version_verification_info,
+    get_model_context_window,
 )
 from provider_result import ProviderResult
 from synthesizer import (
@@ -1465,10 +1466,15 @@ _IDLE_PATCH_HEADER_RE = re.compile(
     r'\[IDLE_PATCH\s+file="(?P<file>[^"]+)"(?:\s+(?:summary|title)="(?P<summary>[^"]*)")?[^\]]*\]',
     re.IGNORECASE,
 )
-_IDLE_PATCH_HUNK_RE = re.compile(
-    r'<<<TARGET[ \t]*\r?\n(?P<target>.*?)\r?\n?===REPLACE[ \t]*\r?\n(?P<replacement>.*?)\r?\n>>>',
-    re.IGNORECASE | re.DOTALL,
-)
+try:
+    from idle_service import _IDLE_HUNK_PATTERN as _IDLE_PATCH_HUNK_RE
+except Exception:
+    _IDLE_PATCH_HUNK_RE = re.compile(
+        r'(?m)^[ \t]*<<<TARGET[ \t]*\r?\n(?P<target>.*?)\r?\n'
+        r'^[ \t]*===(?:REPLACE)?[ \t]*\r?\n(?P<replacement>.*?)\r?\n'
+        r'^[ \t]*>>>+[ \t]*(?=\r?$)',
+        re.IGNORECASE | re.DOTALL,
+    )
 _IDLE_PATCH_CLOSE_RE = re.compile(r'\[/IDLE_PATCH\]', re.IGNORECASE)
 _PATCH_REVIEW_TAG_RE = re.compile(r'\[PATCH_REVIEW(?P<attrs>[^\]]*)\]', re.IGNORECASE)
 
@@ -2651,6 +2657,28 @@ Instructions:
                 )
 
         effective_question = cleaned_q or question
+        if re.match(r"^\s*(?:help\s+(?:me\s+)?(?:with\s+)?(?:drawing|creating|generating)\s+pictures?|how\s+(?:do\s+i|to)\s+draw\s+pictures?|drawing\s+pictures?\s+help|image\s+prompt(?:ing)?\s+(?:help|guide))\s*[?.!]*\s*$", effective_question or "", re.IGNORECASE):
+            _draw_help_md = (
+                "### 🎨 Drawing Pictures in Fairybread — Prompting Guide\n\n"
+                "**The 5-Part Formula** *(works across Sunburst, Nano Banana, Grok, Flux & Midjourney)*:\n"
+                "1. **Subject & Scale:** What is the subject and how much of the frame should it fill? *(e.g. 'One red garden rose filling the lower-right quarter of the frame')*\n"
+                "2. **Setting & Depth:** Foreground, midground, background *(e.g. 'in a real rose garden, soft trees and misty distant hills behind')*\n"
+                "3. **Lighting & Time of Day:** Direction + mood *(e.g. 'low golden early-morning side sunlight, soft natural shadows')*\n"
+                "4. **Camera / Medium:** Real lens or art style *(e.g. 'candid 85mm DSLR photograph, f/2.8 shallow depth of field, natural film grain' OR 'clean flat vector logo')*\n"
+                "5. **Restraint (What to Avoid):** Stop over-cooked AI clichés *(e.g. 'barely-there micro-mist on petals — NO large glass water beads, NO oversaturated HDR')*\n\n"
+                "**Quick Copy-Paste Templates:**\n"
+                "- **True Photorealism:** *\"Candid 85mm photograph of [subject], natural morning light, subtle organic imperfections, authentic shallow depth of field, natural color grading, no plastic sheen or heavy HDR.\"*\n"
+                "- **Banners & Covers:** *\"16:9 widescreen banner of [subject], clean quiet negative space on the left for text, balanced studio lighting.\"* *(Also supports `youtube_banner`, `facebook_cover`, `8x10`.)*\n"
+                "- **Logos & Icons:** *\"Minimalist flat vector emblem of [concept], 2–3 bold colors, clean geometric silhouette on a solid dark background.\"*\n"
+                "- **Refining / Editing:** Reply naturally right after any rendered image *(e.g. 'Remove the heavy water droplets and soften the sunlight')* — Fairybread locks onto your previous image automatically.\n\n"
+                "*(Tip: You can also open this guide anytime from **Help → 🎨 Drawing Pictures Guide…**, and switch between **1×** immediate flagship render and **3×** fast drafts using the pill in the composer.)*"
+            )
+            return PalaceRunResult(
+                question=question,
+                memory_context="",
+                provider_results={},
+                synthesis=SynthesisResult(text=_draw_help_md, succeeded=True, error=None),
+            )
         if approval_gated_request:
             effective_question += (
                 "\n\n[APPROVAL GATE ACTIVE — INSPECT & PROPOSE ONLY]:\n"
@@ -2660,7 +2688,13 @@ Instructions:
                 "and conclude with `⏸ [PAUSED — WAITING FOR USER INPUT: say \"proceed\" to apply]`."
             )
         if is_full_render and not (_NEGATED_DRAW_INTENT_RE.search(cleaned_q or "") or _EXPLICIT_NO_MEDIA_RE.search(cleaned_q or "")):
-            effective_question += "\n[IMAGE RENDER OVERRIDE: /fullrender requested — emit 1 finished full-resolution quality=\"high\" image instead of 3 small drafts.]"
+            effective_question += (
+                "\n[IMAGE RENDER OVERRIDE: /fullrender requested — emit 1 finished full-resolution quality=\"high\" image instead of 3 small drafts.\n"
+                "PHOTOREALISM & RESTRAINT RULE: Honor subtle qualifiers literally (e.g. 'lite dew' / 'subtle' = barely-visible micro-moisture sheen on a few edges, "
+                "explicitly avoiding oversized beaded glass droplets or heavy water blobs). For realistic/lifelike photos, use real camera cues "
+                "(e.g. candid 50mm/85mm DSLR photo, natural lighting, authentic depth of field, organic texture) and NEVER inject CGI/stock-photo clichés "
+                "like 'hyper-detailed 8k', 'ultra-realistic', 'oversaturated HDR', or exaggerated glowing water beads.]"
+            )
         if is_autopatch:
             max_rounds = max(2, max_rounds)
             if cleaned_q.strip().lower() in {
@@ -3449,7 +3483,11 @@ Instructions:
                 if ai_intent.get("draft_preference") == "final" and not is_full_render and not _is_negated_media:
                     is_full_render = True
                     if "[IMAGE RENDER OVERRIDE:" not in effective_question:
-                        effective_question += "\n[IMAGE RENDER OVERRIDE: /fullrender requested — emit 1 finished full-resolution quality=\"high\" image instead of 3 small drafts.]"
+                        effective_question += (
+                            "\n[IMAGE RENDER OVERRIDE: /fullrender requested — emit 1 finished full-resolution quality=\"high\" image instead of 3 small drafts.\n"
+                            "PHOTOREALISM & RESTRAINT RULE: Honor subtle qualifiers literally (e.g. 'lite dew' = barely-visible micro-mist sheen, NO giant CGI water beads). "
+                            "Use natural camera/lens photography cues and avoid stock-photo '8k hyper-detailed HDR' clichés.]"
+                        )
                 _ai_sz = str(ai_intent.get("target_size") or "").strip()
                 if _ai_sz and not _extract_requested_image_size(q_no_att):
                     extra_blocks.append(f"[TARGET IMAGE SIZE: {_ai_sz}]")
@@ -3661,6 +3699,26 @@ Instructions:
                 _skills_blk = build_active_skills_prompt_block(effective_question, max_matched=2)
                 if _skills_blk:
                     p_parts.insert(0, _skills_blk)
+            except Exception:
+                pass
+            try:
+                from palace_config import get_appdata_root
+                _md_sections: list[str] = []
+                _global_md = Path(get_appdata_root()) / "FAIRYBREAD.md"
+                if _global_md.is_file():
+                    _g_txt = _global_md.read_text(encoding="utf-8-sig", errors="replace").strip()
+                    if _g_txt:
+                        _md_sections.append(f"### Global Rules ({_global_md})\n{_g_txt[:4500]}")
+                _att_dir_raw = str(getattr(self, "attached_folder", "") or "").strip()
+                if _att_dir_raw:
+                    _proj_md = Path(_att_dir_raw) / "FAIRYBREAD.md"
+                    if _proj_md.is_file() and _proj_md.resolve() != _global_md.resolve():
+                        _p_txt = _proj_md.read_text(encoding="utf-8-sig", errors="replace").strip()
+                        if _p_txt:
+                            _md_sections.append(f"### Project Rules ({_proj_md})\n{_p_txt[:2500]}")
+                if _md_sections:
+                    _fb_md_blk = "[PERSISTENT RULES (FAIRYBREAD.md — ALWAYS FOLLOW)]:\n" + "\n\n".join(_md_sections)
+                    p_parts.insert(0, _fb_md_blk[:6200])
             except Exception:
                 pass
             if _saved_nl_names:
@@ -4630,6 +4688,14 @@ Instructions:
             return "I checked internally, though I couldn't complete a full summary on that step. Please try rephrasing what you'd like me to do."
 
         shared_evidence_locker: list[str] = []
+        try:
+            if re.search(r"\b(bug|bugs|audit|inspect|patch|autopatch|regression|broken|unapplied)\b", cleaned_q or "", re.IGNORECASE):
+                from memory_service import format_unapplied_patches_prompt_block as _fmt_up
+                _up_block = _fmt_up(limit=8)
+                if _up_block:
+                    shared_evidence_locker.append(_up_block)
+        except Exception:
+            pass
         _initial_live_file_hashes: dict[str, str] = {}
 
         def _record_evidence_file_hashes(entry: str) -> None:
@@ -4669,7 +4735,12 @@ Instructions:
             except Exception:
                 pass
 
-        def _format_shared_evidence_locker(items: list[str], max_chars: int = 56000) -> str:
+        def _format_shared_evidence_locker(
+            items: list[str],
+            max_chars: int = 56000,
+            *,
+            pinned_files: set[str] | None = None,
+        ) -> str:
             seen_headers: set[str] = set()
             unique_blocks: list[str] = []
             for raw_item in items:
@@ -4684,17 +4755,90 @@ Instructions:
                     if dedup_key not in seen_headers:
                         seen_headers.add(dedup_key)
                         unique_blocks.append(sb_clean)
+
             joined = "\n\n".join(unique_blocks)
             if len(joined) <= max_chars:
                 return joined
-            cut = joined.rfind("\n", 0, max_chars)
-            if cut < max_chars // 2:
-                cut = max_chars
-            return (
-                joined[:cut].rstrip()
-                + f"\n\n[SHARED EVIDENCE LOCKER BUDGET REACHED AT {max_chars:,} CHARS — "
-                "call [TOOL: read_source_file ...] for additional line ranges]"
+
+            def _block_filename(block: str) -> str:
+                header = "\n".join(block.splitlines()[:10])
+                match = re.search(r"([A-Za-z0-9_./\\-]+\.py)\b", header)
+                if not match:
+                    return ""
+                return Path(match.group(1).replace("\\", "/")).name.lower()
+
+            pinned_keys = {
+                Path(str(name).replace("\\", "/")).name.lower()
+                for name in (pinned_files or set())
+                if str(name).strip()
+            }
+
+            pinned: list[str] = []
+            optional_by_file: dict[str, list[str]] = {}
+            for idx, block in enumerate(unique_blocks):
+                filename = _block_filename(block)
+                if filename and filename in pinned_keys:
+                    pinned.append(block)
+                else:
+                    key = filename or f"(unidentified evidence {idx + 1})"
+                    optional_by_file.setdefault(key, []).append(block)
+
+            pinned_text = "\n\n".join(pinned)
+            if not optional_by_file:
+                return pinned_text
+
+            file_keys = list(optional_by_file)
+            reserve_per_file = 120
+            block_budget = max(
+                0,
+                max_chars
+                - len(pinned_text)
+                - (2 if pinned_text else 0)
+                - reserve_per_file * len(file_keys),
             )
+
+            output_parts: list[str] = [pinned_text] if pinned_text else []
+            indices = {key: 0 for key in file_keys}
+            included_chars = {key: 0 for key in file_keys}
+            deferred_file_sizes: dict[str, int] = {}
+
+            while block_budget > 0:
+                candidates = [
+                    (included_chars[key], key, indices[key])
+                    for key in file_keys
+                    if indices[key] < len(optional_by_file[key])
+                ]
+                if not candidates:
+                    break
+                candidates.sort(key=lambda item: (item[0], file_keys.index(item[1])))
+                _, key, idx = candidates[0]
+                block = optional_by_file[key][idx]
+                needed = len(block) + (2 if output_parts else 0)
+                if needed <= block_budget:
+                    output_parts.append(block)
+                    block_budget -= needed
+                    included_chars[key] += len(block)
+                    indices[key] += 1
+                else:
+                    deferred_file_sizes[key] = deferred_file_sizes.get(key, 0) + len(block)
+                    indices[key] += 1
+
+            for key in file_keys:
+                for block in optional_by_file[key][indices[key]:]:
+                    deferred_file_sizes[key] = deferred_file_sizes.get(key, 0) + len(block)
+
+            if deferred_file_sizes:
+                output_parts.append(
+                    "[SHARED EVIDENCE LOCKER DEFERRED OPTIONAL BLOCKS: "
+                    + "; ".join(
+                        f"{key} ({chars:,} chars omitted)"
+                        for key, chars in deferred_file_sizes.items()
+                        if chars > 0
+                    )
+                    + " — retrieve exact lines with [TOOL: read_source_file ...]]"
+                )
+
+            return "\n\n".join(part for part in output_parts if part)
 
         from concurrent.futures import ThreadPoolExecutor as _ToolFollowupPool
         if is_autopatch:
@@ -5638,9 +5782,65 @@ Instructions:
             )
             return "\n".join(lines_out)
 
+        _pinned_patch_files: set[str] = set()
+        if is_autopatch:
+            try:
+                for _ar in active_results.values():
+                    if _ar and _ar.succeeded and _ar.response is not None:
+                        for _ab in _extract_structured_patch_blocks(_ar.response.text or ""):
+                            _fk = str(_ab.get("file_key") or "").strip().lower()
+                            if _fk:
+                                _pinned_patch_files.add(Path(_fk.replace("\\", "/")).name.lower())
+            except Exception:
+                pass
+
         if shared_evidence_locker:
-            _locker_syn_cap = 32000 if is_autopatch else 56000
-            locker_syn = _format_shared_evidence_locker(shared_evidence_locker, max_chars=_locker_syn_cap)
+            _synth_provider = ""
+            _synth_model = ""
+            try:
+                _synth_obj = getattr(self, "synthesizer", None)
+                if _synth_obj is not None:
+                    _synth_provider = str(getattr(_synth_obj, "provider_name", "") or getattr(_synth_obj, "name", "") or "")
+                    _synth_model = str(getattr(_synth_obj, "model_name", "") or getattr(_synth_obj, "model", "") or "")
+            except Exception:
+                pass
+            if not _synth_provider:
+                try:
+                    _synth_provider = next(iter(active_results), "") or ""
+                except Exception:
+                    _synth_provider = ""
+            try:
+                _ctx_tokens = get_model_context_window(_synth_provider, _synth_model)
+            except Exception:
+                _ctx_tokens = 32_000
+
+            _tight = False
+            try:
+                _hr = locals().get("_health_reg")
+                if _hr is None:
+                    _hr = getattr(self, "_health_reg", None)
+                if _hr is not None and hasattr(_hr, "is_tightly_limited"):
+                    _tight = bool(_hr.is_tightly_limited(_synth_provider))
+            except Exception:
+                _tight = False
+
+            if _ctx_tokens >= 400_000:
+                _base_chars = 140_000 if is_autopatch else 80_000
+            elif _ctx_tokens >= 128_000:
+                _base_chars = 100_000 if is_autopatch else 60_000
+            elif _ctx_tokens >= 64_000:
+                _base_chars = 64_000 if is_autopatch else 40_000
+            else:
+                _base_chars = 40_000 if is_autopatch else 24_000
+            if _tight:
+                _base_chars = min(_base_chars, 24_000)
+            _locker_syn_cap = max(8_000, min(_base_chars, int(_ctx_tokens * 0.35 * 4)))
+
+            locker_syn = _format_shared_evidence_locker(
+                shared_evidence_locker,
+                max_chars=_locker_syn_cap,
+                pinned_files=_pinned_patch_files,
+            )
             synth_question += f"\n\n=== SHARED VERIFIED SOURCE CODE EVIDENCE LOCKER (Retrieved by Council Tools) ===\n{locker_syn}"
         if (is_technical_turn or is_autopatch or include_palace_code) and (
             len(active_results) >= 2 or shared_evidence_locker
@@ -6629,11 +6829,25 @@ Instructions:
                         and hasattr(_health_reg, "is_tightly_limited")
                         and _health_reg.is_tightly_limited(lead_coder)
                     )
-                    _locker_cap = 16_000 if _lead_tight else 36_000
-                    _ctx_cap = 16_000 if _lead_tight else 40_000
+                    try:
+                        _lc_ctx = get_model_context_window(lead_coder)
+                    except Exception:
+                        _lc_ctx = 32_000
+                    _locker_cap = max(8_000, min(140_000, int(_lc_ctx * 0.35 * 4)))
+                    if _lead_tight:
+                        _locker_cap = min(_locker_cap, 24_000)
+                    _ctx_cap = max(8_000, min(120_000, int(_lc_ctx * 0.30 * 4)))
+                    if _lead_tight:
+                        _ctx_cap = min(_ctx_cap, 24_000)
                     gathered_ctx = ""
                     if shared_evidence_locker:
-                        gathered_ctx += "=== SHARED SOURCE EVIDENCE LOCKER ===\n" + "\n\n".join(shared_evidence_locker)[:_locker_cap] + "\n\n"
+                        _pinned = set(locals().get("_pinned_patch_files", set()) or set())
+                        _locker_fmt = _format_shared_evidence_locker(
+                            shared_evidence_locker,
+                            max_chars=_locker_cap,
+                            pinned_files=_pinned,
+                        )
+                        gathered_ctx += "=== SHARED SOURCE EVIDENCE LOCKER ===\n" + _locker_fmt + "\n\n"
                     if session_context:
                         gathered_ctx += f"[RECENT SESSION CONTEXT]:\n{session_context[-4500:]}\n\n"
                     gathered_ctx += "\n\n".join(
@@ -6791,6 +7005,149 @@ Instructions:
                                     else:
                                         synthesis = SynthesisResult(text=cleaned_h, provider_name="palace", contributors=tuple(succeeded_initial))
 
+                # Multi-File Per-File Staged Transaction + Hunk Auto-Heal + Whole-Transaction Consensus:
+                # When a patch request targets 2+ allowlisted files and single-pass synthesis left files unapplied/truncated,
+                # iterate file-by-file into STAGING_DIR with targeted ±30-line mismatch retries, verify py_compile across
+                # the complete staged set, run 2-AI consensus on the unified diff, then atomically promote to LIVE_DIR.
+                if (
+                    not approval_gated_request
+                    and not _synthesis_paused_for_user
+                    and (is_autopatch or explicit_autopatch_requested)
+                    and succeeded_initial
+                ):
+                    try:
+                        from idle_service import (
+                            execute_all_code_tools_in_text as _exec_mf_tools,
+                            extract_patch_manifest_files as _extract_mf_files,
+                            promote_staged_files_to_live as _promote_mf_live,
+                            strip_unclosed_idle_patch_blocks as _strip_unclosed_mf,
+                        )
+                        _mf_manifest = _extract_mf_files(effective_question)
+                        if synthesis and synthesis.text and "[IDLE_PATCH" in synthesis.text.upper():
+                            _, _trunc_mf = _strip_unclosed_mf(synthesis.text)
+                            for _tf in _trunc_mf:
+                                _tf_norm = Path(_tf).name
+                                if _tf_norm and all(Path(m).name.lower() != _tf_norm.lower() for m in _mf_manifest):
+                                    _mf_manifest.append(_tf_norm)
+                        _applied_low = {Path(af).name.lower() for af in applied_files}
+                        _mf_missing = [f for f in _mf_manifest if Path(f).name.lower() not in _applied_low][:6]
+                        if (len(_mf_manifest) >= 2 or (synthesis and synthesis.text and "[IDLE_PATCH" in synthesis.text.upper())) and _mf_missing:
+                            _mf_pref = ["deepseek", "gemini", "openai", "mistral", "qwen", "groq", "cerebras", "cohere"]
+                            _mf_lead = next((c for c in _mf_pref if c in succeeded_initial), succeeded_initial[0])
+                            _mf_staged_files: list[str] = []
+                            _mf_staged_patch_texts: list[str] = []
+                            _mf_failed: list[str] = []
+                            for _mf_idx, _mf_file in enumerate(_mf_missing):
+                                _mf_diag = ""
+                                _mf_ok = False
+                                for _mf_attempt in range(3):
+                                    _mf_prompt = (
+                                        f"You are the Lead Coding Architect ({_mf_lead.upper()}) executing Step {_mf_idx + 1}/{len(_mf_missing)} "
+                                        f"of a multi-file staged patch transaction.\n"
+                                        f"TARGET FILE FOR THIS STEP ONLY: `{_mf_file}`\n"
+                                        f"ALL MANIFEST FILES: {', '.join(_mf_manifest)}\n\n"
+                                        f"OVERALL USER REQUEST:\n{effective_question}\n\n"
+                                    )
+                                    if _mf_diag:
+                                        _mf_prompt += (
+                                            f"[PRIOR HUNK MISMATCH / DIAGNOSTIC — USE EXACT ACTUAL LINES BELOW]:\n"
+                                            f"{_mf_diag[-12000:]}\n\n"
+                                        )
+                                    _mf_prompt += (
+                                        f"INSTRUCTIONS:\n"
+                                        f"1. Emit ONLY the complete executable `[IDLE_PATCH file=\"{_mf_file}\" summary=\"...\"]` block for `{_mf_file}` "
+                                        f"(or a `[TOOL: read_symbol / read_source_file]` call if you need exact lines first).\n"
+                                        f"2. Do NOT emit blocks for other files in this step — each file is staged sequentially.\n"
+                                    )
+                                    _mf_res_map = self.dispatcher.dispatch(_mf_prompt, provider_names=[_mf_lead])
+                                    _mf_res = _mf_res_map.get(_mf_lead)
+                                    _emit_provider_cost(_mf_res, _mf_prompt, source="autopatch")
+                                    if not (_mf_res and _mf_res.succeeded and _mf_res.response and _mf_res.response.text):
+                                        _mf_diag = f"Provider {_mf_lead} returned empty response for {_mf_file}."
+                                        continue
+                                    _mf_txt = _mf_res.response.text
+                                    if "[TOOL:" in _mf_txt and not _extract_structured_patch_blocks(_mf_txt):
+                                        _mf_tool_out = _exec_mf_tools(_mf_txt)
+                                        if _mf_tool_out:
+                                            _mf_hop2 = (
+                                                f"{_mf_prompt}\n\n[SOURCE READ RESULT]:\n{_mf_tool_out[-16000:]}\n\n"
+                                                f"Now emit the exact executable `[IDLE_PATCH file=\"{_mf_file}\" summary=\"...\"]` block."
+                                            )
+                                            _mf_res2 = self.dispatcher.dispatch(_mf_hop2, provider_names=[_mf_lead]).get(_mf_lead)
+                                            _emit_provider_cost(_mf_res2, _mf_hop2, source="autopatch")
+                                            if _mf_res2 and _mf_res2.succeeded and _mf_res2.response and _mf_res2.response.text:
+                                                _mf_txt = _mf_res2.response.text
+                                    _mf_blocks = _extract_structured_patch_blocks(_mf_txt)
+                                    if not _mf_blocks:
+                                        _mf_diag = f"No [IDLE_PATCH] block emitted for {_mf_file}."
+                                        continue
+                                    _mf_c, _mf_af, _mf_sum = execute_live_autopatches_in_text(
+                                        _mf_txt,
+                                        author=f"{_mf_lead}_multifile_tx",
+                                        sync_before_apply=(not _mf_staged_files and not applied_files),
+                                        notify_mailbox=False,
+                                        stage_only=True,
+                                    )
+                                    if _mf_af and "Autopatch Rejected" not in (_mf_c or "") and "Autopatch Error" not in (_mf_c or ""):
+                                        for _s_item in _mf_af:
+                                            if _s_item not in _mf_staged_files:
+                                                _mf_staged_files.append(_s_item)
+                                        _mf_staged_patch_texts.append(_mf_txt)
+                                        _mf_ok = True
+                                        break
+                                    _mf_diag = _mf_c or f"Staging failed for {_mf_file}"
+                                if not _mf_ok:
+                                    _mf_failed.append(_mf_file)
+                                    _collect_rejections(_mf_diag)
+                                    break
+                            if _mf_staged_files and not _mf_failed:
+                                import py_compile as _mf_pyc
+                                from palace_ouroboros import STAGING_DIR as _MF_STAGING_DIR
+                                _compile_errs: list[str] = []
+                                for _sf in _mf_staged_files:
+                                    try:
+                                        _mf_pyc.compile(str(_MF_STAGING_DIR / _sf), doraise=True)
+                                    except Exception as _ce:
+                                        _compile_errs.append(f"{_sf}: {_ce}")
+                                if _compile_errs:
+                                    _collect_rejections("⚠ Autopatch Rejected (Transaction Compile): " + "; ".join(_compile_errs))
+                                else:
+                                    _unified_tx_txt = "\n\n".join(_mf_staged_patch_texts)
+                                    _tx_verdicts = _evaluate_patch_consensus_by_file(_unified_tx_txt, _mf_lead)
+                                    _tx_held = [f for f, v in _tx_verdicts.items() if v.get("status") != "confirmed"]
+                                    if _tx_held and len(succeeded_initial) >= 2:
+                                        _tx_reviewer = next((p for p in succeeded_initial if p.lower() != _mf_lead.lower()), "")
+                                        if _tx_reviewer:
+                                            _tx_rev_prompt = (
+                                                f"Whole-transaction 2-AI Patch Consensus Review ({_tx_reviewer.upper()}).\n"
+                                                f"All {len(_mf_staged_files)} staged files passed py_compile cleanly: {', '.join(_mf_staged_files)}.\n"
+                                                f"User request: {effective_question}\n\n"
+                                                f"Unified staged multi-file patch:\n{_unified_tx_txt[-24000:]}\n\n"
+                                                f"Respond with `VERDICT: APPROVE` if complete and safe, or `VERDICT: HOLD: <exact reason>`."
+                                            )
+                                            _tx_rev_res = self.dispatcher.dispatch(_tx_rev_prompt, provider_names=[_tx_reviewer]).get(_tx_reviewer)
+                                            _emit_provider_cost(_tx_rev_res, _tx_rev_prompt, source="autopatch_consensus")
+                                            if _tx_rev_res and _tx_rev_res.succeeded and _tx_rev_res.response:
+                                                _rv_txt = (_tx_rev_res.response.text or "").upper()
+                                                if "VERDICT: APPROVE" in _rv_txt and "VERDICT: HOLD" not in _rv_txt:
+                                                    _tx_held = []
+                                    if not _tx_held:
+                                        _prom_ok, _prom_msg = _promote_mf_live(_mf_staged_files)
+                                        if _prom_ok:
+                                            rejection_notes.clear()
+                                            for _pf in _mf_staged_files:
+                                                if _pf not in applied_files:
+                                                    applied_files.append(_pf)
+                                            autopatch_summary = _prom_msg
+                                            if synthesis and synthesis.text:
+                                                synthesis.text += f"\n\n---\n✓ **Multi-File Staged Transaction Verified & Promoted**: {_prom_msg}"
+                                            else:
+                                                synthesis = SynthesisResult(text=f"✓ {_prom_msg}", provider_name="palace", contributors=tuple(succeeded_initial))
+                                        else:
+                                            _collect_rejections(f"⚠ Autopatch Rejected (Promotion): {_prom_msg}")
+                    except Exception as _mf_exc:
+                        logger.debug("Multi-file staged transaction skipped: %s", _mf_exc)
+
                 if rejection_notes:
                     if synthesis and synthesis.text:
                         synthesis.text = _sanitize_false_patch_narration(synthesis.text)
@@ -6801,10 +7158,38 @@ Instructions:
                     else:
                         synthesis = SynthesisResult(text=diag_tail, provider_name="palace", contributors=tuple(succeeded_initial))
 
-                if synthesis and synthesis.text and _extract_structured_patch_blocks(synthesis.text):
-                    synthesis.text = _strip_patch_blocks_safely(synthesis.text)
+                if synthesis and synthesis.text and "[IDLE_PATCH" in synthesis.text.upper():
+                    if _extract_structured_patch_blocks(synthesis.text):
+                        synthesis.text = _strip_patch_blocks_safely(synthesis.text)
+                    try:
+                        from idle_service import strip_unclosed_idle_patch_blocks as _strip_unclosed_final
+                        synthesis.text, _ = _strip_unclosed_final(synthesis.text)
+                    except Exception:
+                        pass
 
+                if applied_files:
+                    try:
+                        from memory_service import resolve_unapplied_patches_for_files as _res_up_orch
+                        _res_up_orch(applied_files)
+                    except Exception:
+                        pass
                 if not applied_files:
+                    if _held_by_consensus_notes or rejection_notes:
+                        try:
+                            from memory_service import record_unapplied_patch as _rec_up_orch
+                            _rec_files = list(_final_held_files or [])
+                            if not _rec_files:
+                                from idle_service import extract_patch_manifest_files as _ext_mf_rec
+                                _rec_files = _ext_mf_rec(effective_question)
+                            _rec_rsn = "; ".join((_held_by_consensus_notes or []) + (rejection_notes or []))[:340]
+                            _rec_up_orch(
+                                _rec_files,
+                                (effective_question or "").splitlines()[0][:200],
+                                _rec_rsn,
+                                author="council_consensus_gate",
+                            )
+                        except Exception:
+                            pass
                     # Never leave a false-positive ⚡ [AUTOPATCH STAGED] banner or optimistic staging/applied/rebooted prose when 0 files were patched
                     _had_fake_exec = bool(synthesis and synthesis.text and _contains_false_patch_execution_claim(synthesis.text))
                     if synthesis and synthesis.text:

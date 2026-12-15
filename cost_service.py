@@ -13,6 +13,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 from typing import Any, Callable
 
 from palace_config import PROVIDER_TOKEN_RATES_PER_1M, get_appdata_root
@@ -477,7 +478,7 @@ def emit_image_cost(engine: str, *, explicit_cost_usd: float | None = None) -> f
     eng_low = (engine or "").lower()
     if "openrouter" in eng_low:
         prov = "openrouter"
-    elif "gemini" in eng_low:
+    elif any(tok in eng_low for tok in ("gemini", "nano-banana", "nano_banana", "nanobanana", "imagen", "veo")):
         prov = "gemini"
     elif "gpt" in eng_low or "openai" in eng_low:
         prov = "openai"
@@ -634,16 +635,55 @@ class GlobalBillingLedger:
         self.providers: dict[str, dict[str, Any]] = {}
         self.load()
 
-    def load(self) -> None:
+    def _acquire_file_lock(self, timeout_sec: float = 2.0) -> Path | None:
+        if not self._persist:
+            return None
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock_p = self.path.with_name(self.path.name + ".lock")
+        deadline = time.monotonic() + timeout_sec
+        while time.monotonic() < deadline:
+            try:
+                fd = os.open(str(lock_p), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                try:
+                    os.write(fd, f"{os.getpid()}".encode("ascii"))
+                finally:
+                    os.close(fd)
+                return lock_p
+            except FileExistsError:
+                try:
+                    if lock_p.exists() and (time.time() - lock_p.stat().st_mtime) > 10.0:
+                        lock_p.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    pass
+                time.sleep(0.025)
+            except OSError:
+                return None
+        return None
+
+    @staticmethod
+    def _release_file_lock(lock_p: Path | None) -> None:
+        if lock_p is not None:
+            try:
+                lock_p.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def load(self) -> bool:
         with self._lock:
             if not self._persist or not self.path.is_file():
-                return
-            try:
-                raw = json.loads(self.path.read_text(encoding="utf-8", errors="replace"))
-            except Exception:
-                return
+                return True
+            raw = None
+            for attempt in range(8):
+                try:
+                    raw = json.loads(self.path.read_text(encoding="utf-8", errors="replace"))
+                    break
+                except (PermissionError, OSError):
+                    time.sleep(0.03 * (attempt + 1))
+                except Exception:
+                    return False
             if not isinstance(raw, dict):
-                return
+                return False
             self.lifetime_total_usd = max(0.0, float(raw.get("lifetime_total_usd", 0.0) or 0.0))
             self.lifetime_llm_usd = max(0.0, float(raw.get("lifetime_llm_usd", 0.0) or 0.0))
             self.lifetime_image_usd = max(0.0, float(raw.get("lifetime_image_usd", 0.0) or 0.0))
@@ -669,6 +709,7 @@ class GlobalBillingLedger:
                     "payment_history": list(hist[-20:]) if isinstance(hist, list) else [],
                 }
             self.providers = clean_provs
+            return True
 
     def save(self) -> None:
         with self._lock:
@@ -726,25 +767,32 @@ class GlobalBillingLedger:
         cost = max(0.0, float(event.get("cost_usd", 0.0) or 0.0))
         prov = str(event.get("provider") or "other").strip().lower() or "other"
         with self._lock:
-            self.load()
-            self.lifetime_total_usd += cost
-            entry = self._ensure_provider_unlocked(prov)
-            entry["cycle_usd"] = round(float(entry.get("cycle_usd", 0.0)) + cost, 8)
-            entry["lifetime_usd"] = round(float(entry.get("lifetime_usd", 0.0)) + cost, 8)
-            if kind == "llm":
-                self.lifetime_llm_usd += cost
-                entry["cycle_llm_usd"] = round(float(entry.get("cycle_llm_usd", 0.0)) + cost, 8)
-            elif kind == "image":
-                self.lifetime_image_count += 1
-                self.lifetime_image_usd += cost
-                entry["cycle_image_usd"] = round(float(entry.get("cycle_image_usd", 0.0)) + cost, 8)
-            elif kind == "tts":
-                self.lifetime_tts_usd += cost
-                entry["cycle_voice_usd"] = round(float(entry.get("cycle_voice_usd", 0.0)) + cost, 8)
-            elif kind == "stt":
-                self.lifetime_stt_usd += cost
-                entry["cycle_voice_usd"] = round(float(entry.get("cycle_voice_usd", 0.0)) + cost, 8)
-            self.save()
+            lock_p = self._acquire_file_lock()
+            try:
+                loaded_ok = self.load()
+                if not loaded_ok and self._persist and self.path.is_file():
+                    # Never overwrite an existing billing ledger with stale/zeroed RAM if disk read failed!
+                    return
+                self.lifetime_total_usd += cost
+                entry = self._ensure_provider_unlocked(prov)
+                entry["cycle_usd"] = round(float(entry.get("cycle_usd", 0.0)) + cost, 8)
+                entry["lifetime_usd"] = round(float(entry.get("lifetime_usd", 0.0)) + cost, 8)
+                if kind == "llm":
+                    self.lifetime_llm_usd += cost
+                    entry["cycle_llm_usd"] = round(float(entry.get("cycle_llm_usd", 0.0)) + cost, 8)
+                elif kind == "image":
+                    self.lifetime_image_count += 1
+                    self.lifetime_image_usd += cost
+                    entry["cycle_image_usd"] = round(float(entry.get("cycle_image_usd", 0.0)) + cost, 8)
+                elif kind == "tts":
+                    self.lifetime_tts_usd += cost
+                    entry["cycle_voice_usd"] = round(float(entry.get("cycle_voice_usd", 0.0)) + cost, 8)
+                elif kind == "stt":
+                    self.lifetime_stt_usd += cost
+                    entry["cycle_voice_usd"] = round(float(entry.get("cycle_voice_usd", 0.0)) + cost, 8)
+                self.save()
+            finally:
+                self._release_file_lock(lock_p)
 
     def mark_provider_paid(self, provider_name: str, note: str = "") -> dict[str, Any]:
         pn = (provider_name or "").strip().lower()

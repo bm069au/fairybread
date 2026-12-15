@@ -2452,3 +2452,142 @@ def load_standing_rules(
         return out
     except Exception:
         return []
+
+
+def record_unapplied_patch(
+    target_files: list[str] | tuple[str, ...],
+    intended_summary: str,
+    reason: str,
+    *,
+    author: str = "council_autopatch",
+    db_path: Path | None = None,
+) -> bool:
+    """Record a compact, deduplicated note in Memory Palace when a patch is held, rejected, or discarded
+    so future AIs can see what was not applied, why, and verify whether it still needs fixing.
+    """
+    clean_files = [Path(str(f)).name for f in (target_files or []) if str(f or "").strip()]
+    clean_files = list(dict.fromkeys(clean_files))
+    clean_sum = re.sub(r"\s+", " ", str(intended_summary or "")).strip()[:240]
+    clean_rsn = re.sub(r"\s+", " ", str(reason or "")).strip()[:360]
+    if not clean_files and not clean_sum:
+        return False
+    files_str = ", ".join(clean_files) if clean_files else "unspecified"
+    summary_line = f"Unapplied patch ({files_str}): {clean_sum or clean_rsn}"[:140]
+    body_text = (
+        f"FILES: {files_str}\n"
+        f"INTENDED FIX: {clean_sum or '(not specified)'}\n"
+        f"WHY UNAPPLIED: {clean_rsn or 'Rejected or held by safety/consensus gate'}\n"
+        f"AUTHOR: {author}"
+    )
+    target_db = Path(db_path) if db_path is not None else get_default_memory_db_path()
+    try:
+        idx = SQLiteMemoryIndex(db_path=target_db)
+        existing = idx.list_memories(wing="engineering", memory_type="unapplied_patch", limit=80)
+        sig = f"{files_str.lower()}|{clean_sum.lower()[:80]}|{clean_rsn.lower()[:80]}"
+        for row in existing:
+            r_body = str(row.get("body") or "")
+            if files_str.lower() in r_body.lower() and (clean_sum[:60].lower() in r_body.lower() if clean_sum else clean_rsn[:60].lower() in r_body.lower()):
+                # Refresh existing record instead of duplicating
+                rid = row.get("id")
+                if rid:
+                    try:
+                        idx.delete_memory(str(rid))
+                    except Exception:
+                        pass
+        idx.upsert(
+            summary=summary_line,
+            body=body_text,
+            wing="engineering",
+            room="unapplied_patches",
+            project="fairybread",
+            memory_type="unapplied_patch",
+            visibility="private",
+            source={"kind": "autopatch_ledger", "files": clean_files, "sig": sig},
+        )
+        return True
+    except Exception:
+        return False
+
+
+def list_unapplied_patches(
+    *,
+    limit: int = 12,
+    target_file: str = "",
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """List open unapplied/held/discarded patch records from Memory Palace (newest first)."""
+    target_db = Path(db_path) if db_path is not None else get_default_memory_db_path()
+    if not target_db.exists():
+        return []
+    tf_low = Path(target_file).name.lower() if target_file else ""
+    try:
+        idx = SQLiteMemoryIndex(db_path=target_db)
+        rows = idx.list_memories(wing="engineering", memory_type="unapplied_patch", limit=max(limit * 2, 24))
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            body = str(row.get("body") or "").strip()
+            if tf_low and tf_low not in body.lower():
+                continue
+            out.append({
+                "id": str(row.get("id") or ""),
+                "summary": str(row.get("summary") or "").strip(),
+                "body": body,
+                "created_at": row.get("created_at"),
+            })
+            if len(out) >= limit:
+                break
+        return out
+    except Exception:
+        return []
+
+
+def resolve_unapplied_patches_for_files(
+    applied_files: list[str] | tuple[str, ...],
+    *,
+    db_path: Path | None = None,
+) -> int:
+    """Auto-clear open unapplied_patch Memory Palace records once a later patch succeeds on those files."""
+    applied_set = {Path(str(f)).name.lower() for f in (applied_files or []) if str(f or "").strip()}
+    if not applied_set:
+        return 0
+    target_db = Path(db_path) if db_path is not None else get_default_memory_db_path()
+    if not target_db.exists():
+        return 0
+    cleared = 0
+    try:
+        idx = SQLiteMemoryIndex(db_path=target_db)
+        rows = idx.list_memories(wing="engineering", memory_type="unapplied_patch", limit=100)
+        for row in rows:
+            body = str(row.get("body") or "")
+            m = re.search(r"^FILES:\s*(.+)$", body, flags=re.MULTILINE)
+            if not m:
+                continue
+            rec_files = {Path(p.strip()).name.lower() for p in m.group(1).split(",") if p.strip()}
+            if rec_files and rec_files.issubset(applied_set):
+                rid = row.get("id")
+                if rid:
+                    try:
+                        idx.delete_memory(str(rid))
+                        cleared += 1
+                    except Exception:
+                        pass
+        return cleared
+    except Exception:
+        return 0
+
+
+def format_unapplied_patches_prompt_block(
+    *,
+    limit: int = 8,
+    db_path: Path | None = None,
+) -> str:
+    """Format open unapplied/held patches for bug-hunt & audit prompts."""
+    items = list_unapplied_patches(limit=limit, db_path=db_path)
+    if not items:
+        return ""
+    lines = [
+        "[MEMORY PALACE — PREVIOUSLY UNAPPLIED / HELD PATCHES (verify in live code whether still needed)]:"
+    ]
+    for it in items:
+        lines.append("- " + it["body"].replace("\n", " | "))
+    return "\n".join(lines)

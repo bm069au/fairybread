@@ -182,14 +182,17 @@ def create_full_backup_zip(
                 else:
                     _stage_file(cred_file, "appdata/credentials.json")
 
-            # Custom themes (anchored in %LOCALAPPDATA%\Palace\themes unless appdata_root overridden)
-            themes_base = root if appdata_root is not None else get_appdata_root()
-            themes_dir = themes_base / "themes"
+            # Custom themes & .fbskin folders (anchored in %LOCALAPPDATA%\Fairybread\themes unless appdata_root overridden)
+            if appdata_root is not None:
+                themes_dir = root / "themes"
+            else:
+                from palace_theme import get_themes_dir as _get_fb_themes_dir
+                themes_dir = _get_fb_themes_dir()
             if themes_dir.is_dir():
                 for fp in sorted(themes_dir.rglob("*")):
                     if fp.is_file():
-                        rel = fp.relative_to(themes_base).as_posix()
-                        _stage_file(fp, f"appdata/{rel}")
+                        rel = fp.relative_to(themes_dir).as_posix()
+                        _stage_file(fp, f"appdata/themes/{rel}")
 
         # 2. Palace Memory, Conversations, Uploaded Files, Idle Palace & Generated Images
         if include_memory:
@@ -484,6 +487,15 @@ def restore_full_backup_zip(
         skipped_credentials = False
 
         # 3. Restore files atomically
+        _pre_restore_active_theme = ""
+        try:
+            _cfg_pre_p = Path(config_path)
+            if _cfg_pre_p.is_file():
+                _pre_cfg = json.loads(_cfg_pre_p.read_text(encoding="utf-8"))
+                _pre_restore_active_theme = str(((_pre_cfg.get("ui") or {}).get("theme")) or "").strip()
+        except Exception:
+            _pre_restore_active_theme = ""
+
         for idx, arc_rel in enumerate(files_meta, start=1):
             if arc_rel == vault_rel:
                 continue
@@ -509,9 +521,13 @@ def restore_full_backup_zip(
                     continue
                 target = (root / "credentials.json") if appdata_root is not None else (get_appdata_root() / "credentials.json")
             elif arc_rel.startswith("appdata/themes/"):
-                sub_rel = arc_rel[len("appdata/") :]
-                themes_base = root if appdata_root is not None else get_appdata_root()
-                target = _safe_resolve_under(themes_base, sub_rel, label="themes restore target")
+                sub_rel = arc_rel[len("appdata/themes/") :]
+                if appdata_root is not None:
+                    themes_dir_dst = root / "themes"
+                else:
+                    from palace_theme import get_themes_dir as _get_fb_themes_dir_r
+                    themes_dir_dst = _get_fb_themes_dir_r()
+                target = _safe_resolve_under(themes_dir_dst, sub_rel, label="themes restore target")
             elif arc_rel.startswith("appdata/"):
                 sub_rel = arc_rel[len("appdata/") :]
                 target = _safe_resolve_under(root, sub_rel, label="appdata restore target")
@@ -525,6 +541,18 @@ def restore_full_backup_zip(
             tmp_target = target.with_suffix(target.suffix + ".restore_tmp")
             shutil.copy2(src_fp, tmp_target)
             os.replace(tmp_target, target)
+            if arc_rel == "config/palace_config.json" and _pre_restore_active_theme:
+                try:
+                    _post_cfg = json.loads(target.read_text(encoding="utf-8"))
+                    if isinstance(_post_cfg, dict):
+                        _ui_sec = _post_cfg.setdefault("ui", {})
+                        if isinstance(_ui_sec, dict):
+                            _ui_sec["theme"] = _pre_restore_active_theme
+                            _t_post = target.with_suffix(".theme_keep_tmp")
+                            _t_post.write_text(json.dumps(_post_cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                            os.replace(_t_post, target)
+                except Exception:
+                    pass
             if arc_rel == "appdata/memory.db":
                 # A SQLite WAL/SHM pair belongs to the database file it was created with.
                 # Leaving stale sidecars beside a freshly restored memory.db can replay old

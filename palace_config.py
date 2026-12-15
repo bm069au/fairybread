@@ -277,12 +277,49 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.96p"
+FAIRYBREAD_VERSION = "0.96q"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
 IS_DEVELOPER_EDITION = (FAIRYBREAD_EDITION in {"unified", "developer"})
 COMMUNITY_CONTRIBUTORS: tuple[str, ...] = ()
+
+
+def get_model_context_window(provider_name: str, model_name: str = "") -> int:
+    """Return a conservative token context-window estimate for provider/model-aware prompt budgeting."""
+    p = re.sub(r"[^a-z0-9_./:-]+", "-", str(provider_name or "").strip().lower())
+    m = re.sub(r"[^a-z0-9_./:-]+", "-", str(model_name or "").strip().lower())
+    combo = f"{p} {m}".strip()
+    if not combo:
+        return 32_000
+    hint_match = re.search(r"(\d+)\s*(k|m)\b", combo)
+    if hint_match:
+        n = int(hint_match.group(1))
+        mult = 1_000_000 if hint_match.group(2) == "m" else 1_000
+        hinted = n * mult
+        if 4_000 <= hinted <= 2_000_000:
+            return hinted
+    if "gemini" in combo:
+        return 1_000_000
+    if any(x in combo for x in ("gpt-6", "gpt-5", "gpt-4.1")):
+        if any(x in combo for x in ("mini", "nano", "small", "light")):
+            return 400_000
+        return 1_050_000
+    if any(x in combo for x in ("openai", "gpt-4o", "gpt-4-turbo", "o1", "o3", "o4")):
+        return 128_000
+    if any(x in combo for x in ("claude", "anthropic")):
+        return 200_000
+    if any(x in combo for x in ("deepseek", "mistral", "codestral", "mixtral", "qwen", "cohere", "command-r")):
+        return 128_000
+    if any(x in combo for x in ("groq", "cerebras")):
+        if any(x in combo for x in ("llama-3.3", "llama-4", "70b", "120b", "405b", "qwen")):
+            return 128_000
+        return 32_000
+    if any(x in combo for x in ("ollama", "lmstudio", "lm-studio", "local", "localhost", "lan")):
+        if any(x in combo for x in ("qwen", "llama", "mistral", "mixtral", "gemma", "deepseek")):
+            return 32_000
+        return 16_000
+    return 32_000
 
 
 def bump_minor_letter_version(version_str: str = FAIRYBREAD_VERSION) -> str:
@@ -666,6 +703,26 @@ def clean_given_name(raw_name: Any) -> str:
     return txt[:40]
 
 
+_VOICE_ENGINE_ALIASES: dict[str, str] = {
+    "deepseek_neural": "deepseek",
+    "openai_realtime": "openai",
+    "gemini_neural": "gemini",
+    "groq_orpheus": "groq",
+    "mistral_voxtral": "mistral",
+    "cartesia_sonic": "cartesia",
+    "deepgram_flux": "deepgram",
+    "sapi5": "system",
+    "windows": "system",
+    "sapi": "system",
+}
+
+
+def canonical_voice_engine_key(engine: str) -> str:
+    """Return one canonical TTS engine key for matching, saving, and display lookups."""
+    eng = str(engine or "auto").strip().lower().replace("-", "_").replace(" ", "_")
+    return _VOICE_ENGINE_ALIASES.get(eng, eng or "auto")
+
+
 def get_provider_given_name(
     provider_name: str,
     config_path: Path = CONFIG_PATH,
@@ -688,13 +745,36 @@ def get_provider_attribution(
     cat = PROVIDER_CATALOG.get(clean, {})
     base_role = DEFAULT_PROVIDER_PROFILES.get(clean, "General peer agent in the democratic council.")
     role_attr = str(entry.get("role_attribution") or "").strip() or base_role
+    voice_override_on = bool(entry.get("voice_role_override_enabled", False))
+    voice_role_attr = str(entry.get("voice_role_attribution") or "").strip()
+    effective_voice_role = voice_role_attr if (voice_override_on and voice_role_attr) else role_attr
+    raw_vbe = entry.get("voice_by_engine")
+    voice_by_engine: dict[str, str] = {}
+    if isinstance(raw_vbe, dict):
+        for ek, ev in raw_vbe.items():
+            nk = canonical_voice_engine_key(str(ek or ""))
+            nv = str(ev or "").strip()
+            if nk and nv:
+                voice_by_engine[nk] = nv
+    raw_vpbe = entry.get("voice_pinned_by_engine")
+    voice_pinned_by_engine: dict[str, bool] = {}
+    if isinstance(raw_vpbe, dict):
+        for ek, ev in raw_vpbe.items():
+            nk = canonical_voice_engine_key(str(ek or ""))
+            if nk:
+                voice_pinned_by_engine[nk] = bool(ev)
     return {
         "provider": clean,
         "display_name": str(cat.get("display_name") or clean.capitalize()),
         "given_name": clean_given_name(entry.get("given_name")),
         "role_attribution": role_attr,
         "default_role_attribution": base_role,
+        "voice_role_override_enabled": voice_override_on,
+        "voice_role_attribution": voice_role_attr,
+        "effective_voice_role": effective_voice_role,
         "voice_name": str(entry.get("voice_name") or "").strip(),
+        "voice_by_engine": voice_by_engine,
+        "voice_pinned_by_engine": voice_pinned_by_engine,
         "avatar_shape": str(entry.get("avatar_shape") or "").strip().lower(),
         "avatar_palette": str(entry.get("avatar_palette") or "").strip().lower(),
         "conversational_mode": str(entry.get("conversational_mode") or "").strip().lower(),
@@ -953,6 +1033,10 @@ def save_provider_config(
     given_name: str | None = None,
     role_attribution: str | None = None,
     voice_name: str | None = None,
+    voice_role_override_enabled: bool | None = None,
+    voice_role_attribution: str | None = None,
+    voice_by_engine: dict[str, str] | None = None,
+    voice_pinned_by_engine: dict[str, bool] | None = None,
     avatar_shape: str | None = None,
     avatar_palette: str | None = None,
     conversational_mode: str | None = None,
@@ -1007,6 +1091,44 @@ def save_provider_config(
             entry["voice_name"] = v_clean
         else:
             entry.pop("voice_name", None)
+
+    if voice_role_override_enabled is not None:
+        if bool(voice_role_override_enabled):
+            entry["voice_role_override_enabled"] = True
+        else:
+            entry.pop("voice_role_override_enabled", None)
+
+    if voice_role_attribution is not None:
+        vra = str(voice_role_attribution or "").strip()
+        if vra:
+            entry["voice_role_attribution"] = vra[:1600]
+        else:
+            entry.pop("voice_role_attribution", None)
+
+    if voice_by_engine is not None:
+        clean_vbe: dict[str, str] = {}
+        if isinstance(voice_by_engine, dict):
+            for ek, ev in voice_by_engine.items():
+                nk = canonical_voice_engine_key(str(ek or ""))
+                nv = str(ev or "").strip()
+                if nk and nv:
+                    clean_vbe[nk] = nv
+        if clean_vbe:
+            entry["voice_by_engine"] = clean_vbe
+        else:
+            entry.pop("voice_by_engine", None)
+
+    if voice_pinned_by_engine is not None:
+        clean_vpbe: dict[str, bool] = {}
+        if isinstance(voice_pinned_by_engine, dict):
+            for ek, ev in voice_pinned_by_engine.items():
+                nk = canonical_voice_engine_key(str(ek or ""))
+                if nk and bool(ev):
+                    clean_vpbe[nk] = True
+        if clean_vpbe:
+            entry["voice_pinned_by_engine"] = clean_vpbe
+        else:
+            entry.pop("voice_pinned_by_engine", None)
 
     if avatar_shape is not None:
         sh_clean = str(avatar_shape or "").strip().lower()
@@ -1070,6 +1192,10 @@ def save_provider_attribution(
         given_name=updates.get("given_name"),
         role_attribution=updates.get("role_attribution"),
         voice_name=updates.get("voice_name"),
+        voice_role_override_enabled=updates.get("voice_role_override_enabled"),
+        voice_role_attribution=updates.get("voice_role_attribution"),
+        voice_by_engine=updates.get("voice_by_engine"),
+        voice_pinned_by_engine=updates.get("voice_pinned_by_engine"),
         avatar_shape=updates.get("avatar_shape"),
         avatar_palette=updates.get("avatar_palette"),
         conversational_mode=updates.get("conversational_mode"),

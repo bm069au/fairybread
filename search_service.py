@@ -735,6 +735,10 @@ _WEATHER_STOPWORDS = {
     "precipitation", "sunrise", "sunset", "time", "hey", "hi", "hello", "its", "it's",
     "over", "across", "out", "my", "our", "your", "any", "some", "just", "also", "still",
     "expected", "expecting", "supposed", "home",
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "thirteen", "fourteen", "couple", "few", "several",
+    "including", "forcast", "coming", "upcoming", "following", "past", "last",
+    "full", "detailed", "complete", "only", "please", "give", "tell", "show",
 }
 
 _WEATHER_REGION_HINTS: dict[str, tuple[str, ...]] = {
@@ -812,11 +816,22 @@ def _clean_place_span(raw_span: str) -> str:
     return " ".join(collected).strip()
 
 
+_WEATHER_DURATION_PHRASE_RE = re.compile(
+    r"\b(?:for|over|in|during)\s+(?:the\s+)?(?:next|coming|following|past|last)?\s*"
+    r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|couple|few|several)\s+"
+    r"(?:day|days|hour|hours|week|weeks|month|months)\b",
+    re.IGNORECASE,
+)
+
+
 def _extract_weather_place_candidates(raw: str) -> list[str]:
     """Extract clean place-name candidates regardless of English word order or trailing country/state qualifiers."""
     text = (raw or "").strip()
     if not text:
         return []
+    # Strip time/duration clauses ("for the next seven days") BEFORE place extraction so
+    # duration words like "seven" can never be geocoded as cities (e.g., Seven, Balearic Islands).
+    text = _WEATHER_DURATION_PHRASE_RE.sub(" ", text).strip()
     candidate_names: list[str] = []
     seen_lower: set[str] = set()
     covered_tokens: set[str] = set()
@@ -830,10 +845,11 @@ def _extract_weather_place_candidates(raw: str) -> list[str]:
         for tok in clean.split():
             covered_tokens.add(tok.lower())
 
-    for m in _WEATHER_PLACE_PREP_RE.finditer(text):
+    # Prioritize explicit "<City> weather" ahead of generic prepositions ("for ...")
+    for m in _BEFORE_WEATHER_PLACE_RE.finditer(text):
         _register(_clean_place_span(m.group(1)))
 
-    for m in _BEFORE_WEATHER_PLACE_RE.finditer(text):
+    for m in _WEATHER_PLACE_PREP_RE.finditer(text):
         _register(_clean_place_span(m.group(1)))
 
     words = re.findall(r"[A-Za-z][A-Za-z'\-]+", text)
@@ -1151,7 +1167,14 @@ def fetch_live_weather_bundle(
                 except Exception:
                     pass
 
-    _resolve_postcodes_and_places(raw, region_hints)
+    # Use saved Home Location region as soft tie-breaker when no explicit region was named
+    effective_hints = region_hints
+    if not effective_hints:
+        _saved_for_hints = resolve_saved_user_location(config_path=config_path)
+        if _saved_for_hints:
+            effective_hints = _extract_weather_region_hints(_saved_for_hints)
+
+    _resolve_postcodes_and_places(raw, effective_hints)
 
     # 3. If the user named no place ("Tell me the weather", "Will it rain today?"), fall back to user's saved Home Location
     if not locations and not _extract_weather_place_candidates(raw) and not re.findall(r"\b(\d{4})\b", raw):
