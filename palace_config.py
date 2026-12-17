@@ -277,7 +277,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.96q"
+FAIRYBREAD_VERSION = "0.97"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -3130,9 +3130,10 @@ def save_ai_squads(
 
 
 PRIMARY_IMAGE_ENGINE_CHOICES: list[tuple[str, str]] = [
-    ("gpt-image-2.6-sunburst", "OpenAI GPT-Image 2.6 Sunburst (ChatGPT Flagship)"),
+    ("gemini-nano-banana-3", "Google Nano Banana 3 (Fairybread Flagship)"),
+    ("gpt-image-2.6-sunburst", "OpenAI GPT-Image 2.6 Sunburst"),
     ("chatgpt-image-latest", "OpenAI ChatGPT Image Latest (Rolling Alias)"),
-    ("gemini-3-pro-image", "Google Gemini 3 Pro Image (Nano Banana 3 Pro)"),
+    ("gemini-3-pro-image", "Google Gemini 3 Pro Image"),
     ("gemini-3.1-flash-image", "Google Gemini 3.1 Flash Image (Nano Banana 3.1 Flash)"),
     ("gpt-image-2", "OpenAI GPT-Image 2 (Legacy)"),
     ("openrouter:openai/gpt-5.4-image-2", "OpenRouter → OpenAI GPT-5.4 Image 2"),
@@ -3163,9 +3164,9 @@ GRAPHICS_PIPELINE_MODES: list[tuple[str, str]] = [
 DEFAULT_GRAPHICS_SETTINGS: dict[str, Any] = {
     "prompt_duo": ["gemini", "openai"],
     "prompt_duo_fallback": ["deepseek", "qwen", "cerebras", "groq"],
-    "primary_image_engine": "gpt-image-2.6-sunburst",
+    "primary_image_engine": "gemini-nano-banana-3",
     "draft_image_engine": "gpt-image-2.6-sunburst",
-    "fallback_image_engines": ["gemini-3-pro-image", "gemini-3.1-flash-image", "gpt-image-2", "flux-1-dev"],
+    "fallback_image_engines": ["gpt-image-2.6-sunburst", "gemini-3-pro-image", "gemini-3.1-flash-image", "gpt-image-2", "flux-1-dev"],
     "pipeline_mode": "single_vision",
     "local_image_server_url": "http://127.0.0.1:8188",
     "local_image_model": "",
@@ -3214,7 +3215,10 @@ def load_graphics_settings(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
         "image_framing_qc": qc_mode,
         "image_framing_qc_max_retries": qc_retries,
         "image_draft_behavior": draft_behavior,
+        "background_density": str(raw.get("background_density") or "balanced").strip().lower(),
     }
+    if out.get("background_density") not in {"clean", "balanced", "rich"}:
+        out["background_density"] = "balanced"
     if not out["prompt_duo"]:
         out["prompt_duo"] = list(DEFAULT_GRAPHICS_SETTINGS["prompt_duo"])
     if not out["prompt_duo_fallback"]:
@@ -3238,6 +3242,10 @@ def save_graphics_settings(
     for k in ("primary_image_engine", "draft_image_engine"):
         if k in settings and str(settings[k] or "").strip():
             merged[k] = str(settings[k]).strip().lower()
+    if "background_density" in settings:
+        bd = str(settings.get("background_density") or "").strip().lower()
+        if bd in {"clean", "balanced", "rich"}:
+            merged["background_density"] = bd
     if "pipeline_mode" in settings:
         pm = str(settings.get("pipeline_mode") or "").strip().lower()
         if pm in {"single_vision", "direct", "prompt_duo"}:
@@ -4742,4 +4750,77 @@ def apply_safe_user_setting(
         save_ui_settings({k: bval}, config_path=config_path)
         return True, f"Saved {k} = {bval}"
     return False, f"Setting '{key}' is not in the safe allowlist."
+
+
+IRC_RIZON_HOST = "irc.rizon.net"
+IRC_RIZON_PORT = 6697
+IRC_RIZON_CHANNEL = "#Fairybread"
+IRC_REGISTER_WAIT_SECONDS = 60
+IRC_CRED_KEY = "irc:rizon_creds"
+
+
+def _resolve_irc_credential_store(store=None):
+    """Return the caller-provided store or a fresh CredentialStore."""
+    if store is not None:
+        return store
+    from credential_store import CredentialStore
+    return CredentialStore()
+
+
+def save_irc_credentials(nick: str, password: str, email: str, store=None, *, registered: bool = False) -> None:
+    """Persist Rizon IRC credentials as JSON inside the DPAPI-backed store."""
+    import json
+
+    resolved_store = _resolve_irc_credential_store(store)
+    payload = json.dumps({
+        "nick": nick or "",
+        "password": password or "",
+        "email": email or "",
+        "registered": bool(registered),
+    })
+    resolved_store.set_api_key(IRC_CRED_KEY, payload)
+
+
+def load_irc_credentials(store=None) -> dict[str, Any]:
+    """Return saved Rizon IRC credentials or an empty record when unavailable."""
+    import json
+
+    empty: dict[str, Any] = {"nick": "", "password": "", "email": "", "registered": False}
+    try:
+        resolved_store = _resolve_irc_credential_store(store)
+        data = json.loads(resolved_store.get_api_key(IRC_CRED_KEY) or "")
+        if not isinstance(data, dict):
+            return empty
+        return {
+            "nick": str(data.get("nick") or ""),
+            "password": str(data.get("password") or ""),
+            "email": str(data.get("email") or ""),
+            "registered": bool(data.get("registered", False)),
+        }
+    except Exception:
+        return empty
+
+
+def clear_irc_credentials(store=None) -> None:
+    """Remove any persisted Rizon IRC credentials from the DPAPI-backed store."""
+    resolved_store = _resolve_irc_credential_store(store)
+    resolved_store.set_api_key(IRC_CRED_KEY, "")
+
+
+def has_irc_credentials(store=None) -> bool:
+    """Return True when a non-empty IRC nickname and password are saved."""
+    creds = load_irc_credentials(store=store)
+    return bool(creds.get("nick") and creds.get("password"))
+
+
+def get_irc_credentials_masked(store=None) -> dict[str, str]:
+    """Return a display-safe copy of credentials with the password masked."""
+    creds = load_irc_credentials(store=store)
+    password = creds.get("password", "")
+    masked_password = ("*" * min(len(password), 8)) if password else ""
+    return {
+        "nick": creds.get("nick", ""),
+        "password": masked_password,
+        "email": creds.get("email", ""),
+    }
 

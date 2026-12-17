@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-15T10:56:06Z",
-  "latest_app_version": "0.96q",
+  "updated_at": "2026-12-17T08:22:19Z",
+  "latest_app_version": "0.97",
   "release_summary": "v0.96j Unified Release: Living Companion natural-language layer (multi-AI & single-AI naming, pick-a-name, standing style/behavior rules with contradiction cleanup, session RiffBuffer & context-aware 'draw that for me' in Text + Voice Mode), streaming LLM->TTS voice speedup & stability, per-attempt active model self-awareness, needs-based 2+ AI adaptive rounds + Smart Round-1 Agreement Gate, Beta-Free EULA & Acceptable Use Terms in installer/app/web, and 5-round cross-module bug-audit hardening.",
-  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.96q/Fairybread_v0.96q_Win_x64_Setup.exe",
+  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.97/Fairybread_v0.97_Win_x64_Setup.exe",
   "release_page_url": "https://github.com/bm069au/fairybread/releases/latest",
-  "installer_sha256": "9a4916d3f0cb84e6e3185477497dfe6ad95c435df5ea6d0f976beeda802bf8cf",
+  "installer_sha256": "9176d1c3d03f9049fa30803a683bde5ab8b0bd0a9f096d4a3ec262dc011e537b",
   "model_token_rates_per_1m": {
     "gemini-4-carbon": [
       2.0,

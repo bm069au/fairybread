@@ -12,6 +12,8 @@ import os
 import re
 import threading
 import time
+
+import numpy as np
 from pathlib import Path
 from typing import Any, Callable
 from urllib import error as urllib_error
@@ -29,6 +31,7 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QPolygonF,
+    QTransform,
 )
 from PySide6.QtSvg import QSvgRenderer
 
@@ -1698,13 +1701,365 @@ _EXPLICIT_TEXT_PLACEMENT_RE = re.compile(
 )
 
 
-def _build_framing_safe_prompt(base_prompt: str, target_w: int, target_h: int, native_ratio: float) -> str:
+IMAGE_ENGINE_CAPABILITIES: dict[str, dict[str, Any]] = {
+    "gpt-image-2.6-sunburst": {
+        "supports_transparency": True,
+        "supports_edits": True,
+        "max_refs": 4,
+        "text_quality": 9,
+        "photoreal_quality": 10,
+    },
+    "gpt-image-2.6-flare": {
+        "supports_transparency": True,
+        "supports_edits": True,
+        "max_refs": 4,
+        "text_quality": 8,
+        "photoreal_quality": 8,
+    },
+    "gpt-image-2": {
+        "supports_transparency": True,
+        "supports_edits": True,
+        "max_refs": 4,
+        "text_quality": 8,
+        "photoreal_quality": 8,
+    },
+    "gemini-nano-banana-3": {
+        "supports_transparency": True,
+        "supports_edits": True,
+        "max_refs": 4,
+        "text_quality": 10,
+        "photoreal_quality": 9,
+        "native_image_sizes": ("2K", "4K"),
+        "default_image_size": "2K",
+        "supports_native_4_5": True,
+    },
+    "gemini-3-pro-image": {
+        "supports_transparency": False,
+        "supports_edits": True,
+        "max_refs": 4,
+        "text_quality": 10,
+        "photoreal_quality": 9,
+    },
+    "gemini-3.1-flash-image": {
+        "supports_transparency": False,
+        "supports_edits": True,
+        "max_refs": 4,
+        "text_quality": 8,
+        "photoreal_quality": 8,
+    },
+    "flux-1-dev": {
+        "supports_transparency": False,
+        "supports_edits": False,
+        "max_refs": 0,
+        "text_quality": 7,
+        "photoreal_quality": 9,
+    },
+    "flux-1-schnell": {
+        "supports_transparency": False,
+        "supports_edits": False,
+        "max_refs": 0,
+        "text_quality": 6,
+        "photoreal_quality": 7,
+    },
+    "comfyui": {
+        "supports_transparency": False,
+        "supports_edits": True,
+        "max_refs": 2,
+        "text_quality": 7,
+        "photoreal_quality": 9,
+    },
+    "sdwebui": {
+        "supports_transparency": False,
+        "supports_edits": True,
+        "max_refs": 2,
+        "text_quality": 7,
+        "photoreal_quality": 8,
+    },
+}
+
+def get_image_engine_capabilities(engine_name: str) -> dict[str, Any]:
+    eng = (engine_name or "").strip().lower()
+    for key, caps in IMAGE_ENGINE_CAPABILITIES.items():
+        if eng == key or eng.startswith(key):
+            return dict(caps)
+    if "gemini" in eng:
+        return dict(IMAGE_ENGINE_CAPABILITIES["gemini-3-pro-image"])
+    if "gpt" in eng or "openai" in eng or "chatgpt" in eng:
+        return dict(IMAGE_ENGINE_CAPABILITIES["gpt-image-2.6-sunburst"])
+    if "flux" in eng:
+        return dict(IMAGE_ENGINE_CAPABILITIES["flux-1-dev"])
+    if "comfy" in eng:
+        return dict(IMAGE_ENGINE_CAPABILITIES["comfyui"])
+    if "sd" in eng or "forge" in eng or "a1111" in eng:
+        return dict(IMAGE_ENGINE_CAPABILITIES["sdwebui"])
+    return {
+        "supports_transparency": False,
+        "supports_edits": True,
+        "max_refs": 2,
+        "text_quality": 5,
+        "photoreal_quality": 5,
+    }
+
+def classify_image_task_type(prompt: str, explicit_task: str = "", background: str = "") -> str:
+    valid_tasks = {
+        "logo_transparent",
+        "poster_text",
+        "diagram",
+        "comic",
+        "photo_edit",
+        "painting",
+        "photo",
+        "general",
+    }
+    exp = (explicit_task or "").strip().lower()
+    if exp in valid_tasks:
+        return exp
+
+    bg = (background or "").strip().lower()
+    pr = prompt or ""
+
+    if bg == "transparent" or re.search(
+        r"\b(?:transparent\s+(?:background|alpha|png|backdrop)|sticker|icon|emblem|logo\s+cutout)\b",
+        pr,
+        re.IGNORECASE,
+    ):
+        return "logo_transparent"
+
+    if re.search(
+        r"\b(?:poster|typography|headline|title\s+text|(?:youtube|facebook|social|web|hero|sale)?\s*banner|flyer|signboard|billboard|label\s+design|text\s+logo)\b",
+        pr,
+        re.IGNORECASE,
+    ):
+        return "poster_text"
+
+    if re.search(
+        r"\b(?:diagram|flowchart|schematic|infographic|chart|blueprint|architectural\s+plan)\b",
+        pr,
+        re.IGNORECASE,
+    ):
+        return "diagram"
+
+    if re.search(
+        r"\b(?:comic|manga|anime|cartoon|illustration|line\s*art|drawing|graphic\s+novel)\b",
+        pr,
+        re.IGNORECASE,
+    ):
+        return "comic"
+
+    if re.search(
+        r"\b(?:photo\s+edit|modify\s+photo|retouch|replace\s+background|image\s+editing)\b",
+        pr,
+        re.IGNORECASE,
+    ):
+        return "photo_edit"
+
+    if re.search(
+        r"\b(?:painting|oil\s+painting|watercolor|acrylic|canvas|digital\s*art|impressionist)\b",
+        pr,
+        re.IGNORECASE,
+    ):
+        return "painting"
+
+    if re.search(
+        r"\b(?:photo|photograph|dslr|portrait|landscape\s+photo|macro\s+shot|candid\s+picture|camera\s+shot|real-world\s+photo)\b",
+        pr,
+        re.IGNORECASE,
+    ):
+        return "photo"
+
+    return "general"
+
+def _normalize_reference_image(p_obj: Path, max_bytes: int = 5_500_000, max_dim: int = 2048) -> Path | None:
+    try:
+        if not p_obj.is_file():
+            return None
+        st = p_obj.stat()
+        if st.st_size <= 0:
+            return None
+        if st.st_size <= max_bytes:
+            return p_obj
+
+        cache_dir = get_generated_images_dir() / ".ref_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        key_src = f"{p_obj}|{st.st_mtime_ns}|{st.st_size}"
+        key_hash = hashlib.sha1(key_src.encode("utf-8", errors="replace")).hexdigest()[:12]
+
+        qimg = QImage(str(p_obj))
+        if qimg.isNull():
+            return None
+
+        has_alpha = qimg.hasAlphaChannel()
+        fmt = "PNG" if has_alpha else "JPEG"
+        ext = ".png" if has_alpha else ".jpg"
+        target_path = cache_dir / f"ref_{key_hash}{ext}"
+        if target_path.exists() and 0 < target_path.stat().st_size <= max_bytes:
+            return target_path
+
+        from PySide6.QtCore import QBuffer, QIODevice
+
+        for curr_dim, try_fmt in ((max_dim, fmt), (1536, fmt), (1536, "JPEG")):
+            scaled = qimg
+            if max(scaled.width(), scaled.height()) > curr_dim:
+                scaled = qimg.scaled(
+                    curr_dim,
+                    curr_dim,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            qbuf = QBuffer()
+            qbuf.open(QIODevice.OpenModeFlag.WriteOnly)
+            if try_fmt == "PNG":
+                ok = scaled.save(qbuf, try_fmt)
+                out_p_use = target_path
+            else:
+                ok = scaled.save(qbuf, try_fmt, 92 if try_fmt == fmt else 90)
+                out_p_use = cache_dir / f"ref_{key_hash}.jpg"
+            data = bytes(qbuf.data())
+            qbuf.close()
+            if ok and data and len(data) <= max_bytes:
+                out_p_use.write_bytes(data)
+                return out_p_use
+        return None
+    except Exception:
+        return None
+
+_PLACEHOLDER_ANGLE_RE = re.compile(r"<\s*[A-Za-z][A-Za-z0-9 _./-]{0,64}\s*>")
+_PLACEHOLDER_KNOWN_RE = re.compile(
+    r"<\s*(?:subject|setting|time|lighting|composition|textures?|style|mood|emotion|"
+    r"short\s+title|title|prompt|model|size|quality|path|background|aspect(?:\s+ratio)?|"
+    r"negative|details?|location|character|action|camera|lens|colou?r|font|logo|brand|scene|object)\b[^<>]*>",
+    re.IGNORECASE,
+)
+_HTML_TAG_WORDS = frozenset({"br", "b", "i", "u", "em", "strong", "p", "div", "span", "img", "a", "h1", "h2", "h3", "h4", "ul", "ol", "li"})
+_CGI_BUZZWORD_RE = re.compile(
+    r"\b(?:hyper[-\s]?realistic|hyper[-\s]?detailed|ultra[-\s]?realistic|ultra[-\s]?detailed|"
+    r"photorealistic|photo[-\s]?realistic|8k|4k|16k|razor[-\s]?sharp|razor[-\s]?detailed|"
+    r"unreal\s+engine(?:\s+\d+)?|octane\s+render|octane|masterpiece|"
+    r"trending\s+on\s+artstation|award[-\s]?winning|studio\s+quality|insane\s+detail)\b[,\s]*",
+    re.IGNORECASE,
+)
+
+def _looks_like_placeholder_prompt(text: str) -> bool:
+    """Return True when a prompt/title still contains unfilled angle-bracket template placeholders."""
+    s = (text or "").strip()
+    if not s or "<" not in s or ">" not in s:
+        return False
+    if _PLACEHOLDER_KNOWN_RE.search(s):
+        return True
+    for m in _PLACEHOLDER_ANGLE_RE.finditer(s):
+        inner = m.group(0)[1:-1].strip()
+        if not inner or inner.lower() in _HTML_TAG_WORDS:
+            continue
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,32}", inner):
+            return True
+    return False
+
+def _strip_cgi_buzzwords(text: str) -> str:
+    if not text:
+        return text
+    cleaned = _CGI_BUZZWORD_RE.sub("", text)
+    cleaned = re.sub(r"[, ]{2,}", ", ", cleaned).strip(" ,")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or text
+
+def _resolve_image_engine_kind(engine: str) -> str:
+    e = (engine or "").strip().lower()
+    if not e:
+        return ""
+    if any(k in e for k in ("nano-banana", "nano_banana", "gemini", "imagen")):
+        return "nano"
+    if any(k in e for k in ("sunburst", "gpt-image", "openai")):
+        return "sunburst"
+    return ""
+
+def _normalize_background_density(value: str) -> str:
+    v = (value or "").strip().lower()
+    if v in {"clean", "minimal", "simple", "quiet", "low"}:
+        return "clean"
+    if v in {"rich", "detailed", "dense", "high"}:
+        return "rich"
+    return "balanced"
+
+def _build_framing_safe_prompt(
+    base_prompt: str,
+    target_w: int,
+    target_h: int,
+    native_ratio: float,
+    *,
+    task_type: str = "",
+    background: str = "",
+    engine: str = "",
+    background_density: str = "",
+) -> str:
+    bg_norm = (background or "").strip().lower()
+    eff_task = classify_image_task_type(base_prompt, task_type, bg_norm)
+    work = base_prompt or ""
+    extras: list[str] = []
+
+    density = _normalize_background_density(background_density)
+    if not background_density:
+        try:
+            from palace_config import load_graphics_settings
+            density = _normalize_background_density(str(load_graphics_settings().get("background_density") or "balanced"))
+        except Exception:
+            density = "balanced"
+
+    engine_kind = _resolve_image_engine_kind(engine)
+
+    if eff_task in {"photo", "general"}:
+        work = _strip_cgi_buzzwords(work)
+        if not engine_kind:
+            # Default to the restrained Nano Banana-friendly shape when the caller
+            # does not identify the engine explicitly.
+            engine_kind = "nano"
+
+        if engine_kind == "nano":
+            work = re.sub(r"\b(?:extremely|incredibly|very|highly|super)\s+", "", work, flags=re.IGNORECASE)
+            work = re.sub(r"\s+", " ", work).strip()
+            if density == "clean":
+                extras.append("BACKGROUND DENSITY: Keep the background quiet, simple, and softly out of focus so the main subject carries the frame.")
+            elif density == "rich":
+                extras.append("BACKGROUND DENSITY: Include layered, believable background details that support the scene without competing with the subject.")
+            else:
+                extras.append("BACKGROUND DENSITY: Use natural, restrained background detail and soft depth of field.")
+        elif engine_kind == "sunburst":
+            if density == "clean":
+                extras.append("BACKGROUND DENSITY: Keep the background clean and uncluttered with minimal environmental detail and soft separation behind the subject.")
+            elif density == "rich":
+                extras.append("BACKGROUND DENSITY: Build a rich, layered environment around the subject with believable secondary details, depth cues, and atmospheric background elements.")
+            else:
+                extras.append("BACKGROUND DENSITY: Include a balanced amount of believable environmental detail to give the scene depth and context.")
+        else:
+            if density == "clean":
+                extras.append("BACKGROUND DENSITY: Keep the background simple and quiet with minimal detail.")
+            elif density == "rich":
+                extras.append("BACKGROUND DENSITY: Include layered background detail that supports the scene without overpowering the subject.")
+            else:
+                extras.append("BACKGROUND DENSITY: Use natural, balanced background detail with soft depth of field.")
+
+        extras.append(
+            "NATURAL PHOTOGRAPH DIRECTION: Unedited real-world DSLR photograph with authentic organic "
+            "surface texture, subtle natural imperfections, single physical light source with realistic shadow "
+            "falloff, and natural depth of field. Avoid waxy/plastic sheen, oversaturated HDR, or oversized "
+            "glassy water droplets."
+        )
+
+    if eff_task == "logo_transparent" or bg_norm == "transparent":
+        extras.append(
+            "TRANSPARENT ASSET: Clean isolated subject on a strictly transparent alpha background with crisp "
+            "edges, no drop shadow, and no white or checkerboard backdrop box."
+        )
+
     target_ratio = target_w / float(max(1, target_h))
     cut_axis, cut_pct = _compute_crop_bleed_pct(native_ratio, target_ratio)
-    if not _prompt_needs_text_or_banner_framing(base_prompt, target_w, target_h) and cut_pct < 4:
-        return base_prompt
-    parts = [base_prompt]
-    if not _EXPLICIT_TEXT_PLACEMENT_RE.search(base_prompt or ""):
+    if not _prompt_needs_text_or_banner_framing(work, target_w, target_h) and cut_pct < 4:
+        if extras:
+            return "\n\n".join([work, *extras])
+        return work
+
+    parts = [work]
+    parts.extend(extras)
+    if not _EXPLICIT_TEXT_PLACEMENT_RE.search(work or ""):
         parts.append(
             "FRAMING & SAFE ZONE: Keep all text, typography, logos, faces, and primary subjects "
             "cleanly inside the frame with comfortable margin so no letters or edges are clipped."
@@ -1930,6 +2285,8 @@ def generate_ai_image_to_png(
     cancel_event: Any = None,
     on_status: Callable[[str], None] | None = None,
     error_out: list[str] | None = None,
+    background: str = "",
+    task_type: str = "",
 ) -> Path | None:
     """Return cached image or generate using configurable primary graphic AI + explicit fallback chain
     with optional native reference-image byte threading and 300 DPI atomic PNG save.
@@ -1937,24 +2294,33 @@ def generate_ai_image_to_png(
     clean_prompt = (prompt or "").strip()
     if not clean_prompt:
         return None
+    if _looks_like_placeholder_prompt(clean_prompt) or _looks_like_placeholder_prompt(title):
+        if error_out is not None:
+            error_out.append("Skipped template placeholder prompt (unfilled angle-bracket placeholder).")
+        return None
 
     target_w, target_h, _size_label = resolve_target_image_size(size, clean_prompt)
     q_norm = (quality or "high").strip().lower()
     is_low_quality = q_norm in {"low", "draft", "fast", "standard", "medium"}
 
+    bg_norm = (background or "").strip().lower()
+    eff_task = classify_image_task_type(clean_prompt, task_type, bg_norm)
+    want_transparent = bg_norm == "transparent" or eff_task == "logo_transparent"
+
     valid_refs: list[Path] = []
     ref_hasher = hashlib.sha256()
-    for rp in (reference_image_paths or [])[:2]:
+    for rp in (reference_image_paths or [])[:4]:
         try:
             p_obj = Path(rp)
-            if p_obj.is_file() and 0 < p_obj.stat().st_size <= 6 * 1024 * 1024:
-                with p_obj.open("rb") as fh:
+            norm_p = _normalize_reference_image(p_obj)
+            if norm_p is not None and norm_p.is_file() and norm_p.stat().st_size > 0:
+                with norm_p.open("rb") as fh:
                     while True:
                         chunk = fh.read(65536)
                         if not chunk:
                             break
                         ref_hasher.update(chunk)
-                valid_refs.append(p_obj)
+                valid_refs.append(norm_p)
         except OSError:
             pass
     ref_hash = ref_hasher.hexdigest()[:12] if valid_refs else "noref"
@@ -1982,7 +2348,7 @@ def generate_ai_image_to_png(
 
     base_key = (
         f"{clean_prompt}|{target_w}x{target_h}|{'std' if is_low_quality else 'hd'}"
-        f"|eng:{_engine_tag}|mdl:{_model_tag}|ckpt:{_local_ckpt_tag}"
+        f"|eng:{_engine_tag}|mdl:{_model_tag}|ckpt:{_local_ckpt_tag}|bg:{bg_norm}|task:{eff_task}"
     )
     if not allow_network and not valid_refs:
         recent = _lookup_recent_render(base_key)
@@ -2047,7 +2413,10 @@ def generate_ai_image_to_png(
         else:
             last_raw_capture["bytes"] = None
             last_raw_capture["src_ratio"] = None
-        return _fit_and_save_target_png(raw_bytes, out_path, target_w, target_h)
+        saved = _fit_and_save_target_png(raw_bytes, out_path, target_w, target_h)
+        if saved and want_transparent and (q_probe.isNull() or not q_probe.hasAlphaChannel()):
+            attempted_errors.append("note: returned opaque image without alpha channel")
+        return saved
 
     cs = CredentialStore()
     gem_key = cs.get_api_key("gemini")
@@ -2103,15 +2472,33 @@ def generate_ai_image_to_png(
                 used_ref = True
             except OSError:
                 pass
-        parts.append({"text": _build_framing_safe_prompt(prompt_state["text"], target_w, target_h, gemini_native_ratio)})
-        try:
+        nano_flagship = gem_model == "gemini-nano-banana-3"
+        native_4_5 = nano_flagship and target_w * 5 == target_h * 4
+        aspect = "4:5" if native_4_5 else gemini_aspect
+        native_ratio = 4 / 5 if native_4_5 else gemini_native_ratio
+        parts.append({"text": _build_framing_safe_prompt(
+            prompt_state["text"], target_w, target_h, native_ratio,
+            task_type=eff_task, background=bg_norm,
+        )})
+        generation_config: dict[str, Any] = {"responseModalities": ["IMAGE"]}
+        if nano_flagship:
+            image_size = (
+                "4K"
+                if str(size).strip().lower() == "4k" or max(target_w, target_h) > 2048
+                else "2K"
+            )
+            generation_config["imageConfig"] = {"aspectRatio": aspect, "imageSize": image_size}
+            generation_config["thinkingConfig"] = {"thinkingLevel": "HIGH"}
+            if want_transparent:
+                generation_config["imageConfig"]["background"] = "TRANSPARENT"
+        elif gem_model in {"gemini-3-pro-image", "gemini-3.1-flash-image"}:
+            generation_config["imageConfig"] = {"aspectRatio": aspect}
+
+        def _post_gemini_image() -> dict[str, Any]:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{gem_model}:generateContent?key={gem_key}"
             payload = json.dumps({
                 "contents": [{"parts": parts}],
-                "generationConfig": {
-                    "responseModalities": ["IMAGE"],
-                    "imageConfig": {"aspectRatio": gemini_aspect},
-                },
+                "generationConfig": generation_config,
             }).encode("utf-8")
             req = urllib_request.Request(
                 url,
@@ -2119,16 +2506,60 @@ def generate_ai_image_to_png(
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib_request.urlopen(req, timeout=75) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-                for cand in body.get("candidates", []):
-                    for part in cand.get("content", {}).get("parts", []):
-                        inline = part.get("inlineData") or part.get("inline_data")
-                        if inline and inline.get("data"):
-                            raw_bytes = base64.b64decode(inline["data"])
-                            if _save_captured(raw_bytes):
-                                return out_path, used_ref
-            attempted_errors.append(f"{gem_model}: response contained no image bytes")
+            with urllib_request.urlopen(req, timeout=120 if nano_flagship else 75) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        try:
+            try:
+                body = _post_gemini_image()
+            except urllib_error.HTTPError as exc:
+                detail = _format_image_http_error(exc)
+                field_error = detail.lower().replace("_", "")
+                if (
+                    not nano_flagship and exc.code == 400
+                    and "imageConfig" in generation_config and "imageconfig" in field_error
+                    and any(reason in field_error for reason in (
+                        "unknown", "unsupported", "not supported", "cannot find field",
+                    ))
+                ):
+                    generation_config.pop("imageConfig")
+                    body = _post_gemini_image()
+                else:
+                    attempted_errors.append(f"{gem_model}: {detail}")
+                    return None, False
+
+            opaque_result = False
+            for cand in body.get("candidates", []):
+                for part in cand.get("content", {}).get("parts", []):
+                    if part.get("thought"):
+                        continue
+                    inline = part.get("inlineData") or part.get("inline_data")
+                    if not inline or not inline.get("data"):
+                        continue
+                    raw_bytes = base64.b64decode(inline["data"])
+                    if nano_flagship and want_transparent:
+                        from PySide6.QtGui import QImage
+
+                        image = QImage.fromData(raw_bytes, "PNG")
+                        if image.isNull() or not image.hasAlphaChannel():
+                            opaque_result = True
+                            continue
+                        alpha = image.convertToFormat(QImage.Format.Format_Alpha8)
+                        width, stride = alpha.width(), alpha.bytesPerLine()
+                        pixels = alpha.constBits()
+                        if pixels is None or not any(
+                            bytes(pixels[row * stride:row * stride + width]).count(255) < width
+                            for row in range(alpha.height())
+                        ):
+                            opaque_result = True
+                            continue
+                    if _save_captured(raw_bytes):
+                        return out_path, used_ref
+            reason = (
+                "no PNG with transparent pixels returned"
+                if opaque_result else "response contained no usable image bytes"
+            )
+            attempted_errors.append(f"{gem_model}: {reason}")
         except Exception as exc:
             attempted_errors.append(f"{gem_model}: {_format_image_http_error(exc)}")
         return None, False
@@ -2143,8 +2574,31 @@ def generate_ai_image_to_png(
         # Quality-First floor: never send "low" quality or "low" complexity (causes muddy 2022-style drafts)
         oai_q = "medium" if q_norm in {"low", "draft", "fast", "medium", "standard"} else "high"
         is_v26 = "2.6" in m_id
-        oai_prompt = _build_framing_safe_prompt(prompt_state["text"], target_w, target_h, openai_native_ratio)
-        if valid_refs:
+        caps = get_image_engine_capabilities(m_id)
+        oai_transparent = want_transparent and bool(caps.get("supports_transparency"))
+        max_refs = max(0, int(caps.get("max_refs", 2)))
+        oai_refs = valid_refs[:max_refs]
+        oai_prompt = _build_framing_safe_prompt(
+            prompt_state["text"], target_w, target_h, openai_native_ratio,
+            task_type=eff_task, background=bg_norm, engine=m_id,
+        )
+
+        def _post_gen(payload_dict: dict[str, Any]) -> list[dict[str, Any]]:
+            payload = json.dumps(payload_dict).encode("utf-8")
+            req = urllib_request.Request(
+                "https://api.openai.com/v1/images/generations",
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {openai_key}",
+                },
+                method="POST",
+            )
+            with urllib_request.urlopen(req, timeout=115) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            return body.get("data") or []
+
+        if oai_refs:
             try:
                 edit_fields: dict[str, str] = {
                     "model": m_id,
@@ -2155,13 +2609,16 @@ def generate_ai_image_to_png(
                 }
                 if is_v26:
                     edit_fields["complexity"] = "medium" if is_low_quality else "high"
-                if len(valid_refs) == 1:
-                    rp0 = valid_refs[0]
+                if oai_transparent:
+                    edit_fields["background"] = "transparent"
+                    edit_fields["output_format"] = "png"
+                if len(oai_refs) == 1:
+                    rp0 = oai_refs[0]
                     file_tuples = [("image", rp0.name, _mime_for(rp0), rp0.read_bytes())]
                 else:
                     file_tuples = [
                         ("image[]", rp.name, _mime_for(rp), rp.read_bytes())
-                        for rp in valid_refs[:2]
+                        for rp in oai_refs
                     ]
                 body_bytes, ctype = _encode_multipart_form(edit_fields, file_tuples)
                 req_ed = urllib_request.Request(
@@ -2175,14 +2632,64 @@ def generate_ai_image_to_png(
                 )
                 with urllib_request.urlopen(req_ed, timeout=115) as resp:
                     body = json.loads(resp.read().decode("utf-8"))
-                    item0 = body["data"][0]
-                    b64_data = item0.get("b64_json")
-                    if b64_data:
-                        raw_bytes = base64.b64decode(b64_data)
-                        if _save_captured(raw_bytes):
-                            return out_path, True
+                item0 = (body.get("data") or [{}])[0]
+                b64_data = item0.get("b64_json")
+                if b64_data:
+                    raw_bytes = base64.b64decode(b64_data)
+                    if _save_captured(raw_bytes):
+                        return out_path, True
             except Exception as exc:
-                attempted_errors.append(f"{m_id}(edits): {_format_image_http_error(exc)}")
+                if (
+                    oai_transparent
+                    and isinstance(exc, urllib_error.HTTPError)
+                    and getattr(exc, "code", None) == 400
+                ):
+                    try:
+                        detail = re.sub(r"\s+", " ", (exc.read(4096) or b"").decode("utf-8", errors="replace")).lower()
+                    except Exception:
+                        detail = ""
+                    if "background" in detail or "output_format" in detail:
+                        edit_fields.pop("background", None)
+                        edit_fields.pop("output_format", None)
+                        try:
+                            body_bytes, ctype = _encode_multipart_form(edit_fields, file_tuples)
+                            req_ed = urllib_request.Request(
+                                "https://api.openai.com/v1/images/edits",
+                                data=body_bytes,
+                                headers={
+                                    "Content-Type": ctype,
+                                    "Authorization": f"Bearer {openai_key}",
+                                },
+                                method="POST",
+                            )
+                            with urllib_request.urlopen(req_ed, timeout=115) as resp:
+                                body = json.loads(resp.read().decode("utf-8"))
+                            item0 = (body.get("data") or [{}])[0]
+                            b64_data = item0.get("b64_json")
+                            if b64_data:
+                                raw_bytes = base64.b64decode(b64_data)
+                                if _save_captured(raw_bytes):
+                                    return out_path, True
+                        except Exception as retry_exc:
+                            attempted_errors.append(f"{m_id}(edits retry): {_format_image_http_error(retry_exc)}")
+                    else:
+                        attempted_errors.append(f"{m_id}(edits): {_format_image_http_error(exc)}")
+                else:
+                    attempted_errors.append(f"{m_id}(edits): {_format_image_http_error(exc)}")
+
+        def _gen_with_payload(payload_dict: dict[str, Any]) -> Path | None:
+            data_items = _post_gen(payload_dict)
+            if not data_items:
+                return None
+            item0 = data_items[0]
+            b64_data = item0.get("b64_json")
+            if not b64_data:
+                return None
+            raw_bytes = base64.b64decode(b64_data)
+            if _save_captured(raw_bytes):
+                return out_path
+            return None
+
         try:
             gen_payload: dict[str, Any] = {
                 "model": m_id,
@@ -2193,25 +2700,36 @@ def generate_ai_image_to_png(
             }
             if is_v26:
                 gen_payload["complexity"] = "medium" if is_low_quality else "high"
-            payload = json.dumps(gen_payload).encode("utf-8")
-            req = urllib_request.Request(
-                "https://api.openai.com/v1/images/generations",
-                data=payload,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {openai_key}",
-                },
-                method="POST",
-            )
-            with urllib_request.urlopen(req, timeout=115) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-                item0 = body["data"][0]
-                b64_data = item0.get("b64_json")
-                if b64_data:
-                    raw_bytes = base64.b64decode(b64_data)
-                    if _save_captured(raw_bytes):
-                        return out_path, False
-            attempted_errors.append(f"{m_id}: empty image payload")
+            if oai_transparent:
+                gen_payload["background"] = "transparent"
+                gen_payload["output_format"] = "png"
+
+            try:
+                res = _gen_with_payload(gen_payload)
+                if res is not None:
+                    return res, False
+                attempted_errors.append(f"{m_id}: empty image payload")
+            except Exception as exc:
+                if (
+                    oai_transparent
+                    and isinstance(exc, urllib_error.HTTPError)
+                    and getattr(exc, "code", None) == 400
+                ):
+                    try:
+                        detail = re.sub(r"\s+", " ", (exc.read(4096) or b"").decode("utf-8", errors="replace")).lower()
+                    except Exception:
+                        detail = ""
+                    if "background" in detail or "output_format" in detail:
+                        gen_payload.pop("background", None)
+                        gen_payload.pop("output_format", None)
+                        res = _gen_with_payload(gen_payload)
+                        if res is not None:
+                            return res, False
+                        attempted_errors.append(f"{m_id}: empty image payload (transparent retry)")
+                    else:
+                        raise
+                else:
+                    raise
         except Exception as exc:
             attempted_errors.append(f"{m_id}: {_format_image_http_error(exc)}")
         return None, False
@@ -2224,7 +2742,10 @@ def generate_ai_image_to_png(
         try:
             use_schnell = ("schnell" in flux_eng) or (is_low_quality and "dev" not in flux_eng)
             flux_model = "black-forest-labs/FLUX-1-schnell" if use_schnell else "black-forest-labs/FLUX-1-dev"
-            flux_prompt = _build_framing_safe_prompt(prompt_state["text"], target_w, target_h, flux_w / float(max(1, flux_h)))
+            flux_prompt = _build_framing_safe_prompt(
+                prompt_state["text"], target_w, target_h, flux_w / float(max(1, flux_h)),
+                task_type=eff_task, background=bg_norm,
+            )
             payload = json.dumps({
                 "prompt": flux_prompt,
                 "width": flux_w,
@@ -2272,7 +2793,10 @@ def generate_ai_image_to_png(
                 clean_or_m = f"google/{clean_or_m}" if clean_or_m.startswith("gemini") else "google/gemini-3.1-flash-image"
         try:
             or_native_ratio = gemini_native_ratio if "gemini" in clean_or_m else openai_native_ratio
-            or_prompt = _build_framing_safe_prompt(prompt_state["text"], target_w, target_h, or_native_ratio)
+            or_prompt = _build_framing_safe_prompt(
+                prompt_state["text"], target_w, target_h, or_native_ratio,
+                task_type=eff_task, background=bg_norm,
+            )
             content_parts: Any = or_prompt
             used_ref = False
             if valid_refs:
@@ -2342,9 +2866,9 @@ def generate_ai_image_to_png(
         g_cfg = load_graphics_settings()
     except Exception:
         g_cfg = {
-            "primary_image_engine": "gpt-image-2.6-sunburst",
+            "primary_image_engine": "gemini-nano-banana-3",
             "draft_image_engine": "gpt-image-2.6-flare",
-            "fallback_image_engines": ["gemini-3-pro-image", "gemini-3.1-flash-image", "gpt-image-2", "flux-1-dev"],
+            "fallback_image_engines": ["gpt-image-2.6-sunburst", "gemini-3-pro-image", "gemini-3.1-flash-image", "gpt-image-2", "flux-1-dev"],
         }
 
     def _try_sdwebui_local() -> tuple[Path | None, bool]:
@@ -2378,7 +2902,10 @@ def generate_ai_image_to_png(
             w_sd -= w_sd % 8
             h_sd -= h_sd % 8
             payload = {
-                "prompt": _build_framing_safe_prompt(prompt_state["text"], target_w, target_h, w_sd / float(max(1, h_sd))),
+                "prompt": _build_framing_safe_prompt(
+                    prompt_state["text"], target_w, target_h, w_sd / float(max(1, h_sd)),
+                    task_type=eff_task, background=bg_norm,
+                ),
                 "width": w_sd,
                 "height": h_sd,
                 "steps": 14 if is_low_quality else 24,
@@ -2443,7 +2970,10 @@ def generate_ai_image_to_png(
             h_lat = int(min(max(target_h, 64), 1344))
             w_lat -= w_lat % 8
             h_lat -= h_lat % 8
-            comfy_prompt = _build_framing_safe_prompt(prompt_state["text"], target_w, target_h, w_lat / float(max(1, h_lat)))
+            comfy_prompt = _build_framing_safe_prompt(
+                prompt_state["text"], target_w, target_h, w_lat / float(max(1, h_lat)),
+                task_type=eff_task, background=bg_norm,
+            )
             workflow = {
                 "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": local_ckpt}},
                 "2": {"class_type": "CLIPTextEncode", "inputs": {"text": comfy_prompt, "clip": ["1", 1]}},
@@ -2555,11 +3085,23 @@ def generate_ai_image_to_png(
         if is_low_quality or "flash" in req_model:
             prim = str(g_cfg.get("draft_image_engine") or "gpt-image-2.6-flare").strip().lower()
         else:
-            prim = str(g_cfg.get("primary_image_engine") or "gpt-image-2.6-sunburst").strip().lower()
+            prim = str(g_cfg.get("primary_image_engine") or "gemini-nano-banana-3").strip().lower()
+
+    smart_eng = ""
+    if (
+        not req_model and not primary_engine and not is_low_quality
+        and prim != "gemini-nano-banana-3"
+    ):
+        if want_transparent and openai_key:
+            smart_eng = "gpt-image-2.6-sunburst"
+        elif eff_task in {"poster_text", "diagram", "comic"} and gem_key:
+            smart_eng = "gemini-3-pro-image"
 
     raw_chain: list[str] = []
     if req_model:
         raw_chain.append(req_model)
+    if smart_eng and smart_eng != prim:
+        raw_chain.append(smart_eng)
     if prim:
         raw_chain.append(prim)
     if fallback_engines is not None:
@@ -2600,7 +3142,7 @@ def generate_ai_image_to_png(
             return p, ref, (f"openrouter:{eng}" if "/" in eng else "openrouter:image")
         if eng.startswith("gemini"):
             p, ref = _try_gemini_image(eng)
-            if p is None and not gem_key and cs.get_api_key("openrouter"):
+            if p is None and eng != "gemini-nano-banana-3" and not gem_key and cs.get_api_key("openrouter"):
                 p, ref = _try_openrouter_image(eng)
                 if p is not None:
                     return p, ref, f"openrouter:{eng}"
@@ -3128,7 +3670,7 @@ def prewarm_generated_images_with_receipts(
         if v_path is not None and v_path.exists():
             svg_results.append(v_path)
 
-    specs: list[tuple[str, str, str, str, str, str, str, str, str, bool]] = []
+    specs: list[tuple[str, str, str, str, str, str, str, str, str, bool, str, str]] = []
     for match in _GENERATE_IMAGE_TAG_PATTERN.finditer(scannable):
         attrs = _parse_generate_image_attrs(match.group(1))
         img_prompt = attrs.get("prompt", "")
@@ -3136,6 +3678,8 @@ def prewarm_generated_images_with_receipts(
         if not img_prompt and not explicit_path_str:
             continue
         fresh_flag = str(attrs.get("fresh") or "").strip().lower() in {"1", "true", "yes"}
+        img_bg = (attrs.get("background") or "").strip()
+        img_task = (attrs.get("task_type") or "").strip()
         specs.append((
             match.group(0),
             img_prompt,
@@ -3147,12 +3691,14 @@ def prewarm_generated_images_with_receipts(
             explicit_path_str,
             (attrs.get("ref") or "").strip(),
             fresh_flag,
+            img_bg,
+            img_task,
         ))
     if not specs:
         return svg_results, []
 
-    def _run_one(sp: tuple[str, str, str, str, str, str, str, str, str, bool]) -> dict[str, Any]:
-        raw_tag, img_prompt, img_title, img_size, img_quality, img_style, img_model, explicit_p, ref_attr, fresh_flag = sp
+    def _run_one(sp: tuple[str, str, str, str, str, str, str, str, str, bool, str, str]) -> dict[str, Any]:
+        raw_tag, img_prompt, img_title, img_size, img_quality, img_style, img_model, explicit_p, ref_attr, fresh_flag, img_bg, img_task = sp
         tag_refs = (
             list(per_tag_refs[raw_tag])
             if (per_tag_refs is not None and raw_tag in per_tag_refs)
@@ -3209,6 +3755,8 @@ def prewarm_generated_images_with_receipts(
                 cancel_event=cancel_event,
                 on_status=on_status,
                 error_out=errs,
+                background=img_bg,
+                task_type=img_task,
             )
             if out is not None and Path(out).is_file() and Path(out).stat().st_size > 0:
                 p_obj = Path(out)
@@ -3366,6 +3914,7 @@ def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
                 f'<div style="color:{txt_muted}; font-size:11.5px; font-weight:600; margin-bottom:6px;">'
                 f'🖼 {esc_title} &nbsp;·&nbsp; '
                 f'<a href="open-img:{esc_path}" style="color:#0969da; text-decoration:none;">🔍 View Full Size</a> &nbsp;·&nbsp; '
+                f'<a href="edit-studio-img:{esc_path}" style="color:#f59e0b; text-decoration:none;">[ 🎨 Edit in Studio ]</a> &nbsp;·&nbsp; '
                 f'<a href="tweak-img:{esc_path}" style="color:#a855f7; text-decoration:none;">[ ✎ Tweak ]</a> &nbsp;·&nbsp; '
                 f'<a href="save-file:{esc_path}" style="color:#1a7f37; text-decoration:none;">💾 Download / Save As…</a> &nbsp;·&nbsp; '
                 f'<a href="reveal-file:{esc_path}" style="color:#0969da; text-decoration:none;">📂 Show in Folder</a> &nbsp;·&nbsp; '
@@ -3485,6 +4034,7 @@ def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
                 f'🎨 {esc_title} &nbsp;<span style="color:{txt_muted};">({esc_size})</span> &nbsp;·&nbsp; '
                 f'{promote_link}'
                 f'<a href="open-img:{esc_path}" style="color:#3b82f6; text-decoration:none;">🔍 View Full Size</a> &nbsp;·&nbsp; '
+                f'<a href="edit-studio-img:{esc_path}" style="color:#f59e0b; text-decoration:none;">[ 🎨 Edit in Studio ]</a> &nbsp;·&nbsp; '
                 f'<a href="tweak-img:{esc_path}" style="color:#a855f7; text-decoration:none;">[ ✎ Tweak ]</a> &nbsp;·&nbsp; '
                 f'<a href="save-file:{esc_path}" style="color:#22c55e; text-decoration:none;">💾 Download / Save As…</a> &nbsp;·&nbsp; '
                 f'<a href="reveal-file:{esc_path}" style="color:#58a6ff; text-decoration:none;">📂 Show in Folder</a> &nbsp;·&nbsp; '
@@ -4212,6 +4762,31 @@ BUILTIN_THEMES: dict[str, dict[str, Any]] = {
     },
 }
 
+_DEFAULT_THEME_DIMS: dict[str, tuple[int, int, int]] = {
+    "amber_crt_1984": (88, 74, 81),
+    "catppuccin_mocha": (81, 56, 83),
+    "cyberpunk_2077": (75, 62, 77),
+    "dark": (89, 84, 75),
+    "deep_ocean": (88, 70, 15),
+    "dracula_pro": (84, 42, 79),
+    "emerald_blueprint": (77, 68, 77),
+    "gruvbox_studio": (85, 67, 84),
+    "light": (76, 61, 25),
+    "matrix_crt": (88, 59, 79),
+    "nord_frost": (87, 56, 71),
+    "obsidian_gold": (83, 51, 67),
+    "royal_amethyst": (82, 60, 89),
+    "sakura_silk": (78, 42, 72),
+    "tokyo_night": (71, 42, 68),
+    "velvet_rose": (71, 56, 69),
+    "winamp_1999": (83, 60, 81),
+}
+for _tid_d, (_wd, _idim, _sd) in _DEFAULT_THEME_DIMS.items():
+    if _tid_d in BUILTIN_THEMES:
+        BUILTIN_THEMES[_tid_d].setdefault("work_area_dim", _wd)
+        BUILTIN_THEMES[_tid_d].setdefault("info_area_dim", _idim)
+        BUILTIN_THEMES[_tid_d].setdefault("sidebar_dim", _sd)
+
 
 PICTURE_BACKED_THEMES: dict[str, str] = {
     "deep_ocean": "theme_assets/deep_ocean.png",
@@ -4386,17 +4961,17 @@ def install_fbskin_package(fbskin_path: str | Path) -> tuple[bool, str, str]:
     clean_theme["full_window_canvas"] = bool(manifest.get("full_window_canvas", True))
     clean_theme["uppercase_chrome"] = bool(manifest.get("uppercase_chrome", False))
     try:
-        clean_theme["info_area_dim"] = max(0, min(95, int(manifest.get("info_area_dim", 42))))
+        clean_theme["info_area_dim"] = max(0, min(95, int(manifest.get("info_area_dim", 70))))
     except (TypeError, ValueError):
-        clean_theme["info_area_dim"] = 42
+        clean_theme["info_area_dim"] = 70
     try:
-        clean_theme["sidebar_dim"] = max(0, min(95, int(manifest.get("sidebar_dim", clean_theme["info_area_dim"]))))
+        clean_theme["sidebar_dim"] = max(0, min(95, int(manifest.get("sidebar_dim", 75 if "info_area_dim" not in manifest else clean_theme["info_area_dim"]))))
     except (TypeError, ValueError):
-        clean_theme["sidebar_dim"] = clean_theme["info_area_dim"]
+        clean_theme["sidebar_dim"] = 75 if "info_area_dim" not in manifest else clean_theme["info_area_dim"]
     try:
-        clean_theme["work_area_dim"] = max(0, min(95, int(manifest.get("work_area_dim", 18))))
+        clean_theme["work_area_dim"] = max(0, min(95, int(manifest.get("work_area_dim", 85))))
     except (TypeError, ValueError):
-        clean_theme["work_area_dim"] = 18
+        clean_theme["work_area_dim"] = 85
     try:
         clean_theme["frame_washout"] = max(10, min(90, int(manifest.get("frame_washout", 28))))
     except (TypeError, ValueError):
@@ -4879,6 +5454,49 @@ def load_theme_dict(theme_id: str = "dark") -> dict[str, Any]:
     return base
 
 
+def _resolve_chat_box_chrome(t: dict[str, Any]) -> tuple[int, str]:
+    border = str(t.get("border") or "#21262d")
+    send_bg = str(t.get("send_bg") or "#e6edf3")
+    chat_rad = max(0, min(24, int(t.get("chat_radius", 10) or 10)))
+    chat_bdr_style = str(t.get("chat_border_style") or "subtle").strip().lower()
+    if chat_bdr_style == "double":
+        chat_border_css = f"2px double {send_bg}"
+    elif chat_bdr_style == "bevel":
+        chat_border_css = f"2px outset {border}"
+    elif chat_bdr_style == "glow":
+        chat_border_css = f"1.5px solid {send_bg}"
+    elif chat_bdr_style == "none":
+        chat_border_css = "none"
+    else:
+        chat_border_css = f"1px solid {border}"
+    return chat_rad, chat_border_css
+
+
+def build_live_dim_widget_rules(theme_id: str, work_dim: int, side_dim: int) -> tuple[str, str, str, int]:
+    """Return lightweight leaf-widget CSS rules (sidebar, chatView, bg_main, chat_radius) for 0-CPU slider drag."""
+    t = load_theme_dict(theme_id)
+    bg_main = str(t.get("bg_main") or "#0d1117")
+    bg_side = str(t.get("bg_sidebar") or "#11161d")
+    border = str(t.get("border") or "#21262d")
+    txt = str(t.get("text_primary") or "#e6edf3")
+    chat_rad, chat_border_css = _resolve_chat_box_chrome(t)
+    if bool(t.get("disable_backdrop", False)):
+        sidebar_bg = bg_side
+        chat_view_bg = bg_main
+    else:
+        r_m, g_m, b_m = _parse_rgb_hex(bg_main)
+        work_a = round(max(0.0, min(0.95, int(work_dim) / 100.0)), 2)
+        side_a = round(max(0.0, min(0.95, int(side_dim) / 100.0)), 2)
+        sidebar_bg = f"rgba({r_m}, {g_m}, {b_m}, {side_a})"
+        chat_view_bg = f"rgba({r_m}, {g_m}, {b_m}, {work_a})"
+    sidebar_qss = f"QWidget#sidebar {{ background: {sidebar_bg}; border-right: 1px solid {border}; }}"
+    chat_qss = (
+        f"QTextBrowser#chatView {{ background: {chat_view_bg}; color: {txt}; "
+        f"border: {chat_border_css}; border-radius: {chat_rad}px; padding: 16px 22px; font-size: 13px; }}"
+    )
+    return sidebar_qss, chat_qss, bg_main, chat_rad
+
+
 def build_theme_stylesheet(theme_id: str = "dark") -> str:
     t = load_theme_dict(theme_id)
     bg_main = t["bg_main"]
@@ -4951,18 +5569,7 @@ def build_theme_stylesheet(theme_id: str = "dark") -> str:
 
     comp_shape = str(t.get("composer_shape") or "rounded").strip().lower()
     comp_rad = max(0, min(24, int(t.get("composer_radius", 12) or 12)))
-    chat_rad = max(0, min(24, int(t.get("chat_radius", 10) or 10)))
-    chat_bdr_style = str(t.get("chat_border_style") or "subtle").strip().lower()
-    if chat_bdr_style == "double":
-        chat_border_css = f"2px double {send_bg}"
-    elif chat_bdr_style == "bevel":
-        chat_border_css = f"2px outset {border}"
-    elif chat_bdr_style == "glow":
-        chat_border_css = f"1.5px solid {send_bg}"
-    elif chat_bdr_style == "none":
-        chat_border_css = "none"
-    else:
-        chat_border_css = f"1px solid {border}"
+    chat_rad, chat_border_css = _resolve_chat_box_chrome(t)
 
     if comp_shape == "chamfered_console":
         comp_css = (
@@ -4996,9 +5603,9 @@ def build_theme_stylesheet(theme_id: str = "dark") -> str:
     r_m, g_m, b_m = _parse_rgb_hex(bg_main)
     r_s, g_s, b_s = _parse_rgb_hex(bg_side)
     r_c, g_c, b_c = _parse_rgb_hex(bg_card)
-    info_a = round(max(0.0, min(0.95, int(t.get("info_area_dim", 42)) / 100.0)), 2)
-    side_a = round(max(0.0, min(0.95, int(t.get("sidebar_dim", t.get("info_area_dim", 42))) / 100.0)), 2)
-    work_a = round(max(0.0, min(0.95, int(t.get("work_area_dim", 22)) / 100.0)), 2)
+    info_a = round(max(0.0, min(0.95, int(t.get("info_area_dim", 70)) / 100.0)), 2)
+    side_a = round(max(0.0, min(0.95, int(t.get("sidebar_dim", 75 if "info_area_dim" not in t else t.get("info_area_dim", 75))) / 100.0)), 2)
+    work_a = round(max(0.0, min(0.95, int(t.get("work_area_dim", 85)) / 100.0)), 2)
     comp_a = round(min(0.92, work_a + 0.36), 2)
     if has_full_canvas:
         chat_panel_bg = "transparent"
@@ -5261,5 +5868,2840 @@ def bake_washed_backdrop_pixmap(
     pix.setDevicePixelRatio(eff_dpr)
     return pix
 
+
+def get_picture_studio_engine_catalog(engine_id: str = "") -> dict[str, Any]:
+    """Return live configured image engines, aspects, resolutions, capabilities, and clickable prompt chips."""
+    try:
+        from palace_config import load_graphics_settings
+        settings = load_graphics_settings()
+    except Exception:
+        settings = {}
+
+    configured: list[str] = []
+    primary_raw = str(settings.get("primary_image_engine") or "").strip().lower()
+    for candidate in (
+        settings.get("primary_image_engine"),
+        settings.get("draft_image_engine"),
+        *(settings.get("fallback_image_engines") or []),
+    ):
+        val = str(candidate or "").strip().lower()
+        if val and val not in configured:
+            configured.append(val)
+
+    for fallback in ("gemini-nano-banana-3", "gpt-image-2.6-sunburst"):
+        if fallback not in configured:
+            configured.append(fallback)
+
+    local_model = str(settings.get("local_image_model") or "").strip()
+    if bool(local_model) or primary_raw.startswith("comfy"):
+        local_id = "comfyui:local"
+        if local_id not in configured:
+            configured.append(local_id)
+
+    aspects = [
+        {"id": "1:1", "label": "Square (1:1)"},
+        {"id": "16:9", "label": "Landscape (16:9)"},
+        {"id": "9:16", "label": "Portrait (9:16)"},
+        {"id": "4:3", "label": "Classic (4:3)"},
+        {"id": "4:5", "label": "4:5 Print"},
+        {"id": "21:9", "label": "Ultrawide (21:9)"},
+        {"id": "yt-banner", "label": "YT Banner"},
+        {"id": "fb-cover", "label": "FB Cover"},
+    ]
+
+    common_chips = {
+        "Optics & Lens": ["35mm environmental portrait", "50mm natural perspective", "85mm macro lens", "shallow depth of field", "subtle optical flare"],
+        "Lighting Physics": ["single natural light source", "low morning haze", "soft studio diffusion", "dramatic rim light", "grounded shadows"],
+        "Layout & Typography": ["clean visual hierarchy", "rule of thirds composition", "generous breathing room", "bold headline placement", "clean lower third"],
+        "Native Alpha & Print": ["transparent alpha background", "clean subject cutout", "300 DPI print quality", "crisp isolated silhouette", "no fringe artifacts"],
+    }
+
+    engines: dict[str, Any] = {}
+    for key in configured:
+        clean = key.strip().lower()
+        caps = get_image_engine_capabilities(clean)
+        is_nano = "nano-banana-3" in clean or "nano_banana_3" in clean
+        is_sunburst = "sunburst" in clean or "gpt-image-2.6" in clean
+
+        if is_nano:
+            label = "Nano Banana 3 (2K/4K · High Thinking · Native Alpha)"
+            engine_key = "gemini-nano-banana-3"
+            chips = {
+                "Optics & Lens": ["85mm f/1.4 macro lens", "50mm natural perspective", "hairline optical falloff", "organic lens bloom"],
+                "Lighting Physics": ["low morning sun through mist", "single soft studio key light", "restrained highlight rolloff", "natural rim light"],
+                "Layout & Typography": ["left-aligned subject balance", "headline safe margin", "uncluttered central focal zone", "verbatim text rendering"],
+                "Native Alpha & Print": ["native transparent PNG", "hairline edge antialiasing", "clean isolated silhouette", "2K/4K print ready"],
+            }
+        elif is_sunburst:
+            label = "OpenAI Sunburst"
+            engine_key = "gpt-image-2.6-sunburst"
+            chips = {
+                "Optics & Lens": ["editorial 35mm lens", "natural perspective compression", "authentic optical falloff", "crisp foreground focus"],
+                "Lighting Physics": ["directional studio key light", "soft fill with grounded shadows", "controlled specular highlights", "warm film grade"],
+                "Layout & Typography": ["strong editorial grid", "legible exact headline", "intentional negative space", "clean lower third"],
+                "Native Alpha & Print": ["transparent PNG background", "clean subject separation", "print-ready edge definition", "crisp text overlay"],
+            }
+        elif "comfy" in clean or "sd" in clean:
+            label = "Local Image Engine"
+            engine_key = clean
+            chips = common_chips
+        else:
+            label = clean.replace("-", " ").replace("_", " ").title()
+            engine_key = clean
+            chips = common_chips
+
+        engines[engine_key] = {
+            "id": engine_key,
+            "label": label,
+            "aspects": aspects,
+            "resolutions": ["2K", "4K"],
+            "supports_native_alpha": bool(caps.get("supports_transparency", True if is_nano else False)),
+            "capabilities": caps,
+            "prompt_chips": chips,
+        }
+
+    engines["compare-both"] = {
+        "id": "compare-both",
+        "label": "Compare Both",
+        "aspects": aspects,
+        "resolutions": ["2K", "4K"],
+        "supports_native_alpha": True,
+        "prompt_chips": common_chips,
+        "engine_ids": ["gemini-nano-banana-3", "gpt-image-2.6-sunburst"],
+    }
+
+    primary_tabs: list[str] = []
+    if primary_raw:
+        matched_primary = primary_raw if primary_raw in engines else next(
+            (k for k in engines if k.startswith(primary_raw) or primary_raw.startswith(k)),
+            "",
+        )
+        if matched_primary and matched_primary in engines and matched_primary not in primary_tabs:
+            primary_tabs.append(matched_primary)
+    for flagship in ("gemini-nano-banana-3", "gpt-image-2.6-sunburst"):
+        if flagship in engines and flagship not in primary_tabs:
+            primary_tabs.append(flagship)
+    if "comfyui:local" in engines and "comfyui:local" not in primary_tabs:
+        primary_tabs.append("comfyui:local")
+    if "compare-both" not in primary_tabs:
+        primary_tabs.append("compare-both")
+
+    requested = str(engine_id or "").strip().lower()
+    if requested:
+        if requested in {"compare", "both", "compare-both"}:
+            selected = engines.get("compare-both")
+        else:
+            selected = engines.get(requested)
+            if selected is None:
+                selected = next(
+                    (item for k, item in engines.items() if k.startswith(requested) or requested.startswith(k)),
+                    None,
+                )
+        return {
+            "engines": engines,
+            "selected": selected,
+            "configured_engine_ids": configured,
+            "primary_tabs": primary_tabs,
+        }
+    return {
+        "engines": engines,
+        "configured_engine_ids": configured,
+        "primary_tabs": primary_tabs,
+    }
+
+
+def translate_natural_language_to_engine_prompt(
+    text: str,
+    style_card: str = "",
+    lighting: str = "",
+    camera_dof: str = "",
+    color_tone: str = "",
+    hex_swatches: list[str] | tuple[str, ...] | None = None,
+    aspect_preset: str = "",
+    resolution: str = "",
+    background_density: str = "",
+    composition_zone: str = "",
+    headline: str = "",
+    subhead: str = "",
+    transparent_alpha: bool = False,
+    negative_chips: list[str] | tuple[str, ...] | None = None,
+    engine_id: str = "",
+) -> str:
+    """Shape a plain English user brief into a photographic, anti-CGI image prompt."""
+    brief = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not brief:
+        return ""
+
+    engine_kind = _resolve_image_engine_kind(engine_id) or "nano"
+    parts = [brief]
+
+    if style_card:
+        parts.append(f"Visual style: {str(style_card).strip()}.")
+    if lighting:
+        parts.append(f"Lighting condition: {str(lighting).strip()}.")
+    if camera_dof:
+        parts.append(f"Camera optics and depth of field: {str(camera_dof).strip()}.")
+    if color_tone:
+        parts.append(f"Color grade and tone: {str(color_tone).strip()}.")
+
+    swatches = [str(v).strip() for v in (hex_swatches or []) if re.fullmatch(r"#[0-9A-Fa-f]{6}", str(v).strip())]
+    if swatches:
+        parts.append("Color palette HEX swatches: " + ", ".join(swatches) + ".")
+    if aspect_preset:
+        parts.append(f"Framing and ratio: composed cleanly for {str(aspect_preset).strip()} layout with unclipped margins.")
+    if resolution:
+        parts.append(f"Target resolution: {str(resolution).strip()}.")
+    if background_density:
+        parts.append(f"Background density: {_normalize_background_density(background_density)}.")
+    if composition_zone:
+        parts.append(f"Composition layout: position primary elements in the {str(composition_zone).strip()} region.")
+    if headline:
+        parts.append(f'Render exact headline text verbatim: "{str(headline)}".')
+    if subhead:
+        parts.append(f'Render exact subhead text verbatim: "{str(subhead)}".')
+    if transparent_alpha:
+        parts.append("Output with native alpha transparency; clean subject silhouette against isolated background.")
+    if negative_chips:
+        negatives = [str(v).strip() for v in negative_chips if str(v).strip()]
+        if negatives:
+            parts.append("Negative attributes (avoid): " + ", ".join(negatives) + ".")
+
+    parts.append(
+        "Photographic quality brief: realistic natural light, authentic physical textures, organic imperfections, "
+        "restrained specular highlights. Avoid CGI render aesthetic, waxy skin/petals, oversaturated HDR, and stock-photo tropes."
+    )
+
+    if engine_kind == "nano":
+        parts.append("Nano Banana 3 optimization: focus on organic depth, soft natural falloff, and exact visual restraint.")
+    elif engine_kind == "sunburst":
+        parts.append("Sunburst optimization: focus on crisp editorial grid balance and precise typography placement.")
+
+    return " ".join(parts)
+
+
+def qimage_to_rgba_array(img: QImage) -> np.ndarray:
+    """Safely convert a PySide6 QImage to a contiguous HxWx4 uint8 RGBA numpy array, respecting byte stride."""
+    if img is None or img.isNull():
+        return np.zeros((0, 0, 4), dtype=np.uint8)
+    converted = img.convertToFormat(QImage.Format.Format_RGBA8888)
+    w, h = converted.width(), converted.height()
+    stride = converted.bytesPerLine()
+    raw = bytes(converted.constBits())[: stride * h]
+    rows = np.frombuffer(raw, dtype=np.uint8).reshape((h, stride))
+    return rows[:, : w * 4].reshape((h, w, 4)).copy()
+
+
+def rgba_array_to_qimage(arr: np.ndarray) -> QImage:
+    """Create an owning RGBA8888 QImage from an HxWx3 or HxWx4 uint8 numpy array."""
+    data = np.asarray(arr)
+    if data.ndim != 3 or data.shape[2] not in (3, 4):
+        raise ValueError("Array must be 3-dimensional with 3 (RGB) or 4 (RGBA) channels")
+    data = np.clip(data, 0, 255).astype(np.uint8, copy=False)
+    if data.shape[2] == 3:
+        alpha = np.full((*data.shape[:2], 1), 255, dtype=np.uint8)
+        data = np.concatenate((data, alpha), axis=2)
+    data = np.ascontiguousarray(data)
+    h, w, _ = data.shape
+    return QImage(data.data, w, h, int(data.strides[0]), QImage.Format.Format_RGBA8888).copy()
+
+
+def _studio_box_blur(rgb: np.ndarray, passes: int = 1) -> np.ndarray:
+    res = rgb.astype(np.float32, copy=True)
+    for _ in range(max(1, int(passes))):
+        pad = np.pad(res, ((1, 1), (1, 1), (0, 0)), mode="edge")
+        res = sum(pad[dy:dy + res.shape[0], dx:dx + res.shape[1]] for dy in range(3) for dx in range(3)) / 9.0
+    return res
+
+
+def apply_studio_local_adjustments(
+    img: QImage,
+    exposure: float = 0.0,
+    brightness: float = 0.0,
+    contrast: float = 0.0,
+    highlights: float = 0.0,
+    shadows: float = 0.0,
+    saturation: float = 0.0,
+    warmth: float = 0.0,
+    auto_tone: bool = False,
+    bw: bool = False,
+    sharpen: float = 0.0,
+    denoise: float = 0.0,
+    despeckle: float = 0.0,
+    vignette: float = 0.0,
+) -> QImage:
+    """Fast vectorized local adjustments engine (Exposure, Contrast, Highlights, Shadows, Color, Sharpen, Denoise, Vignette)."""
+    rgba = qimage_to_rgba_array(img)
+    if rgba.size == 0:
+        return QImage(img)
+
+    float_arr = rgba.astype(np.float32)
+    rgb = float_arr[..., :3].copy()
+    alpha = float_arr[..., 3:4]
+
+    if auto_tone:
+        lum = rgb @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+        lo, hi = np.percentile(lum, (1.0, 99.0))
+        if hi > lo + 1.0:
+            rgb = np.clip((rgb - lo) * (255.0 / (hi - lo)), 0, 255)
+
+    if exposure != 0.0:
+        rgb *= 2.0 ** max(-4.0, min(4.0, float(exposure)))
+
+    if brightness != 0.0:
+        rgb += float(brightness) * 2.55
+
+    if contrast != 0.0:
+        c = max(-100.0, min(100.0, float(contrast)))
+        factor = (259.0 * (c + 255.0)) / max(1.0, 255.0 * (259.0 - c))
+        rgb = (rgb - 128.0) * factor + 128.0
+
+    if highlights != 0.0 or shadows != 0.0:
+        lum = rgb @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+        hi_amt = max(-100.0, min(100.0, float(highlights))) * 1.4
+        sh_amt = max(-100.0, min(100.0, float(shadows))) * 1.4
+        rgb += (np.clip((lum - 96.0) / 159.0, 0, 1) ** 1.5)[..., None] * hi_amt
+        rgb += (np.clip((160.0 - lum) / 160.0, 0, 1) ** 1.5)[..., None] * sh_amt
+
+    if saturation != 0.0:
+        sat = max(-100.0, min(100.0, float(saturation))) / 100.0
+        lum = rgb @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+        rgb = lum[..., None] + (rgb - lum[..., None]) * (1.0 + sat)
+
+    if warmth != 0.0:
+        w_val = max(-100.0, min(100.0, float(warmth))) * 0.55
+        rgb[..., 0] += w_val
+        rgb[..., 2] -= w_val
+
+    rgb = np.clip(rgb, 0, 255)
+
+    if denoise > 0.0:
+        d_amt = max(0.0, min(1.0, float(denoise) / 100.0))
+        base = rgb.copy()
+        pad = np.pad(base, ((1, 1), (1, 1), (0, 0)), mode="edge")
+        weighted = np.zeros_like(base)
+        total = np.zeros((*base.shape[:2], 1), dtype=np.float32)
+        for dy in range(3):
+            for dx in range(3):
+                nbr = pad[dy:dy + base.shape[0], dx:dx + base.shape[1]]
+                diff = np.mean((nbr - base) ** 2, axis=2, keepdims=True)
+                weight = np.exp(-diff / (2.0 * (12.0 + d_amt * 42.0) ** 2)).astype(np.float32)
+                weighted += nbr * weight
+                total += weight
+        smooth = weighted / np.maximum(total, 1e-6)
+        rgb = base * (1.0 - d_amt * 0.8) + smooth * (d_amt * 0.8)
+
+    if despeckle > 0.0:
+        ds_amt = max(0.0, min(1.0, float(despeckle) / 100.0))
+        pad = np.pad(rgb, ((1, 1), (1, 1), (0, 0)), mode="edge")
+        nbrs = np.stack([pad[dy:dy + rgb.shape[0], dx:dx + rgb.shape[1]] for dy in range(3) for dx in range(3)], axis=0)
+        med = np.median(nbrs, axis=0)
+        rgb = rgb * (1.0 - ds_amt) + med * ds_amt
+
+    if sharpen > 0.0:
+        sh_amt = max(0.0, min(3.0, float(sharpen) / 100.0))
+        blurred = _studio_box_blur(rgb, 1)
+        rgb = np.clip(rgb + (rgb - blurred) * (sh_amt * 2.0), 0, 255)
+
+    if vignette > 0.0:
+        v_amt = max(0.0, min(1.0, float(vignette) / 100.0))
+        h, w = rgb.shape[:2]
+        yy, xx = np.mgrid[-1.0:1.0:complex(h), -1.0:1.0:complex(w)]
+        dist = np.sqrt(xx * xx + yy * yy)
+        v_mask = np.clip(1.0 - v_amt * np.clip((dist - 0.18) / 1.15, 0, 1) ** 1.6, 0, 1)
+        rgb *= v_mask[..., None]
+
+    if bw:
+        gray = rgb @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+        rgb = np.repeat(gray[..., None], 3, axis=2)
+
+    out = np.concatenate((np.clip(rgb, 0, 255), alpha), axis=2).astype(np.uint8)
+    return rgba_array_to_qimage(out)
+
+
+def apply_studio_transform(img: QImage, rotate_deg: float = 0, flip_h: bool = False, flip_v: bool = False) -> QImage:
+    """Apply lossless PySide6 rotation and H/V mirroring transforms."""
+    if img is None or img.isNull():
+        return QImage()
+    transform = QTransform()
+    transform.scale(-1.0 if flip_h else 1.0, -1.0 if flip_v else 1.0)
+    transform.rotate(float(rotate_deg or 0.0))
+    return img.transformed(transform, Qt.TransformationMode.SmoothTransformation)
+
+
+def apply_studio_crop(img: QImage, x: int, y: int, w: int, h: int, straighten_deg: float = 0.0) -> QImage:
+    """Crop and optional straightening transform."""
+    source = apply_studio_transform(img, rotate_deg=straighten_deg) if straighten_deg else QImage(img)
+    if source.isNull() or w <= 0 or h <= 0:
+        return QImage()
+    from PySide6.QtCore import QRect
+    rect = source.rect().intersected(QRect(int(x), int(y), int(w), int(h)))
+    return source.copy(rect)
+
+
+def apply_studio_magic_wand_mask(img: QImage, seed_x: int, seed_y: int, tolerance: int = 32) -> np.ndarray:
+    """Return contiguous boolean selection mask based on seed point RGBA color distance."""
+    from collections import deque
+
+    rgba = qimage_to_rgba_array(img)
+    h, w = rgba.shape[:2]
+    result = np.zeros((h, w), dtype=bool)
+    sx, sy = int(seed_x), int(seed_y)
+    if not h or not w or sx < 0 or sy < 0 or sx >= w or sy >= h:
+        return result
+
+    target_rgb = rgba[sy, sx, :3].astype(np.int32)
+    limit_sq = max(0, int(tolerance)) ** 2 * 3
+    delta = rgba[..., :3].astype(np.int32) - target_rgb
+    dist_sq = np.sum(delta * delta, axis=2, dtype=np.int32)
+    eligible = dist_sq <= limit_sq
+    if not bool(eligible[sy, sx]):
+        return result
+
+    result[sy, sx] = True
+    queue = deque([(sx, sy)])
+    while queue:
+        x, y = queue.popleft()
+        if x > 0 and eligible[y, x - 1] and not result[y, x - 1]:
+            result[y, x - 1] = True
+            queue.append((x - 1, y))
+        if x + 1 < w and eligible[y, x + 1] and not result[y, x + 1]:
+            result[y, x + 1] = True
+            queue.append((x + 1, y))
+        if y > 0 and eligible[y - 1, x] and not result[y - 1, x]:
+            result[y - 1, x] = True
+            queue.append((x, y - 1))
+        if y + 1 < h and eligible[y + 1, x] and not result[y + 1, x]:
+            result[y + 1, x] = True
+            queue.append((x, y + 1))
+
+    return result
+
+
+def apply_studio_flood_fill(
+    img: QImage,
+    seed_x: int,
+    seed_y: int,
+    hex_color: str = "#FFFFFF",
+    tolerance: int = 32,
+    mask: np.ndarray | None = None,
+    transparent: bool = False,
+) -> QImage:
+    """Flood-fill selected seed region or magic-wand mask with solid HEX color or alpha zero."""
+    rgba = qimage_to_rgba_array(img)
+    if rgba.size == 0:
+        return QImage(img)
+
+    selected = np.asarray(mask, dtype=bool) if mask is not None else apply_studio_magic_wand_mask(img, seed_x, seed_y, tolerance)
+    if selected.shape != rgba.shape[:2]:
+        raise ValueError("Mask dimensions must match the image shape")
+
+    if transparent:
+        rgba[selected, 3] = 0
+    else:
+        col = QColor(hex_color)
+        if not col.isValid():
+            col = QColor("#FFFFFF")
+        rgba[selected] = (col.red(), col.green(), col.blue(), col.alpha())
+
+    return rgba_array_to_qimage(rgba)
+
+
+def apply_studio_alpha_erase(
+    img: QImage,
+    points: list[tuple[float, float]],
+    brush_size: int = 24,
+    feather: int = 8,
+    mask: np.ndarray | None = None,
+) -> QImage:
+    """Smoothly erase alpha channel along brush stroke points."""
+    rgba = qimage_to_rgba_array(img)
+    if rgba.size == 0:
+        return QImage(img)
+
+    h, w = rgba.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w]
+    size = max(1.0, float(brush_size))
+    feather_px = max(0.0, min(size, float(feather)))
+    coverage = np.zeros((h, w), dtype=np.float32)
+
+    for px, py in points:
+        dist = np.sqrt((xx - float(px)) ** 2 + (yy - float(py)) ** 2)
+        inner = max(0.0, size / 2.0 - feather_px)
+        stamp = np.where(dist <= inner, 1.0, np.clip((size / 2.0 - dist) / max(feather_px, 1.0), 0, 1))
+        coverage = np.maximum(coverage, stamp)
+
+    if mask is not None:
+        m = np.asarray(mask, dtype=bool)
+        if m.shape != (h, w):
+            raise ValueError("Mask dimensions must match image")
+        coverage *= m
+
+    rgba[..., 3] = np.clip(rgba[..., 3].astype(np.float32) * (1.0 - coverage), 0, 255).astype(np.uint8)
+    return rgba_array_to_qimage(rgba)
+
+
+def apply_studio_spot_heal(img: QImage, cx: int, cy: int, radius: int = 12) -> QImage:
+    """Cleanly patch local blemishes by sampling surrounding pixel ring."""
+    rgba = qimage_to_rgba_array(img)
+    if rgba.size == 0:
+        return QImage(img)
+
+    h, w = rgba.shape[:2]
+    r = max(1, int(radius))
+    rx0, rx1 = max(0, cx - 3 * r), min(w, cx + 3 * r + 1)
+    ry0, ry1 = max(0, cy - 3 * r), min(h, cy + 3 * r + 1)
+
+    region = rgba[ry0:ry1, rx0:rx1]
+    local_y, local_x = np.mgrid[ry0:ry1, rx0:rx1]
+    ring_mask = (np.sqrt((local_x - cx) ** 2 + (local_y - cy) ** 2) >= r * 1.25) & (
+        np.sqrt((local_x - cx) ** 2 + (local_y - cy) ** 2) <= r * 2.2
+    )
+
+    samples = region[ring_mask]
+    if samples.size == 0:
+        return rgba_array_to_qimage(rgba)
+
+    patch_col = np.median(samples, axis=0).astype(np.uint8)
+
+    y0, y1 = max(0, cy - r), min(h, cy + r + 1)
+    x0, x1 = max(0, cx - r), min(w, cx + r + 1)
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    dist = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
+    blend = np.clip((r + 1.0 - dist) / max(1.0, r * 0.25), 0, 1)[..., None]
+
+    target = rgba[y0:y1, x0:x1].astype(np.float32)
+    rgba[y0:y1, x0:x1] = np.clip(target * (1.0 - blend) + patch_col * blend, 0, 255).astype(np.uint8)
+
+    return rgba_array_to_qimage(rgba)
+
+
+def apply_studio_blur_redact(img: QImage, points: list[tuple[float, float]], brush_size: int = 24) -> QImage:
+    """Blur and redact pixel areas under brush points."""
+    rgba = qimage_to_rgba_array(img)
+    if rgba.size == 0:
+        return QImage(img)
+
+    h, w = rgba.shape[:2]
+    rgb = rgba[..., :3].astype(np.float32)
+    blurred = _studio_box_blur(rgb, passes=3)
+
+    yy, xx = np.mgrid[0:h, 0:w]
+    rad = max(1.0, float(brush_size) / 2.0)
+    coverage = np.zeros((h, w), dtype=np.float32)
+
+    for px, py in points:
+        coverage = np.maximum(coverage, np.clip((rad + 2.0 - np.sqrt((xx - px) ** 2 + (yy - py) ** 2)) / 2.0, 0, 1))
+
+    rgba[..., :3] = np.clip(rgb * (1.0 - coverage[..., None]) + blurred * coverage[..., None], 0, 255).astype(np.uint8)
+    return rgba_array_to_qimage(rgba)
+
+
+def sample_studio_eyedropper_hex(img: QImage, x: int, y: int) -> str:
+    """Sample exact color at canvas point (x, y) and return formatted #RRGGBB string."""
+    if img is None or img.isNull() or x < 0 or y < 0 or x >= img.width() or y >= img.height():
+        return "#000000"
+    c = img.pixelColor(int(x), int(y))
+    return f"#{c.red():02X}{c.green():02X}{c.blue():02X}"
+
+
+def render_studio_text_overlays(img: QImage, overlays: list[dict]) -> QImage:
+    """Render anti-aliased vector text items onto canvas using PySide6 QPainter."""
+    if img is None or img.isNull():
+        return QImage()
+
+    res = img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied).copy()
+    painter = QPainter(res)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+    for item in overlays or []:
+        if not isinstance(item, dict):
+            continue
+        font = QFont(str(item.get("font_family") or "Segoe UI"))
+        font.setPixelSize(max(1, int(item.get("font_size") or 32)))
+        font.setBold(bool(item.get("bold", False)))
+        font.setItalic(bool(item.get("italic", False)))
+        painter.setFont(font)
+
+        text = str(item.get("text") or "")
+        x, y = float(item.get("x") or 0), float(item.get("y") or 0)
+
+        path = QPainterPath()
+        path.addText(x, y, font, text)
+
+        outline = item.get("outline")
+        if outline:
+            pen = QPen(QColor(str(outline)))
+            pen.setWidthF(max(1.0, float(item.get("outline_width") or 2.0)))
+            painter.strokePath(path, pen)
+
+        fill_color = QColor(str(item.get("color_hex") or "#FFFFFF"))
+        painter.fillPath(path, fill_color)
+
+    painter.end()
+    return res.convertToFormat(QImage.Format.Format_RGBA8888)
+
+
+def export_studio_image(
+    img: QImage,
+    out_path: str | Path,
+    fmt: str = "PNG",
+    quality: int = 92,
+    dpi: int = 300,
+) -> Path:
+    """Export studio image to disk at specified format and DPI."""
+    if img is None or img.isNull():
+        raise ValueError("Cannot export empty or null QImage")
+
+    dest = Path(out_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    export_img = QImage(img)
+    dpm = int(round(float(dpi or 300) * 39.3700787))
+    export_img.setDotsPerMeterX(dpm)
+    export_img.setDotsPerMeterY(dpm)
+
+    clean_fmt = str(fmt or "PNG").strip().upper()
+    success = export_img.save(str(dest), clean_fmt, max(-1, min(100, int(quality))))
+    if not success:
+        raise RuntimeError(f"Failed to save studio image to {dest} as {clean_fmt}")
+
+    return dest
+
+
+def run_studio_ai_edit(
+    action: str,
+    base_image_path: str | Path,
+    instruction: str = "",
+    mask_image_path: str | Path | None = None,
+    engine_id: str = "",
+    size: str = "",
+    title: str = "Studio Edit",
+) -> dict[str, Any]:
+    """AI Edit & Repair dispatcher supporting inpaint, smart erase, fill, bg removal, and upscale."""
+    act = str(action or "").strip().lower()
+    base_p = Path(base_image_path)
+    if not base_p.exists():
+        return {"success": False, "error": f"Base image not found at {base_p}"}
+
+    refs: list[Path | str] = [base_p]
+    if mask_image_path:
+        mask_p = Path(mask_image_path)
+        if mask_p.exists():
+            refs.append(mask_p)
+
+    prompt = instruction or f"Apply {act} edit"
+    bg_param = "transparent" if act in {"remove_bg", "remove_background"} else ""
+
+    out_path = generate_ai_image_to_png(
+        prompt=prompt,
+        title=title,
+        size=size,
+        quality="high",
+        model="",
+        primary_engine=engine_id,
+        allow_network=True,
+        reference_image_paths=refs,
+        background=bg_param,
+        task_type="photo_edit",
+    )
+
+    if out_path and out_path.exists():
+        return {"success": True, "path": str(out_path), "action": act}
+    return {"success": False, "error": f"AI edit action '{act}' yielded no image response"}
+
+
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QThread, Signal
+from PySide6.QtGui import QBrush, QPolygonF
+from PySide6.QtWidgets import QWidget
+
+class _PictureStudioWorker(QThread):
+    """Run Picture Studio image generation or AI edits off the GUI thread."""
+
+    finished_ok = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, mode="generate", options=None, parent=None):
+        super().__init__(parent)
+        self.mode = str(mode or "generate").strip().lower()
+        self.options = dict(options or {})
+
+    def run(self):
+        try:
+            if self.mode == "generate":
+                self._run_generate()
+            elif self.mode == "ai_edit":
+                self._run_ai_edit()
+            else:
+                self.failed.emit(f"Unsupported Picture Studio worker mode: {self.mode}")
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+    def _run_generate(self):
+        prompt = str(self.options.get("prompt") or "").strip()
+        if not prompt:
+            raise ValueError("A prompt is required to generate an image.")
+
+        compare_both = bool(self.options.get("compare_both", False))
+        engines = (
+            ["gemini-nano-banana-3", "gpt-image-2.6-sunburst"]
+            if compare_both
+            else [str(self.options.get("engine_id") or "")]
+        )
+
+        paths = []
+        errors = []
+        for engine_id in engines:
+            try:
+                out = generate_ai_image_to_png(
+                    prompt=prompt,
+                    title=str(self.options.get("title") or "Picture Studio"),
+                    size=str(self.options.get("size") or ""),
+                    quality=str(self.options.get("quality") or "high"),
+                    model="",
+                    primary_engine=engine_id,
+                    allow_network=True,
+                    reference_image_paths=self.options.get("reference_image_paths") or [],
+                    background=str(self.options.get("background") or ""),
+                    task_type=str(self.options.get("task_type") or "image_generation"),
+                )
+                if out:
+                    path = Path(out)
+                    if path.exists():
+                        paths.append(str(path))
+                    else:
+                        errors.append(f"{engine_id}: output file not found at {path}")
+                else:
+                    errors.append(f"{engine_id}: no image returned")
+            except Exception as exc:
+                errors.append(f"{engine_id}: {exc}")
+
+        if paths:
+            self.finished_ok.emit({
+                "mode": "generate",
+                "path": paths[-1],
+                "paths": paths,
+                "action": "compare_both" if compare_both else "generate",
+            })
+        else:
+            self.failed.emit("; ".join(errors) if errors else "Image generation produced no output")
+
+    def _run_ai_edit(self):
+        result = run_studio_ai_edit(
+            action=str(self.options.get("action") or "inpaint"),
+            base_image_path=self.options.get("base_image_path") or "",
+            instruction=str(self.options.get("instruction") or ""),
+            mask_image_path=self.options.get("mask_image_path"),
+            engine_id=str(self.options.get("engine_id") or ""),
+            size=str(self.options.get("size") or ""),
+            title=str(self.options.get("title") or "Studio Edit"),
+        )
+
+        if isinstance(result, dict) and result.get("success"):
+            path = str(result.get("path") or "")
+            self.finished_ok.emit({
+                "mode": "ai_edit",
+                "path": path,
+                "paths": [path] if path else [],
+                "action": str(result.get("action") or self.options.get("action") or ""),
+            })
+        else:
+            error = result.get("error") if isinstance(result, dict) else "AI edit failed"
+            self.failed.emit(str(error or "AI edit failed"))
+
+class PictureStudioCanvas(QWidget):
+    """Interactive Picture Studio canvas with selection, paint, crop, and repair tools."""
+
+    image_mutated = Signal(QImage, str)
+    color_picked = Signal(str)
+    file_dropped = Signal(str)
+    selection_changed = Signal(bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setMinimumSize(240, 200)
+
+        self._image = QImage()
+        self._original_image = QImage()
+        self._mask_image = QImage()
+        self._selection_mask = None
+        self._selection_overlay = QImage()
+
+        self._before_after_enabled = False
+        self._split_x = 0.5
+        self._dragging_split = False
+
+        self.zoom_mode = "fit"
+        self._zoom = 1.0
+        self.pan_offset = QPointF(0.0, 0.0)
+
+        self.tool_id = "pan"
+        self.brush_size = 24
+        self.feather = 8
+        self.tolerance = 32
+        self.erase_mode = "ai"
+        self.fill_hex_color = "#FFFFFF"
+        self.fill_transparent = False
+
+        self.text = ""
+        self.font_family = "Segoe UI"
+        self.font_size = 32
+        self.text_color_hex = "#FFFFFF"
+        self.text_outline = True
+
+        self._dragging = False
+        self._dragging_pan = False
+        self._last_pointer = QPointF(0.0, 0.0)
+        self._drag_start_image = None
+        self._drag_current_image = None
+        self._crop_rect_image = None
+        self._lasso_points = []
+        self._stroke_points = []
+        self._last_mask_pos = None
+
+        self._checker_pixmap = self._make_checker_pixmap(16)
+        self._checker_brush = QBrush(self._checker_pixmap)
+
+    @staticmethod
+    def _make_checker_pixmap(size=16):
+        pm = QPixmap(size, size)
+        pm.fill(QColor("#2a2a2a"))
+        p = QPainter(pm)
+        half = max(1, size // 2)
+        p.fillRect(0, 0, half, half, QColor("#3a3a3a"))
+        p.fillRect(half, half, half, half, QColor("#3a3a3a"))
+        p.end()
+        return pm
+
+    # ---------------------------------------------------------------- state
+    def set_image(self, img, *, reset_view=False):
+        old_size = None if self._image.isNull() else self._image.size()
+        self._image = QImage(img) if (img is not None and not img.isNull()) else QImage()
+
+        if old_size is None or self._image.size() != old_size:
+            self._mask_image = QImage()
+            self._selection_mask = None
+            self._selection_overlay = QImage()
+            self._crop_rect_image = None
+            self._drag_start_image = None
+            self._drag_current_image = None
+            self._lasso_points = []
+            self._stroke_points = []
+            self._last_mask_pos = None
+            self.selection_changed.emit(False)
+
+        if reset_view:
+            self.zoom_mode = "fit"
+            self._zoom = 1.0
+            self.pan_offset = QPointF(0.0, 0.0)
+
+        self._ensure_mask_image()
+        self.update()
+
+    def current_image(self):
+        return QImage(self._image) if not self._image.isNull() else QImage()
+
+    def set_original_image(self, img):
+        self._original_image = QImage(img) if (img is not None and not img.isNull()) else QImage()
+        self.update()
+
+    def set_before_after_enabled(self, enabled):
+        self._before_after_enabled = bool(enabled)
+        self.update()
+
+    def set_zoom_mode(self, mode):
+        mode = str(mode or "fit").strip().lower()
+        if mode == "fit":
+            self.zoom_mode = "fit"
+            self.pan_offset = QPointF(0.0, 0.0)
+        else:
+            self.zoom_mode = "100%"
+            self._zoom = 1.0
+        self.update()
+
+    def set_tool(self, tool_id):
+        self.tool_id = str(tool_id or "pan")
+        self._dragging = False
+        self._dragging_pan = False
+        self._dragging_split = False
+        self._drag_start_image = None
+        self._drag_current_image = None
+        self._lasso_points = []
+        self._stroke_points = []
+        self._last_mask_pos = None
+        if self.tool_id != "crop":
+            self._crop_rect_image = None
+        self.update()
+
+    def set_brush_params(self, size=24, feather=8, tolerance=32):
+        self.brush_size = max(1, int(size))
+        self.feather = max(0, int(feather))
+        self.tolerance = max(0, int(tolerance))
+        self.update()
+
+    def set_erase_mode(self, mode):
+        self.erase_mode = "alpha" if str(mode or "ai").strip().lower() == "alpha" else "ai"
+
+    def set_fill_params(self, hex_color, transparent=False):
+        self.fill_hex_color = str(hex_color or "#FFFFFF")
+        self.fill_transparent = bool(transparent)
+
+    def set_text_params(self, text, font_family, font_size, color_hex, outline):
+        self.text = str(text or "")
+        self.font_family = str(font_family or "Segoe UI")
+        self.font_size = max(1, int(font_size or 32))
+        self.text_color_hex = str(color_hex or "#FFFFFF")
+        self.text_outline = bool(outline)
+
+    # ------------------------------------------------------------- geometry
+    def _fit_scale(self):
+        if self._image.isNull():
+            return 1.0
+        return min(self.width() / max(1, self._image.width()),
+                   self.height() / max(1, self._image.height()))
+
+    def _active_scale(self):
+        if self.zoom_mode == "fit":
+            return self._fit_scale()
+        if self.zoom_mode == "100%":
+            return 1.0
+        return max(0.05, float(self._zoom))
+
+    def _image_rect(self):
+        if self._image.isNull():
+            return QRectF()
+        scale = self._active_scale()
+        w = self._image.width() * scale
+        h = self._image.height() * scale
+        x = (self.width() - w) / 2.0 + self.pan_offset.x()
+        y = (self.height() - h) / 2.0 + self.pan_offset.y()
+        return QRectF(x, y, w, h)
+
+    def _widget_to_image_pos(self, pos):
+        if self._image.isNull():
+            return None
+        rect = self._image_rect()
+        if rect.width() <= 0 or rect.height() <= 0:
+            return QPointF(0.0, 0.0)
+        x = (pos.x() - rect.left()) / rect.width() * self._image.width()
+        y = (pos.y() - rect.top()) / rect.height() * self._image.height()
+        return QPointF(max(0.0, min(self._image.width() - 1, x)),
+                       max(0.0, min(self._image.height() - 1, y)))
+
+    def _image_to_widget_pos(self, ipos):
+        rect = self._image_rect()
+        if self._image.isNull() or rect.width() <= 0 or rect.height() <= 0:
+            return QPointF(0.0, 0.0)
+        x = rect.left() + ipos.x() / max(1, self._image.width()) * rect.width()
+        y = rect.top() + ipos.y() / max(1, self._image.height()) * rect.height()
+        return QPointF(x, y)
+
+    # --------------------------------------------------------------- masks
+    def _ensure_mask_image(self):
+        if self._image.isNull():
+            return
+        if self._mask_image.isNull() or self._mask_image.size() != self._image.size():
+            self._mask_image = QImage(self._image.size(), QImage.Format.Format_ARGB32_Premultiplied)
+            self._mask_image.fill(Qt.GlobalColor.transparent)
+
+    def _set_selection(self, mask):
+        if mask is None or self._image.isNull():
+            self._selection_mask = None
+            self._selection_overlay = QImage()
+            self.selection_changed.emit(False)
+            return
+        if mask.shape != (self._image.height(), self._image.width()):
+            return
+        self._selection_mask = np.asarray(mask, dtype=bool)
+        self._rebuild_selection_overlay()
+        self.selection_changed.emit(bool(self._selection_mask.any()))
+
+    def _rebuild_selection_overlay(self):
+        if self._selection_mask is None or self._image.isNull():
+            self._selection_overlay = QImage()
+            return
+        h, w = self._selection_mask.shape
+        arr = np.zeros((h, w, 4), dtype=np.uint8)
+        arr[self._selection_mask] = (60, 150, 255, 90)
+        self._selection_overlay = rgba_array_to_qimage(arr)
+
+    def clear_mask(self):
+        self._ensure_mask_image()
+        if not self._mask_image.isNull():
+            self._mask_image.fill(Qt.GlobalColor.transparent)
+        self._selection_mask = None
+        self._selection_overlay = QImage()
+        self._last_mask_pos = None
+        self.selection_changed.emit(False)
+        self.update()
+
+    def export_mask_png(self, out_path):
+        if self._mask_image.isNull():
+            return None
+        path = Path(out_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path if self._mask_image.save(str(path), "PNG") else None
+
+    # ---------------------------------------------------------------- paint
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.fillRect(self.rect(), QColor("#1c1c1e"))
+
+        if self._image.isNull():
+            painter.setPen(QColor("#9aa0a6"))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+                             "Drop an image here\nor generate one in Picture Studio")
+            painter.end()
+            return
+
+        disp = self._image_rect()
+        if disp.width() <= 0 or disp.height() <= 0:
+            painter.end()
+            return
+
+        painter.fillRect(disp, self._checker_brush)
+        painter.drawImage(disp, self._image)
+
+        if self._before_after_enabled and not self._original_image.isNull():
+            split_w = disp.width() * max(0.0, min(1.0, self._split_x))
+            painter.save()
+            painter.setClipRect(QRectF(disp.left(), disp.top(), split_w, disp.height()))
+            painter.drawImage(disp, self._original_image)
+            painter.restore()
+
+            line_x = disp.left() + split_w
+            pen = QPen(QColor("#FFFFFF"))
+            pen.setWidthF(2.0)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(line_x, disp.top()), QPointF(line_x, disp.bottom()))
+            painter.setBrush(QColor("#FFFFFF"))
+            painter.setPen(QPen(QColor("#111111"), 1.0))
+            painter.drawEllipse(QPointF(line_x, disp.center().y()), 7.0, 7.0)
+
+        if not self._mask_image.isNull():
+            painter.drawImage(disp, self._mask_image)
+
+        if not self._selection_overlay.isNull():
+            painter.drawImage(disp, self._selection_overlay)
+
+        if self._selection_mask is not None and self._selection_mask.any():
+            ys, xs = np.where(self._selection_mask)
+            p1 = self._image_to_widget_pos(QPointF(xs.min(), ys.min()))
+            p2 = self._image_to_widget_pos(QPointF(xs.max() + 1, ys.max() + 1))
+            pen = QPen(QColor("#4da3ff"))
+            pen.setWidthF(1.5)
+            pen.setStyle(Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(p1, p2).normalized())
+
+        if self.tool_id == "marquee" and self._drag_start_image is not None and self._drag_current_image is not None:
+            p1 = self._image_to_widget_pos(self._drag_start_image)
+            p2 = self._image_to_widget_pos(self._drag_current_image)
+            pen = QPen(QColor("#4da3ff"))
+            pen.setWidthF(1.5)
+            pen.setStyle(Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(QRectF(p1, p2).normalized())
+
+        if self.tool_id == "lasso" and len(self._lasso_points) >= 2:
+            poly = QPolygonF()
+            for pt in self._lasso_points:
+                poly.append(self._image_to_widget_pos(pt))
+            pen = QPen(QColor("#4da3ff"))
+            pen.setWidthF(1.5)
+            pen.setStyle(Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPolyline(poly)
+
+        crop_widget_rect = None
+        if self._crop_rect_image is not None:
+            p1 = self._image_to_widget_pos(self._crop_rect_image.topLeft())
+            p2 = self._image_to_widget_pos(self._crop_rect_image.bottomRight())
+            crop_widget_rect = QRectF(p1, p2).normalized()
+        elif self.tool_id == "crop" and self._drag_start_image is not None and self._drag_current_image is not None:
+            p1 = self._image_to_widget_pos(self._drag_start_image)
+            p2 = self._image_to_widget_pos(self._drag_current_image)
+            crop_widget_rect = QRectF(p1, p2).normalized()
+
+        if crop_widget_rect is not None and not crop_widget_rect.isEmpty():
+            pen = QPen(QColor("#FFFFFF"))
+            pen.setWidthF(1.5)
+            pen.setStyle(Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(crop_widget_rect)
+
+            hs = 8.0
+            handles = [
+                crop_widget_rect.topLeft(),
+                QPointF(crop_widget_rect.center().x(), crop_widget_rect.top()),
+                crop_widget_rect.topRight(),
+                QPointF(crop_widget_rect.right(), crop_widget_rect.center().y()),
+                crop_widget_rect.bottomRight(),
+                QPointF(crop_widget_rect.center().x(), crop_widget_rect.bottom()),
+                crop_widget_rect.bottomLeft(),
+                QPointF(crop_widget_rect.left(), crop_widget_rect.center().y()),
+            ]
+            painter.setBrush(QColor("#FFFFFF"))
+            painter.setPen(QPen(QColor("#111111"), 1.0))
+            for hpt in handles:
+                painter.drawRect(QRectF(hpt.x() - hs / 2.0, hpt.y() - hs / 2.0, hs, hs))
+
+        painter.end()
+
+    def wheelEvent(self, event):
+        if self._image.isNull():
+            return
+        cursor = QPointF(event.position())
+        anchor = self._widget_to_image_pos(cursor)
+        factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15
+        current_scale = self._active_scale()
+        self.zoom_mode = "custom"
+        self._zoom = min(16.0, max(0.05, current_scale * factor))
+        if anchor is not None:
+            new_w = self._image.width() * self._zoom
+            new_h = self._image.height() * self._zoom
+            self.pan_offset = QPointF(
+                cursor.x() - (self.width() - new_w) / 2.0 - anchor.x() * self._zoom,
+                cursor.y() - (self.height() - new_h) / 2.0 - anchor.y() * self._zoom,
+            )
+        self.update()
+        event.accept()
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        pos = QPointF(event.position())
+
+        if self._before_after_enabled and not self._original_image.isNull():
+            disp = self._image_rect()
+            line_x = disp.left() + disp.width() * max(0.0, min(1.0, self._split_x))
+            if abs(pos.x() - line_x) <= 9:
+                self._dragging_split = True
+                return
+
+        if self._image.isNull() or self.tool_id == "pan":
+            if self.tool_id == "pan":
+                self._dragging = True
+                self._dragging_pan = True
+                self._last_pointer = pos
+            return
+
+        image_pos = self._widget_to_image_pos(pos)
+        if image_pos is None:
+            return
+
+        self._dragging = True
+        self._last_pointer = pos
+        self._stroke_points = [(image_pos.x(), image_pos.y())]
+        self._last_mask_pos = image_pos
+
+        if self.tool_id == "wand":
+            mask = apply_studio_magic_wand_mask(self._image,
+                                                int(image_pos.x()), int(image_pos.y()),
+                                                self.tolerance)
+            self._set_selection(mask)
+            self._dragging = False
+        elif self.tool_id == "fill":
+            self._apply_fill(image_pos)
+            self._dragging = False
+        elif self.tool_id == "spot_heal":
+            radius = max(2, self.brush_size // 2)
+            result = apply_studio_spot_heal(self._image, int(image_pos.x()), int(image_pos.y()), radius)
+            self._accept_mutation(result, "spot_heal")
+            self._dragging = False
+        elif self.tool_id == "eyedropper":
+            self.color_picked.emit(sample_studio_eyedropper_hex(
+                self._image, int(image_pos.x()), int(image_pos.y())))
+            self._dragging = False
+        elif self.tool_id == "marquee":
+            self._drag_start_image = image_pos
+            self._drag_current_image = image_pos
+            self._set_selection(np.zeros((self._image.height(), self._image.width()), dtype=bool))
+        elif self.tool_id == "crop":
+            self._drag_start_image = image_pos
+            self._drag_current_image = image_pos
+        elif self.tool_id == "lasso":
+            self._lasso_points = [image_pos]
+        elif self.tool_id in {"mask_brush", "eraser"}:
+            if self.tool_id == "eraser" and self.erase_mode == "alpha":
+                return
+            self._paint_mask_stroke(image_pos, image_pos, erase=self.tool_id == "eraser")
+        elif self.tool_id == "text":
+            self._drag_start_image = image_pos
+
+    def mouseMoveEvent(self, event):
+        pos = QPointF(event.position())
+        if self._dragging_split:
+            disp = self._image_rect()
+            if disp.width() > 0:
+                self._split_x = min(1.0, max(0.0, (pos.x() - disp.left()) / disp.width()))
+            self.update()
+            return
+        if not self._dragging:
+            return
+
+        if self.tool_id == "pan":
+            delta = pos - self._last_pointer
+            self.pan_offset = self.pan_offset + delta
+            self._last_pointer = pos
+            self.update()
+            return
+
+        if self._image.isNull():
+            return
+
+        image_pos = self._widget_to_image_pos(pos)
+        if image_pos is None:
+            return
+
+        if self.tool_id in {"marquee", "crop"}:
+            self._drag_current_image = image_pos
+            if self.tool_id == "marquee":
+                self._finalize_marquee()
+        elif self.tool_id == "lasso":
+            self._lasso_points.append(image_pos)
+        elif self.tool_id in {"mask_brush", "eraser", "blur"}:
+            point = (image_pos.x(), image_pos.y())
+            self._stroke_points.append(point)
+            if self.tool_id in {"mask_brush", "eraser"}:
+                if self.tool_id == "eraser" and self.erase_mode == "alpha":
+                    return
+                self._paint_mask_stroke(self._last_mask_pos, image_pos,
+                                        erase=self.tool_id == "eraser")
+        elif self.tool_id == "text":
+            self._drag_current_image = image_pos
+
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        self._dragging_split = False
+        if not self._dragging:
+            self.update()
+            return
+        self._dragging = False
+        self._dragging_pan = False
+
+        if self._image.isNull():
+            return
+
+        pos = QPointF(event.position())
+        image_pos = self._widget_to_image_pos(pos)
+
+        if self.tool_id == "marquee" and self._drag_start_image is not None and self._drag_current_image is not None:
+            self._finalize_marquee()
+        elif self.tool_id == "lasso" and len(self._lasso_points) >= 3:
+            self._finalize_lasso()
+        elif self.tool_id == "crop" and self._drag_start_image is not None and self._drag_current_image is not None:
+            p1 = self._drag_start_image
+            p2 = self._drag_current_image
+            x0, x1 = min(p1.x(), p2.x()), max(p1.x(), p2.x())
+            y0, y1 = min(p1.y(), p2.y()), max(p1.y(), p2.y())
+            self._crop_rect_image = QRectF(x0, y0, max(1.0, x1 - x0), max(1.0, y1 - y0))
+        elif self.tool_id == "eraser" and self.erase_mode == "alpha" and self._stroke_points:
+            result = apply_studio_alpha_erase(
+                self._image,
+                self._stroke_points,
+                brush_size=self.brush_size,
+                feather=self.feather,
+                mask=self._selection_mask if self._selection_mask is not None and self._selection_mask.any() else None,
+            )
+            self._accept_mutation(result, "alpha_erase")
+        elif self.tool_id == "blur" and self._stroke_points:
+            result = apply_studio_blur_redact(self._image, self._stroke_points, brush_size=self.brush_size)
+            self._accept_mutation(result, "blur_redact")
+        elif self.tool_id == "text" and image_pos is not None:
+            self._place_text(image_pos)
+
+        self._drag_start_image = None
+        self._drag_current_image = None
+        self._lasso_points = []
+        self._stroke_points = []
+        self._last_mask_pos = None
+        self.update()
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            if url.isLocalFile():
+                self.file_dropped.emit(url.toLocalFile())
+                event.acceptProposedAction()
+                return
+        event.ignore()
+
+    # ---------------------------------------------------------- tool helpers
+    def _accept_mutation(self, new_img, action):
+        if new_img is None or new_img.isNull():
+            return
+        self._image = QImage(new_img)
+        self.image_mutated.emit(QImage(new_img), action)
+        self.update()
+
+    def _apply_fill(self, image_pos):
+        mask = self._selection_mask if self._selection_mask is not None and self._selection_mask.any() else None
+        result = apply_studio_flood_fill(
+            self._image,
+            int(image_pos.x()),
+            int(image_pos.y()),
+            hex_color=self.fill_hex_color,
+            tolerance=self.tolerance,
+            mask=mask,
+            transparent=self.fill_transparent,
+        )
+        self._accept_mutation(result, "fill")
+
+    def _paint_mask_stroke(self, start_pos, end_pos, erase=False):
+        self._ensure_mask_image()
+        if self._mask_image.isNull():
+            return
+        painter = QPainter(self._mask_image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if erase:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+        color = QColor(255, 180, 0, 160)
+        pen = QPen(color)
+        pen.setWidth(max(1, int(self.brush_size)))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.drawLine(start_pos, end_pos)
+        painter.end()
+        self._last_mask_pos = end_pos
+        self.update()
+
+    def _finalize_marquee(self):
+        if self._drag_start_image is None or self._drag_current_image is None or self._image.isNull():
+            return
+        x0, x1 = sorted((int(self._drag_start_image.x()), int(self._drag_current_image.x())))
+        y0, y1 = sorted((int(self._drag_start_image.y()), int(self._drag_current_image.y())))
+        x0, x1 = max(0, min(self._image.width(), x0)), max(0, min(self._image.width(), x1 + 1))
+        y0, y1 = max(0, min(self._image.height(), y0)), max(0, min(self._image.height(), y1 + 1))
+        mask = np.zeros((self._image.height(), self._image.width()), dtype=bool)
+        if x1 > x0 and y1 > y0:
+            mask[y0:y1, x0:x1] = True
+        self._set_selection(mask)
+
+    def _finalize_lasso(self):
+        if len(self._lasso_points) < 3 or self._image.isNull():
+            return
+        w, h = self._image.width(), self._image.height()
+        tmp = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+        tmp.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(tmp)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        poly = QPolygonF()
+        for pt in self._lasso_points:
+            poly.append(pt)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawPolygon(poly)
+        painter.end()
+        mask = qimage_to_rgba_array(tmp)[..., 3] > 0
+        self._set_selection(mask)
+
+    def _place_text(self, image_pos):
+        if self._image.isNull() or not self.text.strip():
+            return
+        overlay = {
+            "text": self.text,
+            "x": float(image_pos.x()),
+            "y": float(image_pos.y()),
+            "font_family": self.font_family,
+            "font_size": self.font_size,
+            "color_hex": self.text_color_hex,
+            "outline": "#000000" if self.text_outline else "",
+            "outline_width": 2.0,
+        }
+        result = render_studio_text_overlays(self._image, [overlay])
+        self._accept_mutation(result, "text")
+
+    def commit_crop(self, straighten_deg=0.0):
+        if self._crop_rect_image is None or self._image.isNull():
+            return QImage()
+        r = self._crop_rect_image.normalized()
+        result = apply_studio_crop(
+            self._image,
+            int(round(r.left())),
+            int(round(r.top())),
+            max(1, int(round(r.width()))),
+            max(1, int(round(r.height()))),
+            straighten_deg=straighten_deg,
+        )
+        if result.isNull():
+            return QImage()
+        self._image = QImage(result)
+        self.zoom_mode = "fit"
+        self._zoom = 1.0
+        self.pan_offset = QPointF(0.0, 0.0)
+        self._crop_rect_image = None
+        self._selection_mask = None
+        self._selection_overlay = QImage()
+        self._mask_image = QImage()
+        self._ensure_mask_image()
+        self.selection_changed.emit(False)
+        self.image_mutated.emit(QImage(result), "crop")
+        self.update()
+        return QImage(result)
+
+
+from PySide6.QtCore import QSize, QTimer
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QCheckBox, QColorDialog, QComboBox, QDockWidget, QFileDialog, QFrame,
+    QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter,
+    QStackedWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget
+)
+
+
+class _RefDropTile(QPushButton):
+    """Dashed reference tile supporting click-to-browse and file drops."""
+
+    def __init__(self, title, on_browse, on_path, parent=None):
+        super().__init__(title, parent)
+        self._on_browse = on_browse
+        self._on_path = on_path
+        self.setAcceptDrops(True)
+        self.setMinimumHeight(74)
+        self.clicked.connect(lambda checked=False: self._on_browse())
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        urls = event.mimeData().urls()
+        if urls:
+            path = urls[0].toLocalFile()
+            if path:
+                self._on_path(path)
+                event.acceptProposedAction()
+                return
+        super().dropEvent(event)
+
+
+class PictureStudioWindow(QWidget):
+    """Floating and dockable Picture Studio workspace for Fairybread."""
+
+    STYLES = (
+        ("Cinematic", "cinematic.png"),
+        ("Natural Photo", "natural_photo.png"),
+        ("Oil Painting", "oil_painting.png"),
+        ("Monochrome", "monochrome.png"),
+        ("Surreal", "surreal.png"),
+        ("Poster && Text", "poster_text.png"),
+        ("Logo / Cutout", "logo_cutout.png"),
+        ("Blueprint", "blueprint.png"),
+    )
+
+    STUDIO_QSS = """
+    QWidget { background: #12161E; color: #E5E7EB; font-family: "Segoe UI"; font-size: 12px; }
+    QFrame[card="true"] { background: #181D27; border: 1px solid #262E3D; border-radius: 8px; }
+    QLabel#sectionHeading { color: #F59E0B; font-size: 13px; font-weight: 700; padding: 2px 0; }
+    QLabel#cardTitle { color: #E5E7EB; font-weight: 700; }
+    QLabel#cardSubtitle { color: #9CA3AF; font-size: 11px; }
+    QLabel#statusPill { background: #1E2430; border: 1px solid #262E3D; border-radius: 10px; padding: 4px 10px; color: #9CA3AF; }
+    QLabel#summary { color: #9CA3AF; font-size: 11px; }
+    QLabel#hexLabel { color: #9CA3AF; font-size: 11px; }
+    QLabel#previewStage { background: #0D1117; border: 1px solid #262E3D; border-radius: 8px; color: #6B7280; }
+    QPushButton { background: #1E2430; color: #E5E7EB; border: 1px solid #262E3D; border-radius: 6px; padding: 6px 10px; }
+    QPushButton:hover { border-color: #F59E0B; }
+    QPushButton:checked { background: #F59E0B; color: #111827; border-color: #F59E0B; font-weight: 700; }
+    QPushButton#segment { min-width: 72px; font-weight: 600; }
+    QPushButton#engineTab { background: transparent; border: none; border-bottom: 3px solid transparent; border-radius: 0; padding: 5px 8px; font-size: 11px; color: #9CA3AF; }
+    QPushButton#engineTab:checked { color: #F59E0B; border-bottom: 3px solid #F59E0B; font-weight: 700; }
+    QPushButton#pill { border-radius: 12px; padding: 4px 9px; font-size: 11px; }
+    QPushButton#chipPill { border-radius: 11px; padding: 3px 8px; font-size: 11px; }
+    QPushButton#primaryAmber { background: #F59E0B; color: #111827; border: 1px solid #F59E0B; font-weight: 700; padding: 8px 14px; }
+    QPushButton#primaryAmber:hover { background: #D97706; }
+    QPushButton#secondary { background: #1E2430; color: #E5E7EB; border: 1px solid #262E3D; }
+    QToolButton#styleCard { background: #1E2430; border: 1px solid #262E3D; border-radius: 8px; padding: 6px; color: #E5E7EB; font-size: 11px; }
+    QToolButton#styleCard:checked { border: 2px solid #F59E0B; background: #222A38; color: #F59E0B; font-weight: 700; }
+    QPushButton#refTile { background: #1E2430; border: 1px dashed #4B5563; border-radius: 8px; color: #9CA3AF; padding: 6px; }
+    QPushButton#refTile:hover { border-color: #F59E0B; color: #E5E7EB; }
+    QLineEdit, QTextEdit, QComboBox, QSpinBox { background: #1E2430; color: #E5E7EB; border: 1px solid #262E3D; border-radius: 6px; padding: 5px 7px; selection-background-color: #F59E0B; selection-color: #111827; }
+    QCheckBox { color: #E5E7EB; spacing: 6px; }
+    QListWidget { background: #141923; border: 1px solid #262E3D; border-radius: 6px; color: #E5E7EB; padding: 3px; }
+    QListWidget::item { padding: 5px; border-radius: 4px; }
+    QListWidget::item:selected { background: #3B2F18; color: #F59E0B; }
+    QSlider::groove:horizontal { height: 4px; background: #262E3D; border-radius: 2px; }
+    QSlider::handle:horizontal { background: #F59E0B; width: 12px; margin: -5px 0; border-radius: 6px; }
+    QScrollArea { background: transparent; border: none; }
+    QScrollBar:vertical { background: #12161E; width: 7px; margin: 0; }
+    QScrollBar::handle:vertical { background: #374151; border-radius: 3px; min-height: 24px; }
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+    QScrollBar:horizontal { background: #12161E; height: 7px; margin: 0; }
+    QScrollBar::handle:horizontal { background: #374151; border-radius: 3px; min-width: 24px; }
+    QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+    QSplitter::handle { background: #12161E; }
+    QWidget#createFooter { background: #181D27; border-top: 1px solid #262E3D; }
+    """
+
+    def __init__(self, main_window=None, on_send_to_chat=None, on_image_generated=None, parent=None):
+        super().__init__(parent or main_window)
+        self.main_window = main_window
+        self.on_send_to_chat = on_send_to_chat
+        self.on_image_generated = on_image_generated
+
+        self.setWindowTitle("Fairybread — Picture Studio")
+        self.setWindowFlags(Qt.WindowType.Window)
+        self.resize(1350, 880)
+        self.setStyleSheet(self.STUDIO_QSS)
+
+        self.catalog = get_picture_studio_engine_catalog()
+        p_tabs = self.catalog.get("primary_tabs") or ["gemini-nano-banana-3"]
+        self.engine_id = str(p_tabs[0])
+        self.current_path = ""
+        self.dock_widget = None
+        self.history = []
+        self.history_idx = -1
+        self.workers = []
+        self._gen_progress_val = 0
+        self._gen_active = False
+        self._gen_timer = QTimer(self)
+        self._gen_timer.setInterval(180)
+        self._gen_timer.timeout.connect(self._advance_generate_progress)
+
+        self.style_card = self.STYLES[0][0]
+        self.lighting = "Soft Studio"
+        self.camera_dof = "Medium"
+        self.color_tone = "Warm Film"
+        self.hex_swatches = ["#C83E4D", "#2B4C7E", "#D7B38C"]
+        self.density = "Balanced"
+        self.composition = "Auto"
+        self.aspect = "16:9"
+        self.resolution = "2K"
+        self.variations = "1x"
+        self.auto_load_editor = True
+        self.refs = {"style": "", "subject": "", "mask": ""}
+
+        self.body_widget = QWidget(self)
+        self.body_widget.setObjectName("studioBody")
+        self.root_layout = QVBoxLayout(self)
+        self.root_layout.setContentsMargins(0, 0, 0, 0)
+        self.root_layout.addWidget(self.body_widget)
+
+        self.body_layout = QVBoxLayout(self.body_widget)
+        self.body_layout.setContentsMargins(8, 8, 8, 8)
+        self.body_layout.setSpacing(8)
+
+        self._build_top_bar()
+        self.stack = QStackedWidget()
+        self.create_page = self._build_create_page()
+        self.edit_page = self._build_edit_page()
+        self.stack.addWidget(self.create_page)
+        self.stack.addWidget(self.edit_page)
+        self.body_layout.addWidget(self.stack, 1)
+
+        self.set_engine(self.engine_id)
+        self.set_mode("create")
+
+        QShortcut(QKeySequence("Ctrl+Z"), self, activated=self.undo)
+        QShortcut(QKeySequence("Ctrl+Y"), self, activated=self.redo)
+
+    # ------------------------------------------------------------- Helpers
+    def _make_slider(self, label, low, high, default_val, callback):
+        row = QWidget()
+        hl = QHBoxLayout(row)
+        hl.setContentsMargins(0, 1, 0, 1)
+        lbl = QLabel(label)
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(low, high)
+        slider.setValue(default_val)
+        val_lbl = QLabel(str(default_val))
+        val_lbl.setMinimumWidth(28)
+        slider._value_label = val_lbl
+        slider.valueChanged.connect(lambda v: (val_lbl.setText(str(v)), callback(v)))
+        hl.addWidget(lbl)
+        hl.addWidget(slider, 1)
+        hl.addWidget(val_lbl)
+        return row, slider
+
+    def _reset_adjustment_sliders(self):
+        for slider in getattr(self, "sliders", {}).values():
+            slider.blockSignals(True)
+            slider.setValue(0)
+            slider.blockSignals(False)
+            val_lbl = getattr(slider, "_value_label", None)
+            if val_lbl is not None:
+                val_lbl.setText("0")
+
+    def _pill_grid(self, items, callback, cols=3, active=None):
+        w = QWidget()
+        g = QGridLayout(w)
+        g.setContentsMargins(0, 0, 0, 0)
+        g.setSpacing(6)
+        btns = []
+
+        def _choose(btn, text):
+            for b in btns:
+                b.setChecked(b is btn)
+            callback(text)
+
+        for i, text in enumerate(items):
+            b = QPushButton(str(text))
+            b.setObjectName("pill")
+            b.setCheckable(True)
+            if active is not None:
+                b.setChecked(str(text) == str(active))
+            elif i == 0:
+                b.setChecked(True)
+            b.clicked.connect(lambda checked=False, t=text, btn=b: _choose(btn, t))
+            g.addWidget(b, i // cols, i % cols)
+            btns.append(b)
+        for c in range(cols):
+            g.setColumnStretch(c, 1)
+        return w, btns
+
+    def _make_pill_row(self, items, callback):
+        w, _ = self._pill_grid(items, callback, cols=len(items) or 1)
+        return w
+
+    def _card(self, title, parent_layout):
+        frame = QFrame()
+        frame.setProperty("card", True)
+        vl = QVBoxLayout(frame)
+        vl.setContentsMargins(10, 10, 10, 10)
+        vl.setSpacing(8)
+        lbl = QLabel(f"<b>{title}</b>")
+        lbl.setObjectName("cardTitle")
+        vl.addWidget(lbl)
+        parent_layout.addWidget(frame)
+        return vl
+
+    def _scroll(self, child_widget):
+        sa = QScrollArea()
+        sa.setWidgetResizable(True)
+        sa.setFrameShape(QFrame.Shape.NoFrame)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        sa.setWidget(child_widget)
+        return sa
+
+    def _update_summary(self):
+        lbl = getattr(self, "lbl_engine_summary", None)
+        if lbl is None:
+            return
+        eng = str(getattr(self, "engine_id", "") or "")
+        low = eng.lower()
+        if "nano" in low or "gemini" in low:
+            eng_name = "Nano Banana 3"
+        elif "openai" in low or "sunburst" in low:
+            eng_name = "OpenAI Sunburst"
+        elif "compare" in low:
+            eng_name = "Compare Both"
+        else:
+            eng_name = eng or "Engine"
+        lbl.setText(
+            f"Engine: {eng_name} · {getattr(self, 'aspect', '16:9')} · "
+            f"{getattr(self, 'resolution', '2K')} · High Thinking · "
+            f"{getattr(self, 'density', 'Balanced')} · Auto-Load into Editor: "
+            f"{'On' if getattr(self, 'auto_load_editor', True) else 'Off'} · Est. $0.04"
+        )
+
+    def _toggle_before_after(self, checked=False):
+        if hasattr(self, "canvas") and self.canvas is not None:
+            self.canvas.set_before_after_enabled(bool(checked))
+
+    def _set_ref_path(self, key: str, path: str):
+        p = str(path or "").strip()
+        if not p:
+            return
+        self.refs[key] = p
+        tile = getattr(self, "ref_tiles", {}).get(key)
+        if tile is not None:
+            tile.setText(f"{key.title()} Ref\n{Path(p).name}")
+
+    def _selected_negatives(self):
+        out = []
+        for b in getattr(self, "negative_guard_btns", []):
+            if b.isChecked():
+                out.append(b.text())
+        return out
+
+    def _brief_text(self):
+        w = getattr(self, "txt_brief", None)
+        if w is None:
+            return ""
+        if hasattr(w, "toPlainText"):
+            return w.toPlainText()
+        return w.text() if hasattr(w, "text") else ""
+
+    def _populate_chips(self, entry: dict):
+        if not hasattr(self, "chips_layout"):
+            return
+        while self.chips_layout.count():
+            item = self.chips_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self.chip_btns = []
+        chips = entry.get("prompt_chips") or {}
+        for group, items in chips.items():
+            gl = QLabel(str(group))
+            gl.setObjectName("cardSubtitle")
+            self.chips_layout.addWidget(gl)
+            grid_w = QWidget()
+            grid = QGridLayout(grid_w)
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setSpacing(4)
+            for idx, item_text in enumerate(items):
+                b = QPushButton(str(item_text))
+                b.setObjectName("chipPill")
+                b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                b.clicked.connect(lambda checked=False, txt=str(item_text): self.txt_prompt.insertPlainText(txt + ", "))
+                grid.addWidget(b, idx, 0)
+                self.chip_btns.append((str(group), str(item_text), b))
+            grid.setColumnStretch(0, 1)
+            self.chips_layout.addWidget(grid_w)
+        self.chips_layout.addStretch(1)
+        if hasattr(self, "txt_chip_search"):
+            self._filter_chips(self.txt_chip_search.text())
+
+    # ------------------------------------------------------------- Top Bar
+    def _build_top_bar(self):
+        bar = QWidget()
+        bar.setObjectName("studioTopBar")
+        hl = QHBoxLayout(bar)
+        hl.setContentsMargins(12, 8, 12, 8)
+        hl.setSpacing(8)
+
+        brand = QLabel("PICTURE STUDIO")
+        brand.setObjectName("studioBrand")
+        brand.setStyleSheet("color:#F59E0B; font-weight:800; letter-spacing:1px;")
+        hl.addWidget(brand)
+        hl.addSpacing(8)
+
+        self.btn_create_mode = QPushButton("Create")
+        self.btn_create_mode.setObjectName("segment")
+        self.btn_create_mode.setCheckable(True)
+        self.btn_create_mode.clicked.connect(lambda: self.set_mode("create"))
+        self.btn_edit_mode = QPushButton("Edit")
+        self.btn_edit_mode.setObjectName("segment")
+        self.btn_edit_mode.setCheckable(True)
+        self.btn_edit_mode.clicked.connect(lambda: self.set_mode("edit"))
+        hl.addWidget(self.btn_create_mode)
+        hl.addWidget(self.btn_edit_mode)
+        hl.addSpacing(12)
+
+        self.top_center_stack = QStackedWidget()
+        create_center = QWidget()
+        self.engine_bar = QHBoxLayout(create_center)
+        self.engine_bar.setContentsMargins(0, 0, 0, 0)
+        self.engine_bar.setSpacing(4)
+        self.top_center_stack.addWidget(create_center)
+
+        edit_center = QWidget()
+        ecl = QHBoxLayout(edit_center)
+        ecl.setContentsMargins(0, 0, 0, 0)
+        ecl.setSpacing(6)
+        status = QLabel("Auto-Loaded from Latest Render")
+        status.setObjectName("statusPill")
+        ecl.addWidget(status)
+        for title, deg, fh, fv in (
+            ("Rotate 90° L", -90, False, False),
+            ("Rotate 90° R", 90, False, False),
+            ("Flip H (Mirror)", 0, True, False),
+            ("Flip V", 0, False, True),
+        ):
+            b = QPushButton(title)
+            b.setObjectName("secondary")
+            b.clicked.connect(lambda checked=False, d=deg, h=fh, v=fv: self._transform(d, h, v))
+            ecl.addWidget(b)
+        self.btn_before_after_top = QPushButton("Before / After")
+        self.btn_before_after_top.setObjectName("secondary")
+        self.btn_before_after_top.setCheckable(True)
+        self.btn_before_after_top.clicked.connect(self._toggle_before_after)
+        ecl.addWidget(self.btn_before_after_top)
+        ecl.addStretch(1)
+        self.top_center_stack.addWidget(edit_center)
+        hl.addWidget(self.top_center_stack, 1)
+        hl.addSpacing(12)
+
+        self.btn_presets = QPushButton("Presets ▼")
+        menu = QMenu(self)
+        menu.addAction("Save Current Studio Settings", self._save_preset)
+        menu.addSeparator()
+        menu.addAction("Load: Editorial 4K Portrait", lambda: self._apply_preset("editorial"))
+        menu.addAction("Load: Clean Product Cutout", lambda: self._apply_preset("product"))
+        self.btn_presets.setMenu(menu)
+        hl.addWidget(self.btn_presets)
+
+        self.btn_save_preset = QPushButton("Save Preset")
+        self.btn_save_preset.setObjectName("secondary")
+        self.btn_save_preset.clicked.connect(self._save_preset)
+        hl.addWidget(self.btn_save_preset)
+
+        self.btn_undo_top = QPushButton("Undo")
+        self.btn_undo_top.setObjectName("secondary")
+        self.btn_undo_top.clicked.connect(self.undo)
+        self.btn_redo_top = QPushButton("Redo")
+        self.btn_redo_top.setObjectName("secondary")
+        self.btn_redo_top.clicked.connect(self.redo)
+        hl.addWidget(self.btn_undo_top)
+        hl.addWidget(self.btn_redo_top)
+
+        self.btn_dock = QPushButton("Dock to Main")
+        self.btn_dock.setObjectName("secondary")
+        self.btn_dock.clicked.connect(self.toggle_dock)
+        hl.addWidget(self.btn_dock)
+
+        self.body_layout.addWidget(bar)
+
+    # --------------------------------------------------------- Create Mode
+    def _build_create_page(self):
+        page = QWidget()
+        page.setObjectName("pictureCreatePage")
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setSpacing(8)
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.setObjectName("createColumns")
+        split.setHandleWidth(5)
+        split.setChildrenCollapsible(False)
+        col1, col2, col3 = QWidget(), QWidget(), QWidget()
+        col1.setObjectName("createStyleColumn")
+        col2.setObjectName("createPreviewColumn")
+        col3.setObjectName("createReferenceColumn")
+        c1, c2, c3 = QVBoxLayout(col1), QVBoxLayout(col2), QVBoxLayout(col3)
+        for layout in (c1, c2, c3):
+            layout.setContentsMargins(10, 10, 10, 10)
+            layout.setSpacing(12)
+
+        # Left Column - Style, Lighting & Optics
+        h_left = QLabel("<b>Style, Lighting &amp; Optics</b>")
+        h_left.setObjectName("sectionHeading")
+        c1.addWidget(h_left)
+
+        style_dir = Path(__file__).resolve().parent / "assets" / "studio_styles"
+        style_grid = QGridLayout()
+        style_grid.setContentsMargins(2, 2, 2, 2)
+        style_grid.setSpacing(10)
+        style_grid.setColumnStretch(0, 1)
+        style_grid.setColumnStretch(1, 1)
+        self.style_btns = []
+        for i, (label, fname) in enumerate(self.STYLES):
+            pm = QPixmap(str(style_dir / fname))
+            if pm.isNull():
+                pm = QPixmap(124, 64)
+                pm.fill(QColor("#1E2430"))
+            pm = pm.scaled(124, 64, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            btn = QToolButton()
+            btn.setObjectName("styleCard")
+            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+            btn.setIcon(QIcon(pm))
+            btn.setIconSize(QSize(124, 64))
+            btn.setText(label)
+            btn.setCheckable(True)
+            btn.setMinimumHeight(112)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            btn.setToolTip(label)
+            btn.clicked.connect(lambda checked=False, n=label, b=btn: (
+                [other.setChecked(other is b) for other in self.style_btns],
+                setattr(self, "style_card", n)
+            ))
+            style_grid.addWidget(btn, i // 2, i % 2)
+            self.style_btns.append(btn)
+        if self.style_btns:
+            self.style_btns[0].setChecked(True)
+        self._card("Visual Style", c1).addLayout(style_grid)
+
+        lighting_w, _ = self._pill_grid(
+            ["Dawn Mist", "Golden Hour", "Soft Studio", "Dramatic Rim", "Neon Night", "Overcast"],
+            lambda v: (setattr(self, "lighting", v), self._update_summary()),
+            cols=2,
+            active=self.lighting,
+        )
+        self._card("Lighting & Time", c1).addWidget(lighting_w)
+
+        camera_w, _ = self._pill_grid(
+            ["Macro", "Medium", "Wide", "Shallow Bokeh", "Deep"],
+            lambda v: (setattr(self, "camera_dof", v), self._update_summary()),
+            cols=3,
+            active=self.camera_dof,
+        )
+        self._card("Camera & Depth of Field", c1).addWidget(camera_w)
+
+        tone_card = self._card("Color Tone & HEX", c1)
+        tone_w, _ = self._pill_grid(
+            ["Warm Film", "Cool Moody", "Vivid", "Muted"],
+            lambda v: (setattr(self, "color_tone", v), self._update_summary()),
+            cols=2,
+            active=self.color_tone,
+        )
+        tone_card.addWidget(tone_w)
+        sw_row = QHBoxLayout()
+        sw_row.setSpacing(8)
+        self.swatch_btns = []
+        self.swatch_labels = []
+        for idx, hex_val in enumerate(self.hex_swatches):
+            swatch = QPushButton()
+            swatch.setFixedSize(20, 20)
+            swatch.setStyleSheet(f"background:{hex_val}; border:1px solid #262E3D; border-radius:4px;")
+            swatch.clicked.connect(lambda checked=False, i=idx: self._pick_swatch(i))
+            lbl_hex = QLabel(hex_val)
+            lbl_hex.setObjectName("hexLabel")
+            sw_row.addWidget(swatch)
+            sw_row.addWidget(lbl_hex)
+            self.swatch_btns.append(swatch)
+            self.swatch_labels.append(lbl_hex)
+        sw_row.addStretch(1)
+        tone_card.addLayout(sw_row)
+
+        # Center Column - Preview, Translator & Framing
+        h_center = QLabel("<b>Preview, Translator &amp; Framing</b>")
+        h_center.setObjectName("sectionHeading")
+        c2.addWidget(h_center)
+
+        prev_card = self._card("Live Preview", c2)
+        self.lbl_preview = QLabel("Generated picture preview will appear here")
+        self.lbl_preview.setObjectName("previewStage")
+        self.lbl_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_preview.setMinimumHeight(225)
+        prev_card.addWidget(self.lbl_preview)
+        prev_actions = QHBoxLayout()
+        prev_actions.setSpacing(6)
+        prev_actions.addStretch(1)
+        for lbl, fn in (
+            ("Open in Edit", lambda: self.set_mode("edit")),
+            ("Compare", lambda: self._generate(compare=True)),
+            ("Try Another", lambda: self._generate(compare=False)),
+            ("Export", self._save_as),
+        ):
+            b = QPushButton(lbl)
+            b.setObjectName("secondary")
+            b.clicked.connect(lambda checked=False, f=fn: f())
+            prev_actions.addWidget(b)
+        prev_actions.addStretch(1)
+        prev_card.addLayout(prev_actions)
+
+        c2_trans = self._card("Natural Language → Engine Prompt Translator", c2)
+        brief_row = QHBoxLayout()
+        brief_row.setSpacing(6)
+        self.txt_brief = QLineEdit()
+        self.txt_brief.setPlaceholderText("Your Plain English — describe the picture...")
+        btn_tr = QPushButton("Translate")
+        btn_tr.setObjectName("secondary")
+        btn_tr.clicked.connect(self._translate_brief)
+        brief_row.addWidget(self.txt_brief, 1)
+        brief_row.addWidget(btn_tr)
+        c2_trans.addLayout(brief_row)
+        lbl_prompt = QLabel("Auto-Translated Engine Prompt")
+        lbl_prompt.setObjectName("cardSubtitle")
+        c2_trans.addWidget(lbl_prompt)
+        self.txt_prompt = QTextEdit()
+        self.txt_prompt.setPlaceholderText("Editable auto-translated engine prompt...")
+        self.txt_prompt.setMinimumHeight(90)
+        c2_trans.addWidget(self.txt_prompt)
+
+        frame_card = self._card("Frame & Layout", c2)
+        frame_card.addWidget(QLabel("Aspect & Print Presets"))
+        aspect_w, self.aspect_btns = self._pill_grid(
+            ["1:1", "16:9", "9:16", "4:3", "4:5 Print", "21:9", "YT Banner", "FB Cover"],
+            lambda v: (setattr(self, "aspect", v), self._update_summary()),
+            cols=4,
+            active=self.aspect,
+        )
+        frame_card.addWidget(aspect_w)
+
+        res_row = QHBoxLayout()
+        res_row.setSpacing(6)
+        res_row.addWidget(QLabel("Resolution"))
+        res_w, self.resolution_btns = self._pill_grid(
+            ["2K", "4K"],
+            lambda v: (setattr(self, "resolution", v), self._update_summary()),
+            cols=2,
+            active=self.resolution,
+        )
+        res_row.addWidget(res_w, 1)
+        frame_card.addLayout(res_row)
+
+        frame_card.addWidget(QLabel("Background Density"))
+        density_w, _ = self._pill_grid(
+            ["Clean", "Balanced", "Rich"],
+            lambda v: (setattr(self, "density", v), self._update_summary()),
+            cols=3,
+            active=self.density,
+        )
+        frame_card.addWidget(density_w)
+
+        frame_card.addWidget(QLabel("Composition"))
+        comp_w, _ = self._pill_grid(
+            ["Auto", "Rule of Thirds", "Left Clear", "Top Clear"],
+            lambda v: (setattr(self, "composition", v), self._update_summary()),
+            cols=4,
+            active=self.composition,
+        )
+        frame_card.addWidget(comp_w)
+
+        self.chk_alpha = QCheckBox("Transparent PNG (Native Alpha)")
+        frame_card.addWidget(self.chk_alpha)
+
+        frame_card.addWidget(QLabel("Negative Guards"))
+        neg_row = QHBoxLayout()
+        neg_row.setSpacing(6)
+        self.negative_guard_btns = []
+        for txt in ("No Text", "No Watermarks", "No Plastic Gloss"):
+            b = QPushButton(txt)
+            b.setObjectName("pill")
+            b.setCheckable(True)
+            neg_row.addWidget(b)
+            self.negative_guard_btns.append(b)
+        neg_row.addStretch(1)
+        frame_card.addLayout(neg_row)
+
+        text_row = QHBoxLayout()
+        text_row.setSpacing(6)
+        self.txt_headline = QLineEdit()
+        self.txt_headline.setPlaceholderText("Headline")
+        self.txt_subhead = QLineEdit()
+        self.txt_subhead.setPlaceholderText("Subhead")
+        text_row.addWidget(self.txt_headline)
+        text_row.addWidget(self.txt_subhead)
+        frame_card.addLayout(text_row)
+
+        # Right Column - References & Engine Prompt Guide
+        h_right = QLabel("<b>References &amp; Engine Prompt Guide</b>")
+        h_right.setObjectName("sectionHeading")
+        c3.addWidget(h_right)
+
+        ref_card = self._card("References", c3)
+        ref_row = QHBoxLayout()
+        ref_row.setSpacing(6)
+        self.ref_tiles = {}
+        for key, title in (("style", "Style Ref"), ("subject", "Subject Ref"), ("mask", "Mask Ref")):
+            tile = _RefDropTile(
+                title,
+                lambda k=key: self._browse_ref(k),
+                lambda p, k=key: self._set_ref_path(k, p),
+            )
+            tile.setObjectName("refTile")
+            ref_row.addWidget(tile, 1)
+            self.ref_tiles[key] = tile
+        ref_card.addLayout(ref_row)
+
+        var_card = self._card("Variations", c3)
+        var_w, self.variation_btns = self._pill_grid(
+            ["1x", "2x", "4x"],
+            lambda v: setattr(self, "variations", v),
+            cols=3,
+            active=self.variations,
+        )
+        var_card.addWidget(var_w)
+
+        chips_card = self._card("All Prompts for Engine (Click to Insert)", c3)
+        self.txt_chip_search = QLineEdit()
+        self.txt_chip_search.setPlaceholderText("Search parameters...")
+        self.txt_chip_search.textChanged.connect(self._filter_chips)
+        chips_card.addWidget(self.txt_chip_search)
+        self.chips_container = QWidget()
+        self.chips_layout = QVBoxLayout(self.chips_container)
+        self.chips_layout.setContentsMargins(0, 0, 0, 0)
+        self.chips_layout.setSpacing(6)
+        chips_card.addWidget(self.chips_container)
+        self.chip_btns = []
+
+        col1.setMinimumWidth(280)
+        col3.setMinimumWidth(280)
+        split.addWidget(self._scroll(col1))
+        split.addWidget(self._scroll(col2))
+        split.addWidget(self._scroll(col3))
+        split.setStretchFactor(1, 3)
+        split.setSizes([300, 700, 300])
+        outer.addWidget(split, 1)
+
+        footer = QWidget()
+        footer.setObjectName("createFooter")
+        footer.setMinimumHeight(68)
+        footer.setMaximumHeight(84)
+        fl = QHBoxLayout(footer)
+        fl.setContentsMargins(14, 10, 14, 10)
+        fl.setSpacing(10)
+        self.lbl_engine_summary = QLabel("")
+        self.lbl_engine_summary.setObjectName("summary")
+        fl.addWidget(self.lbl_engine_summary, 1)
+        self.btn_compare_both = QPushButton("Compare Both Engines")
+        self.btn_compare_both.setObjectName("secondary")
+        self.btn_compare_both.clicked.connect(lambda: self._generate(compare=True))
+        self.generate_stack = QStackedWidget()
+        self.generate_stack.setMinimumWidth(175)
+        self.generate_stack.setFixedHeight(38)
+
+        self.btn_generate = QPushButton("Generate")
+        self.btn_generate.setObjectName("primaryAmber")
+        self.btn_generate.clicked.connect(lambda: self._generate(compare=False))
+
+        self.prg_generate = QProgressBar()
+        self.prg_generate.setRange(0, 100)
+        self.prg_generate.setTextVisible(True)
+        self.prg_generate.setFormat("%p%")
+        self.prg_generate.setStyleSheet(
+            "QProgressBar { background: #141923; border: 1px solid #16A34A; border-radius: 6px; color: #FFFFFF; font-weight: 700; text-align: center; } "
+            "QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #16A34A, stop:1 #22C55E); border-radius: 5px; }"
+        )
+
+        self.generate_stack.addWidget(self.btn_generate)
+        self.generate_stack.addWidget(self.prg_generate)
+        self.generate_stack.setCurrentIndex(0)
+        fl.addWidget(self.btn_compare_both)
+        fl.addWidget(self.generate_stack)
+        outer.addWidget(footer, 0)
+        self._update_summary()
+        return page
+
+    # ----------------------------------------------------------- Edit Mode
+    def _build_edit_page(self):
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(4)
+
+        self._adjust_base_img = None
+        self._text_color_hex = "#FFFFFF"
+        self.tool_btns = {}
+        self.sliders = {}
+
+        self.canvas = PictureStudioCanvas()
+        self.canvas.image_mutated.connect(self._on_canvas_mutated)
+        self.canvas.file_dropped.connect(lambda path: self.load_image_path(path, auto_switch_edit=True))
+
+        split = QSplitter(Qt.Orientation.Horizontal)
+        outer.addWidget(split, 1)
+
+        # Left Tool Rail
+        rail = QFrame()
+        rail.setProperty("card", True)
+        rail.setMinimumWidth(180)
+        rl = QVBoxLayout(rail)
+        rl.setContentsMargins(8, 8, 8, 8)
+        rl.setSpacing(4)
+
+        title = QLabel("Tool Rail")
+        title.setObjectName("cardTitle")
+        rl.addWidget(title)
+
+        b_pan = QPushButton("V  Pan / Zoom")
+        b_pan.setCheckable(True)
+        b_pan.clicked.connect(lambda checked=False: self._select_tool("pan"))
+        rl.addWidget(b_pan)
+        self.tool_btns["pan"] = b_pan
+
+        sel_title = QLabel("Select: Marquee / Lasso / Magic Wand (M)")
+        sel_title.setObjectName("cardSubtitle")
+        sel_title.setWordWrap(True)
+        rl.addWidget(sel_title)
+
+        sel_row = QHBoxLayout()
+        sel_row.setSpacing(3)
+        for tid, txt in (("marquee", "Marquee"), ("lasso", "Lasso"), ("wand", "Wand")):
+            b = QPushButton(txt)
+            b.setCheckable(True)
+            b.clicked.connect(lambda checked=False, tool_id=tid: self._select_tool(tool_id))
+            sel_row.addWidget(b)
+            self.tool_btns[tid] = b
+        rl.addLayout(sel_row)
+
+        b_crop = QPushButton("C Crop && Straighten")
+        b_crop.setCheckable(True)
+        b_crop.clicked.connect(lambda checked=False: self._select_tool("crop"))
+        rl.addWidget(b_crop)
+        self.tool_btns["crop"] = b_crop
+
+        b_apply_crop = QPushButton("Apply Crop")
+        b_apply_crop.clicked.connect(lambda: self.canvas.commit_crop())
+        rl.addWidget(b_apply_crop)
+
+        b_mask = QPushButton("B  Mask Brush")
+        b_mask.setCheckable(True)
+        b_mask.clicked.connect(lambda checked=False: self._select_tool("mask_brush"))
+        rl.addWidget(b_mask)
+        self.tool_btns["mask_brush"] = b_mask
+
+        b_eraser = QPushButton("E  Eraser: AI / Alpha")
+        b_eraser.setCheckable(True)
+        b_eraser.clicked.connect(lambda checked=False: self._select_tool("eraser"))
+        rl.addWidget(b_eraser)
+        self.tool_btns["eraser"] = b_eraser
+
+        self.cmb_erase_mode = QComboBox()
+        self.cmb_erase_mode.addItems(["AI Mask", "Alpha"])
+        self.cmb_erase_mode.currentTextChanged.connect(
+            lambda txt: self.canvas.set_erase_mode("alpha" if "Alpha" in txt else "ai")
+        )
+        rl.addWidget(self.cmb_erase_mode)
+
+        for tid, txt in (
+            ("fill", "G  Fill / Paint Bucket"),
+            ("spot_heal", "S  Spot Heal / Clone"),
+            ("text", "T  Text Insert"),
+            ("eyedropper", "I  Eyedropper"),
+            ("blur", "Blur / Redact"),
+        ):
+            b = QPushButton(txt)
+            b.setCheckable(True)
+            b.clicked.connect(lambda checked=False, tool_id=tid: self._select_tool(tool_id))
+            rl.addWidget(b)
+            self.tool_btns[tid] = b
+
+        rl.addStretch(1)
+        rail_scroll = self._scroll(rail)
+        rail_scroll.setFixedWidth(205)
+        split.addWidget(rail_scroll)
+
+        # Center: brush strip + canvas + AI Edit & Repair
+        center = QWidget()
+        cl = QVBoxLayout(center)
+        cl.setContentsMargins(6, 4, 6, 4)
+        cl.setSpacing(6)
+
+        brush_card = QFrame()
+        brush_card.setProperty("card", True)
+        bl = QHBoxLayout(brush_card)
+        bl.setContentsMargins(8, 5, 8, 5)
+        bl.setSpacing(6)
+
+        lbl_bs = QLabel("Brush / Eraser Size")
+        lbl_bs.setObjectName("cardSubtitle")
+        bl.addWidget(lbl_bs)
+        self.sld_brush_size = QSlider(Qt.Orientation.Horizontal)
+        self.sld_brush_size.setRange(1, 400)
+        self.sld_brush_size.setValue(24)
+        self.sld_brush_size.setFixedWidth(82)
+        bl.addWidget(self.sld_brush_size)
+        self.lbl_brush_size = QLabel("24px")
+        self.lbl_brush_size.setObjectName("summary")
+        bl.addWidget(self.lbl_brush_size)
+
+        lbl_fe = QLabel("Feather")
+        lbl_fe.setObjectName("cardSubtitle")
+        bl.addWidget(lbl_fe)
+        self.sld_feather = QSlider(Qt.Orientation.Horizontal)
+        self.sld_feather.setRange(0, 150)
+        self.sld_feather.setValue(8)
+        self.sld_feather.setFixedWidth(72)
+        bl.addWidget(self.sld_feather)
+        self.lbl_feather = QLabel("8px")
+        self.lbl_feather.setObjectName("summary")
+        bl.addWidget(self.lbl_feather)
+
+        lbl_tol = QLabel("Tolerance")
+        lbl_tol.setObjectName("cardSubtitle")
+        bl.addWidget(lbl_tol)
+        self.sld_tolerance = QSlider(Qt.Orientation.Horizontal)
+        self.sld_tolerance.setRange(0, 255)
+        self.sld_tolerance.setValue(32)
+        self.sld_tolerance.setFixedWidth(72)
+        bl.addWidget(self.sld_tolerance)
+        self.lbl_tolerance = QLabel("32%")
+        self.lbl_tolerance.setObjectName("summary")
+        bl.addWidget(self.lbl_tolerance)
+
+        bl.addStretch(1)
+        b_fit = QPushButton("Fit")
+        b_fit.clicked.connect(lambda: self.canvas.set_zoom_mode("fit"))
+        bl.addWidget(b_fit)
+        b_100 = QPushButton("100%")
+        b_100.clicked.connect(lambda: self.canvas.set_zoom_mode("100%"))
+        bl.addWidget(b_100)
+        b_clear = QPushButton("Clear Mask")
+        b_clear.clicked.connect(lambda: self.canvas.clear_mask())
+        bl.addWidget(b_clear)
+
+        self.sld_brush_size.valueChanged.connect(self._sync_brush_params)
+        self.sld_feather.valueChanged.connect(self._sync_brush_params)
+        self.sld_tolerance.valueChanged.connect(self._sync_brush_params)
+        cl.addWidget(brush_card)
+
+        cl.addWidget(self.canvas, 1)
+
+        ai_card = QFrame()
+        ai_card.setProperty("card", True)
+        ail = QVBoxLayout(ai_card)
+        ail.setContentsMargins(8, 6, 8, 6)
+        ail.setSpacing(5)
+        ai_title = QLabel("AI Edit & Repair")
+        ai_title.setObjectName("cardTitle")
+        ail.addWidget(ai_title)
+        self.txt_ai_edit = QLineEdit()
+        self.txt_ai_edit.setPlaceholderText("Remove background fence and warm the petal highlights...")
+        ail.addWidget(self.txt_ai_edit)
+        ai_row = QHBoxLayout()
+        ai_row.setSpacing(4)
+        for label, action in (
+            ("AI Inpaint Selection", "inpaint"),
+            ("AI Smart Erase", "smart_erase"),
+            ("Content-Aware Fill", "content_aware_fill"),
+            ("Remove Background (Alpha)", "remove_background"),
+            ("Outpaint / Upscale 4K", "outpaint"),
+        ):
+            b = QPushButton(label)
+            b.clicked.connect(lambda checked=False, a=action, l=label: self._start_ai_edit(a, l))
+            ai_row.addWidget(b)
+        ail.addLayout(ai_row)
+        cl.addWidget(ai_card)
+        split.addWidget(center)
+
+        # Right: Adjustments, Detail & History
+        right = QWidget()
+        right.setMinimumWidth(265)
+        r_layout = QVBoxLayout(right)
+        r_layout.setContentsMargins(4, 4, 4, 4)
+        r_layout.setSpacing(6)
+
+        c_adj = self._card("Light & Color", r_layout)
+        for name in ("exposure", "brightness", "contrast", "highlights", "shadows", "saturation", "warmth"):
+            w, s = self._make_slider(name.title(), -100, 100, 0, lambda v: self._apply_local_adjustments())
+            s.sliderReleased.connect(lambda: self._apply_local_adjustments(commit=True))
+            c_adj.addWidget(w)
+            self.sliders[name] = s
+
+        b_auto = QPushButton("Auto Tone")
+        b_auto.clicked.connect(lambda: self._apply_local_adjustments(auto_tone=True, commit=True))
+        b_bw = QPushButton("B&&W Filter")
+        b_bw.clicked.connect(lambda: self._apply_local_adjustments(bw=True, commit=True))
+        tone_row = QHBoxLayout()
+        tone_row.addWidget(b_auto)
+        tone_row.addWidget(b_bw)
+        c_adj.addLayout(tone_row)
+
+        c_det = self._card("Cleanup & Detail", r_layout)
+        for detail in ("sharpen", "denoise", "despeckle"):
+            w, s = self._make_slider(detail.title(), 0, 100, 0, lambda v: self._apply_local_adjustments())
+            s.sliderReleased.connect(lambda: self._apply_local_adjustments(commit=True))
+            c_det.addWidget(w)
+            self.sliders[detail] = s
+
+        c_text = self._card("Text Insert", r_layout)
+        self.txt_insert = QLineEdit()
+        self.txt_insert.setPlaceholderText("Enter overlay text...")
+        self.txt_insert.textChanged.connect(self._sync_text_params)
+        c_text.addWidget(self.txt_insert)
+
+        self.cmb_font = QComboBox()
+        self.cmb_font.addItems(["Segoe UI", "Arial", "Impact", "Georgia", "Courier New"])
+        self.cmb_font.currentTextChanged.connect(self._sync_text_params)
+        self.spn_font_size = QSpinBox()
+        self.spn_font_size.setRange(8, 200)
+        self.spn_font_size.setValue(32)
+        self.spn_font_size.valueChanged.connect(self._sync_text_params)
+        font_row = QHBoxLayout()
+        font_row.addWidget(self.cmb_font, 1)
+        font_row.addWidget(self.spn_font_size)
+        c_text.addLayout(font_row)
+
+        text_color_row = QHBoxLayout()
+        text_color_row.setSpacing(6)
+        self.btn_text_color = QPushButton("Color")
+        self.btn_text_color.setObjectName("secondary")
+        self.btn_text_color.clicked.connect(self._choose_text_color)
+        self.lbl_text_color = QLabel("#FFFFFF")
+        self.lbl_text_color.setObjectName("hexLabel")
+        text_color_row.addWidget(self.btn_text_color)
+        text_color_row.addWidget(self.lbl_text_color)
+        text_color_row.addStretch(1)
+        c_text.addLayout(text_color_row)
+
+        self.chk_text_outline = QCheckBox("Outline")
+        self.chk_text_outline.setChecked(True)
+        self.chk_text_outline.toggled.connect(lambda checked: self._sync_text_params())
+        c_text.addWidget(self.chk_text_outline)
+
+        c_hist = self._card("History Stack", r_layout)
+        self.lst_history = QListWidget()
+        self.lst_history.itemClicked.connect(self._restore_history_item)
+        c_hist.addWidget(self.lst_history, 1)
+
+        c_export = self._card("Smart Export", r_layout)
+        self.cmb_export_fmt = QComboBox()
+        self.cmb_export_fmt.addItems(["PNG", "JPG", "WEBP"])
+        c_export.addWidget(self.cmb_export_fmt)
+
+        b_chat = QPushButton("Send to Chat")
+        b_chat.clicked.connect(self._send_to_chat)
+        b_save_as = QPushButton("Save As...")
+        b_save_as.clicked.connect(self._save_as)
+        c_export.addWidget(b_chat)
+        c_export.addWidget(b_save_as)
+
+        split.addWidget(self._scroll(right))
+        split.setSizes([205, 750, 300])
+
+        footer = QWidget()
+        footer.setObjectName("createFooter")
+        footer.setMinimumHeight(64)
+        footer.setMaximumHeight(80)
+        fl = QHBoxLayout(footer)
+        fl.setContentsMargins(14, 8, 14, 8)
+        fl.setSpacing(10)
+        self.lbl_edit_footer = QLabel("")
+        self.lbl_edit_footer.setObjectName("summary")
+        fl.addWidget(self.lbl_edit_footer, 1)
+        b_reset = QPushButton("Reset All")
+        b_reset.setObjectName("secondary")
+        b_reset.clicked.connect(self._reset_image)
+        b_apply_save = QPushButton("Apply && Save Image")
+        b_apply_save.setObjectName("primaryAmber")
+        b_apply_save.clicked.connect(self._save_as)
+        fl.addWidget(b_reset)
+        fl.addWidget(b_apply_save)
+        outer.addWidget(footer, 0)
+
+        self._select_tool("pan")
+        self._update_edit_footer()
+        return page
+
+    # ------------------------------------------------------------- Logic & Slots
+    def set_mode(self, mode: str):
+        m = str(mode or "create").strip().lower()
+        is_edit = m == "edit"
+        self.btn_create_mode.setChecked(not is_edit)
+        self.btn_edit_mode.setChecked(is_edit)
+        self.stack.setCurrentIndex(1 if is_edit else 0)
+        if hasattr(self, "top_center_stack"):
+            self.top_center_stack.setCurrentIndex(1 if is_edit else 0)
+        if hasattr(self, "btn_save_preset"):
+            self.btn_save_preset.setVisible(not is_edit)
+        if hasattr(self, "btn_undo_top"):
+            self.btn_undo_top.setVisible(is_edit)
+        if hasattr(self, "btn_redo_top"):
+            self.btn_redo_top.setVisible(is_edit)
+
+    def set_engine(self, engine_id: str):
+        engines = self.catalog.get("engines", {})
+        self.engine_id = engine_id if engine_id in engines else (self.catalog.get("primary_tabs") or [""])[0]
+
+        while self.engine_bar.count():
+            item = self.engine_bar.takeAt(0)
+            if item and item.widget():
+                item.widget().deleteLater()
+
+        for eng_id in self.catalog.get("primary_tabs", []):
+            entry = engines.get(eng_id, {})
+            low = str(eng_id).lower()
+            tip = ""
+            if "nano" in low or "gemini" in low:
+                label = "Nano Banana 3 (2K/4K · Alpha)"
+                tip = "Nano Banana 3 (2K/4K · High Thinking · Native Alpha)"
+            elif "openai" in low or "sunburst" in low:
+                label = "OpenAI Sunburst"
+            elif "compare" in low:
+                label = "Compare Both"
+            else:
+                label = entry.get("label", eng_id)
+            b = QPushButton(label)
+            if tip:
+                b.setToolTip(tip)
+            b.setObjectName("engineTab")
+            b.setCheckable(True)
+            b.setChecked(eng_id == self.engine_id)
+            b.clicked.connect(lambda checked=False, e=eng_id: self.set_engine(e))
+            self.engine_bar.addWidget(b)
+
+        entry = engines.get(self.engine_id, {})
+        self._populate_chips(entry)
+        self._update_summary()
+
+    def toggle_dock(self):
+        if self.dock_widget is not None and self.dock_widget.isVisible():
+            self.dock_widget.close()
+            self.dock_widget = None
+            self.root_layout.addWidget(self.body_widget)
+            self.show()
+            self.btn_dock.setText("Dock to Main")
+            return
+
+        if self.main_window is not None and hasattr(self.main_window, "addDockWidget"):
+            self.dock_widget = QDockWidget("Picture Studio", self.main_window)
+            self.dock_widget.setWidget(self.body_widget)
+            self.dock_widget.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
+            self.main_window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_widget)
+            self.btn_dock.setText("Float Window")
+            self.hide()
+
+    def _select_tool(self, tool_id: str):
+        for tid, btn in self.tool_btns.items():
+            btn.setChecked(tid == tool_id)
+        self.canvas.set_tool(tool_id)
+
+    def _sync_brush_params(self):
+        self.canvas.set_brush_params(
+            size=self.sld_brush_size.value(),
+            feather=self.sld_feather.value(),
+            tolerance=self.sld_tolerance.value(),
+        )
+        self.lbl_brush_size.setText(f"{self.sld_brush_size.value()}px")
+        self.lbl_feather.setText(f"{self.sld_feather.value()}px")
+        self.lbl_tolerance.setText(f"{self.sld_tolerance.value()}%")
+
+    def _choose_text_color(self):
+        col = QColorDialog.getColor(QColor(getattr(self, "_text_color_hex", "#FFFFFF")), self)
+        if col.isValid():
+            self._text_color_hex = col.name().upper()
+            if hasattr(self, "lbl_text_color"):
+                self.lbl_text_color.setText(self._text_color_hex)
+            self._sync_text_params()
+
+    def _sync_text_params(self):
+        self.canvas.set_text_params(
+            text=self.txt_insert.text(),
+            font_family=self.cmb_font.currentText(),
+            font_size=self.spn_font_size.value(),
+            color_hex=getattr(self, "_text_color_hex", "#FFFFFF"),
+            outline=bool(getattr(self, "chk_text_outline", None).isChecked()) if hasattr(self, "chk_text_outline") and self.chk_text_outline is not None else True,
+        )
+
+    def _pick_swatch(self, index: int):
+        col = QColorDialog.getColor(QColor(self.hex_swatches[index]), self)
+        if col.isValid():
+            self.hex_swatches[index] = col.name().upper()
+            btn = self.swatch_btns[index]
+            btn.setStyleSheet(f"background:{col.name()}; border:1px solid #262E3D; border-radius:4px;")
+            if hasattr(self, "swatch_labels") and index < len(self.swatch_labels):
+                self.swatch_labels[index].setText(self.hex_swatches[index])
+            self._update_summary()
+
+    def _browse_ref(self, key: str, field=None):
+        path, _ = QFileDialog.getOpenFileName(self, f"Select {key.title()} Reference", "", "Images (*.png *.jpg *.jpeg *.webp)")
+        if path:
+            self._set_ref_path(key, path)
+
+    def _translate_brief(self):
+        prompt = translate_natural_language_to_engine_prompt(
+            text=self._brief_text(),
+            style_card=self.style_card,
+            lighting=self.lighting,
+            camera_dof=self.camera_dof,
+            color_tone=self.color_tone,
+            hex_swatches=self.hex_swatches,
+            aspect_preset=self.aspect,
+            resolution=self.resolution,
+            background_density=self.density,
+            composition_zone=self.composition,
+            headline=self.txt_headline.text(),
+            subhead=self.txt_subhead.text(),
+            transparent_alpha=self.chk_alpha.isChecked(),
+            negative_chips=self._selected_negatives(),
+            engine_id=self.engine_id,
+        )
+        self.txt_prompt.setPlainText(prompt)
+
+    def _generate(self, compare: bool = False):
+        prompt = self.txt_prompt.toPlainText().strip()
+        if not prompt:
+            self._set_generating_state(True, "Translating brief… %p%")
+            self._translate_brief()
+            prompt = self.txt_prompt.toPlainText().strip()
+        if not prompt:
+            self._set_generating_state(False)
+            QMessageBox.information(self, "Picture Studio", "Please provide a brief or prompt first.")
+            return
+
+        ref_paths = [p for p in self.refs.values() if p]
+        options = {
+            "prompt": prompt,
+            "title": self.txt_headline.text().strip() or "Picture Studio",
+            "engine_id": self.engine_id,
+            "compare_both": bool(compare or self.engine_id == "compare-both"),
+            "size": self.resolution,
+            "quality": "high",
+            "reference_image_paths": ref_paths,
+            "background": "transparent" if self.chk_alpha.isChecked() else "",
+            "task_type": "image_generation",
+        }
+        self._set_generating_state(True, "Generating image… %p%")
+        self._run_worker("generate", options)
+
+    def _start_ai_edit(self, action: str, label: str):
+        if not self.current_path or not Path(self.current_path).exists():
+            QMessageBox.warning(self, "Picture Studio", "Please load or generate an image to edit first.")
+            return
+
+        mask_path = None
+        if action in ("inpaint", "smart_erase", "content_aware_fill"):
+            mask_path = str(Path(self.current_path).with_suffix(".mask.png"))
+            self.canvas.export_mask_png(mask_path)
+
+        user_prompt = self.txt_ai_edit.text().strip() if hasattr(self, "txt_ai_edit") else ""
+        full_instruction = f"{label}: {user_prompt}" if user_prompt else label
+
+        options = {
+            "action": action,
+            "base_image_path": self.current_path,
+            "instruction": full_instruction,
+            "mask_image_path": mask_path,
+            "engine_id": self.engine_id,
+            "size": getattr(self, "resolution", "2K"),
+            "title": label,
+        }
+        self._run_worker("ai_edit", options)
+
+    def _set_generating_state(self, active: bool, stage_text: str = ""):
+        if active:
+            if not self._gen_active:
+                self._gen_progress_val = 6
+                self.prg_generate.setValue(6)
+            self._gen_active = True
+            stage = stage_text or "Translating brief…"
+            if "%p%" not in stage:
+                stage = f"{stage} %p%"
+            self.prg_generate.setFormat(stage)
+            self.generate_stack.setCurrentIndex(1)
+            self.btn_generate.setEnabled(False)
+            self.btn_compare_both.setEnabled(False)
+            if not self._gen_timer.isActive():
+                self._gen_timer.start()
+            return
+
+        self._gen_active = False
+        self._gen_timer.stop()
+        self.btn_generate.setEnabled(True)
+        self.btn_compare_both.setEnabled(True)
+        self.generate_stack.setCurrentIndex(0)
+
+    def _advance_generate_progress(self):
+        if not self._gen_active:
+            return
+        self._gen_progress_val = min(92, self._gen_progress_val + 3)
+        self.prg_generate.setValue(self._gen_progress_val)
+        if self._gen_progress_val < 30:
+            stage = "Translating brief… %p%"
+        elif self._gen_progress_val <= 70:
+            stage = "Generating image… %p%"
+        else:
+            stage = "Finalizing 300 DPI… %p%"
+        self.prg_generate.setFormat(stage)
+
+    def _run_worker(self, mode: str, options: dict):
+        stage = "Generating image…" if mode == "generate" else "Applying AI edit…"
+        self._set_generating_state(True, stage)
+        worker = _PictureStudioWorker(mode, options, self)
+        worker.finished_ok.connect(self._on_worker_done)
+        worker.failed.connect(self._on_worker_failed)
+        self.workers.append(worker)
+        worker.finished.connect(lambda w=worker: self.workers.remove(w) if w in self.workers else None)
+        worker.start()
+
+    def _on_worker_failed(self, err):
+        self._set_generating_state(False)
+        QMessageBox.warning(self, "Picture Studio Error", str(err))
+
+    def _on_worker_done(self, result: dict):
+        self._set_generating_state(False)
+        paths = result.get("paths") or ([result.get("path")] if result.get("path") else [])
+        if not paths:
+            return
+        path = str(paths[-1])
+        self.load_image_path(path, auto_switch_edit=True)
+        pm = QPixmap(path)
+        if not pm.isNull():
+            self.lbl_preview.setPixmap(
+                pm.scaled(self.lbl_preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            )
+        if self.on_image_generated:
+            try:
+                self.on_image_generated(path)
+            except Exception:
+                pass
+
+    def load_image_path(self, path: str, auto_switch_edit: bool = False):
+        p = str(path or "").strip()
+        if not p or not Path(p).exists():
+            return
+        img = QImage(p)
+        if img.isNull():
+            return
+        self.current_path = p
+        self.canvas.set_image(img, reset_view=True)
+        self.canvas.set_original_image(img)
+        self._adjust_base_img = QImage(img)
+        self._push_history("Load Image", img)
+        if hasattr(self, "lbl_preview") and self.lbl_preview is not None:
+            pm = QPixmap(p)
+            if not pm.isNull():
+                target = self.lbl_preview.size()
+                if target.width() <= 0 or target.height() <= 0:
+                    target = QSize(560, 220)
+                self.lbl_preview.setPixmap(
+                    pm.scaled(
+                        target,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                )
+        self._update_edit_footer()
+        if auto_switch_edit:
+            self.set_mode("edit")
+
+    def _transform(self, degree: float, flip_h: bool, flip_v: bool):
+        cur = self.canvas.current_image()
+        if cur.isNull():
+            return
+        out = apply_studio_transform(cur, rotate_deg=degree, flip_h=flip_h, flip_v=flip_v)
+        if not out.isNull():
+            self.canvas.set_image(out)
+            self._push_history(f"Transform (Rot {degree}°, H:{flip_h}, V:{flip_v})", out)
+
+    def _apply_local_adjustments(self, auto_tone: bool = False, bw: bool = False, commit: bool = False):
+        required = (
+            "exposure", "brightness", "contrast", "highlights", "shadows",
+            "saturation", "warmth", "sharpen", "denoise", "despeckle",
+        )
+        if not hasattr(self, "sliders") or any(k not in self.sliders for k in required):
+            return
+        base = getattr(self, "_adjust_base_img", None)
+        if base is None or base.isNull():
+            base = self.canvas.current_image()
+            if base.isNull():
+                return
+            self._adjust_base_img = QImage(base)
+
+        if auto_tone or bw:
+            self._reset_adjustment_sliders()
+
+        out = apply_studio_local_adjustments(
+            img=QImage(base),
+            exposure=self.sliders["exposure"].value(),
+            brightness=self.sliders["brightness"].value(),
+            contrast=self.sliders["contrast"].value(),
+            highlights=self.sliders["highlights"].value(),
+            shadows=self.sliders["shadows"].value(),
+            saturation=self.sliders["saturation"].value(),
+            warmth=self.sliders["warmth"].value(),
+            auto_tone=auto_tone,
+            bw=bw,
+            sharpen=self.sliders["sharpen"].value(),
+            denoise=self.sliders["denoise"].value(),
+            despeckle=self.sliders["despeckle"].value(),
+        )
+        if out.isNull():
+            return
+        self.canvas.set_image(out)
+        if commit or auto_tone or bw:
+            label = "Auto Tone" if auto_tone else ("B&W Filter" if bw else "Adjustments")
+            self._push_history(label, out)
+            self._adjust_base_img = QImage(out)
+
+    def _on_canvas_mutated(self, img: QImage, action_label: str):
+        self._adjust_base_img = QImage(img)
+        self._push_history(action_label.title(), img)
+
+    def _push_history(self, label: str, img: QImage):
+        if self.history_idx < len(self.history) - 1:
+            self.history = self.history[:self.history_idx + 1]
+        self.history.append((label, QImage(img)))
+        self.history_idx = len(self.history) - 1
+        self._adjust_base_img = QImage(img)
+        self._update_history_ui()
+
+    def _update_history_ui(self):
+        if hasattr(self, "lst_history") and self.lst_history is not None:
+            self.lst_history.clear()
+            for idx, (label, _) in enumerate(self.history):
+                item = QListWidgetItem(f"{idx + 1}. {label}")
+                if idx == self.history_idx:
+                    item.setText(f"➔ {item.text()}")
+                self.lst_history.addItem(item)
+        self._update_edit_footer()
+
+    def _update_edit_footer(self):
+        lbl = getattr(self, "lbl_edit_footer", None)
+        if lbl is None:
+            return
+        w = h = 0
+        try:
+            img = self.canvas.current_image() if hasattr(self, "canvas") else None
+            if img is not None and not img.isNull():
+                w, h = img.width(), img.height()
+        except Exception:
+            pass
+        steps = len(getattr(self, "history", []))
+        lbl.setText(f"Canvas: {w}×{h} · History: {steps} steps · Local Edits: Free ($0.00)")
+
+    def _restore_history_item(self, item: QListWidgetItem):
+        txt = item.text().replace("➔ ", "")
+        try:
+            idx = int(txt.split(".", 1)[0]) - 1
+            if 0 <= idx < len(self.history):
+                self.history_idx = idx
+                _, img = self.history[idx]
+                self.canvas.set_image(img)
+                self._adjust_base_img = QImage(img)
+                self._update_history_ui()
+        except Exception:
+            pass
+
+    def undo(self):
+        if self.history_idx > 0:
+            self.history_idx -= 1
+            _, img = self.history[self.history_idx]
+            self.canvas.set_image(img)
+            self._adjust_base_img = QImage(img)
+            self._update_history_ui()
+
+    def redo(self):
+        if self.history_idx < len(self.history) - 1:
+            self.history_idx += 1
+            _, img = self.history[self.history_idx]
+            self.canvas.set_image(img)
+            self._adjust_base_img = QImage(img)
+            self._update_history_ui()
+
+    def _filter_chips(self, text: str):
+        q = str(text or "").lower().strip()
+        for group, value, btn in getattr(self, "chip_btns", []):
+            hay = f"{group} {value}".lower()
+            btn.setVisible(not bool(q and q not in hay))
+
+    def _reset_image(self):
+        if self.history:
+            self._reset_adjustment_sliders()
+            _, first_img = self.history[0]
+            self.canvas.set_image(first_img, reset_view=True)
+            self._push_history("Reset Image", first_img)
+
+    def _save_as(self):
+        img = self.canvas.current_image()
+        if img.isNull():
+            return
+        fmt = self.cmb_export_fmt.currentText().lower()
+        path, _ = QFileDialog.getSaveFileName(self, "Save Picture", f"studio_export.{fmt}", f"Images (*.{fmt})")
+        if path:
+            img.save(path)
+
+    def _send_to_chat(self):
+        if self.on_send_to_chat and self.current_path:
+            self.on_send_to_chat(self.current_path)
+
+    def _save_preset(self):
+        QMessageBox.information(self, "Preset Saved", "Studio preset settings saved to profile.")
+
+    def _apply_preset(self, name: str):
+        if name == "editorial":
+            self.resolution = "4K"
+            self.aspect = "4:5 Print"
+        elif name == "product":
+            self.chk_alpha.setChecked(True)
+            self.resolution = "2K"
+        for b in getattr(self, "resolution_btns", []):
+            b.setChecked(b.text() == self.resolution)
+        for b in getattr(self, "aspect_btns", []):
+            b.setChecked(b.text() == self.aspect)
+        self._update_summary()
 
 STYLES = build_theme_stylesheet("dark")

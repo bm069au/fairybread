@@ -137,6 +137,7 @@ class _Seat:
     stopped: threading.Event = field(default_factory=threading.Event)
     reason: str = ""
     started_at: float = 0.0
+    last_activity_at: float = 0.0
     legacy: bool = False
     epoch: int = 0
     runner: Any = None
@@ -520,6 +521,8 @@ class ProviderDispatcher:
                 result.snapshot = seat.snapshot = snapshot
                 wire = snapshot.last_wire_at > wire_at
                 semantic = snapshot.last_semantic_at > semantic_at
+                if wire or semantic:
+                    seat.last_activity_at = time.monotonic()
                 wire_at = max(wire_at, snapshot.last_wire_at)
                 semantic_at = max(semantic_at, snapshot.last_semantic_at)
             state = _state(snapshot.state)
@@ -978,6 +981,7 @@ class ProviderDispatcher:
             streaming = callable(getattr(provider, "generate_stream", None))
             with seat.lock:
                 seat.started_at = time.monotonic()
+                seat.last_activity_at = seat.started_at
                 seat.legacy = not streaming
             override = _resolve_override(name, provider, model_override)
             options: dict[str, Any] = {
@@ -1138,12 +1142,22 @@ class ProviderDispatcher:
                     seat = futures[future]
                     with seat.lock:
                         ceiling = ceilings[seat.name]
+                        last_act = seat.last_activity_at or seat.started_at
                         legacy_expired = (
                             seat.legacy and seat.started_at and ceiling
                             and now - seat.started_at >= ceiling
                         )
+                        streaming_idle_limit = max(float(ceiling or 120.0), 120.0)
+                        streaming_abs_limit = max(float(ceiling or 180.0) * 2.5, 360.0)
+                        streaming_expired = (
+                            (not seat.legacy)
+                            and seat.started_at
+                            and ((last_act and now - last_act >= streaming_idle_limit) or (now - seat.started_at >= streaming_abs_limit))
+                        )
                     if legacy_expired:
                         seat.stop("timeout")
+                    elif streaming_expired:
+                        seat.stop("streaming_dead_socket_timeout")
                     elif quorum_at is not None and now - quorum_at >= grace:
                         # Atomically recheck the stall: a resumed, connecting,
                         # or silently thinking seat is never a grace cutoff.

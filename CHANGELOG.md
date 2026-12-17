@@ -5,6 +5,22 @@ Download official signed builds from **[GitHub Releases](https://github.com/bm06
 
 ---
 
+## [v0.97](https://github.com/bm069au/fairybread/releases/tag/v0.97) — 2026-12-17
+### Added
+- **2026 Picture Studio (Create + Edit Modes)**: Modern charcoal & amber `PictureStudioWindow` with Create/Edit mode tabs, compact Nano Banana 3 tab (`Nano Banana 3 (2K/4K · Alpha)`), 8 visual style cards, natural-language prompt translator, `[Generate]` button that morphs into an animated left-to-right green progress bar, 12 Photoshop-style Edit tools (`pan`, `marquee`, `lasso`, `wand`, `crop`, `mask_brush`, `eraser`, `fill`, `spot_heal`, `text`, `eyedropper`, `blur`), and non-cumulative image adjustment sliders with full Undo/Redo history.
+- **Built-In Rizon Live Support IRC Client & Recovery Suite**:
+  - **Returning vs. First-Time Flow**: Explicit `Returning User (Sign In)` vs `First-Time User (Register New Nick)` portal mode selector (`Email` optional for returning users, required for first-time registration). Returning users send `PRIVMSG NickServ :IDENTIFY <password>`, skip the 60s registration timer, and join `#Fairybread` after the 5-second connect delay or immediately upon NickServ acceptance.
+  - **Safe DPAPI Credential Memory**: `Remember` checkbox defaults checked (`True`), staging credentials in RAM during connection and persisting `registered=True` to Windows DPAPI only after NickServ confirms identification or registration — keeping the user's chosen login password rather than Rizon's one-time email `CONFIRM` code. Includes **`Forget Saved Login`** and `/msg NickServ` guidance.
+  - **No Dead Disconnected Screen & Rizon Recovery Strip (`#regStrip` / `#recoveryStrip`)**: Added `<- Login`, automatic reset to Login Portal on close/reopen when disconnected, crimson `Disconnected from Rizon` status, `Disconnect` / `Reconnect` button toggle, single-border **One-Time Email Code** strip (`code_edit` full width), and inline `#recoveryStrip` supporting **`Identify`**, **`Send Reset Email`** (`RESETPASS`), **`Resend Code`** (`RESENDCODE`), **`Confirm Reset`** (`ENTERCODE`), **`Ghost Old Session`** (`GHOST` + `NICK`), and **`Recover & Release`** (`RECOVER` + `RELEASE` + `NICK`).
+  - **Unix IRC Slash Commands & Secret Masking**: Intercepts `/` commands before active-connection checks so `/login`, `/connect`, `/reconnect`, and `/server` work offline; auto-normalizes `nickserve` → `NickServ`; supports `/msg`, `/query`, `/ns`, `/nickserv`, `/nickserve`, `/cs`, `/chanserv`, `/notice`, `/nick`, `/me`, `/join`, `/part`, `/whois`, `/topic`, `/mode`, `/quit`, `/raw`, `/quote`; blocks unknown `/` commands from leaking to `#Fairybread`; masks sensitive NickServ/ChanServ arguments in Notifications; and surfaces server numerics (`311`/`312`/`313`/`317`/`318`/`319`/`332`/`401`/`404`) and private messages.
+
+### Fixed
+- **Per-Class AST Method Resolution Gate (`palace_ouroboros.py`) & Continuation Safety Net (`palace_gui.py`)**: Replaced file-wide attribute matching with per-class AST verification catching undefined `self._method()`, multi-arg `.connect(self._method, ...)`, and `on_*=self._method` callbacks before promotion; expanded post-reboot continuation summary capture to 2,000 characters; updated autonomous continuation instructions through the Consensus Gate; and wired `_on_turn_failed` logging into `runtime_errors.log`.
+- **`CloseWait` Streaming Deadlock Fix (`dispatcher.py`)**: Enforced `last_activity_at` (updated only on real wire/semantic progress) and `streaming_dead_socket_timeout` bounds on non-legacy streaming seats so dropped VPN/TCP sockets cannot hang `dispatch()`.
+- **Multi-AI Closed-Loop Consensus Repair & Sanitizer (`orchestrator.py`)**: Added multi-round Consensus Repair & targeted re-vote loops and expanded anti-hallucination narration sanitization when zero files are modified.
+
+---
+
 ## [v0.96q](https://github.com/bm069au/fairybread/releases/tag/v0.96q) — 2026-12-15
 ### Added
 - **Two-Agent Voice Fine-Tuning & AI Voice Matcher**: Separate **Reasoning Agent** (`⚙ Edit AI Personality…` with optional Voice-Only personality override) and **Speaking Agent** live pills directly on the chat header. A cached, non-regex AI Voice Matcher (`voice_matcher_cache.json`, 0ms live-turn overhead) automatically pairs each persona with a compatible voice and highlights **🟢 Recommended** vs **🔴 Clashing** voices with 1-line explanations, plus live **⚡ Speed**, engine-aware **🎭 Delivery / Mood**, and **▶ Test Voice Now** without closing the voice session.

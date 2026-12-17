@@ -137,9 +137,9 @@ _IDLE_PATCH_HEADER_ONLY_RE = re.compile(
 _IDLE_PATCH_CLOSE_ONLY_RE = re.compile(r'\[/IDLE_PATCH\]', re.IGNORECASE)
 
 _IDLE_HUNK_PATTERN = re.compile(
-    r'(?m)^[ \t]*<<<TARGET[ \t]*\r?\n(?P<target>.*?)\r?\n'
-    r'^[ \t]*===(?:REPLACE)?[ \t]*\r?\n(?P<replacement>.*?)\r?\n'
-    r'^[ \t]*>>>+[ \t]*(?=\r?$)',
+    r'(?m)^[ \t]*(?:<<<TARGET|<<<<<<<[ \t]*SEARCH)[ \t]*\r?\n(?P<target>.*?)\r?\n'
+    r'^[ \t]*(?:===(?:REPLACE)?|=======)[ \t]*\r?\n(?P<replacement>.*?)\r?\n'
+    r'^[ \t]*(?:>>>+|>>>>>>>(?:[ \t]*REPLACE)?)[ \t]*(?=\r?$)',
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -151,7 +151,14 @@ def strip_unclosed_idle_patch_blocks(text: str) -> tuple[str, list[str]]:
 
     headers = list(_IDLE_PATCH_HEADER_ONLY_RE.finditer(src))
     if not headers:
-        marker = re.search(r'\[IDLE_PATCH\b', src, re.IGNORECASE)
+        marker = None
+        for m in re.finditer(r'\[IDLE_PATCH\b', src, re.IGNORECASE):
+            before = src[m.start() - 1] if m.start() > 0 else ""
+            after_chunk = src[m.end():m.end() + 20]
+            if before == "`" and "`" in after_chunk:
+                continue
+            marker = m
+            break
         if marker is None:
             return src.strip(), []
         cleaned = src[: marker.start()].strip()

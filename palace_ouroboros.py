@@ -497,35 +497,109 @@ def stage_palace_replace(
                         names.update(_collect_scope_bindings(getattr(h, "body", []) or []))
         return names
 
-    def _verify_staged(candidate_repl: str) -> tuple[bool, str]:
-        py_compile.compile(str(staged_file), doraise=True)
-        # Lightweight AST verification: ensure any `self._method(...)` call added by the replacement
-        # is either already defined in the file or defined in the replacement itself.
-        cur_txt = staged_file.read_text(encoding="utf-8")
-        tree = _ast.parse(cur_txt, filename=clean_name)
-        defined_attrs: set[str] = set()
-        for node in _ast.walk(tree):
-            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
-                defined_attrs.add(node.name)
-            elif isinstance(node, _ast.Assign):
+    def _collect_class_defined_attrs(
+        cls_node: _ast.ClassDef,
+        cls_map: dict[str, list[_ast.ClassDef]],
+        _seen: set[int] | None = None,
+    ) -> set[str]:
+        if _seen is None:
+            _seen = set()
+        if id(cls_node) in _seen:
+            return set()
+        _seen.add(id(cls_node))
+        attrs: set[str] = set()
+        for item in cls_node.body:
+            if isinstance(item, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                attrs.add(item.name)
+            elif isinstance(item, _ast.Assign):
+                for tgt in item.targets:
+                    if isinstance(tgt, _ast.Name):
+                        attrs.add(tgt.id)
+            elif isinstance(item, _ast.AnnAssign) and isinstance(item.target, _ast.Name):
+                attrs.add(item.target.id)
+        for node in _ast.walk(cls_node):
+            if isinstance(node, _ast.Assign):
                 for tgt in node.targets:
                     if isinstance(tgt, _ast.Attribute) and isinstance(tgt.value, _ast.Name) and tgt.value.id == "self":
-                        defined_attrs.add(tgt.attr)
+                        attrs.add(tgt.attr)
+            elif isinstance(node, (_ast.AnnAssign, _ast.AugAssign)):
+                tgt = node.target
+                if isinstance(tgt, _ast.Attribute) and isinstance(tgt.value, _ast.Name) and tgt.value.id == "self":
+                    attrs.add(tgt.attr)
+        for base in cls_node.bases:
+            if isinstance(base, _ast.Name) and base.id in cls_map:
+                for base_cls in cls_map[base.id]:
+                    attrs.update(_collect_class_defined_attrs(base_cls, cls_map, _seen))
+        return attrs
+
+    def _collect_class_missing_private_methods(
+        cls_node: _ast.ClassDef,
+        cls_map: dict[str, list[_ast.ClassDef]],
+    ) -> set[str]:
+        defined = _collect_class_defined_attrs(cls_node, cls_map)
+        referenced: set[str] = set()
+        for node in _ast.walk(cls_node):
+            if isinstance(node, _ast.Call):
+                fn = node.func
+                if isinstance(fn, _ast.Attribute) and isinstance(fn.value, _ast.Name) and fn.value.id == "self":
+                    attr = fn.attr
+                    if attr.startswith("_") and not (attr.startswith("__") and attr.endswith("__")):
+                        referenced.add(attr)
+                if isinstance(fn, _ast.Attribute) and fn.attr == "connect":
+                    for arg in list(node.args) + [kw.value for kw in node.keywords]:
+                        if isinstance(arg, _ast.Attribute) and isinstance(arg.value, _ast.Name) and arg.value.id == "self":
+                            attr = arg.attr
+                            if attr.startswith("_") and not (attr.startswith("__") and attr.endswith("__")):
+                                referenced.add(attr)
+                for kw in node.keywords:
+                    if (
+                        kw.arg
+                        and kw.arg.startswith("on_")
+                        and isinstance(kw.value, _ast.Attribute)
+                        and isinstance(kw.value.value, _ast.Name)
+                        and kw.value.value.id == "self"
+                    ):
+                        attr = kw.value.attr
+                        if attr.startswith("_") and not (attr.startswith("__") and attr.endswith("__")):
+                            referenced.add(attr)
+        return {m for m in referenced if m not in defined}
+
+    def _build_class_map(mod_tree: _ast.Module | None) -> dict[str, list[_ast.ClassDef]]:
+        mapping: dict[str, list[_ast.ClassDef]] = {}
+        if mod_tree is None:
+            return mapping
+        for n in _ast.walk(mod_tree):
+            if isinstance(n, _ast.ClassDef):
+                mapping.setdefault(n.name, []).append(n)
+        return mapping
+
+    def _verify_staged(candidate_repl: str) -> tuple[bool, str]:
+        py_compile.compile(str(staged_file), doraise=True)
+        # Per-class AST verification: any newly added `self._method` call, `.connect(self._method, ...)`,
+        # or `on_*=self._method` callback must be defined on that same class (or a local base class).
+        cur_txt = staged_file.read_text(encoding="utf-8")
+        tree = _ast.parse(cur_txt, filename=clean_name)
         if verify_ast_methods:
-            called_private_self = set(_re.findall(r"\bself\.(_[a-zA-Z0-9_]+)\s*\(", candidate_repl))
-            referenced_private_self = set(_re.findall(r"\bself\.(_[a-zA-Z0-9_]+)\b", candidate_repl))
-            prev_called_private = set(_re.findall(r"\bself\.(_[a-zA-Z0-9_]+)\s*\(", content))
-            prev_referenced_private = set(_re.findall(r"\bself\.(_[a-zA-Z0-9_]+)\b", content))
-            newly_called = (called_private_self - prev_called_private) | (
-                set(_re.findall(r"\.connect\(\s*self\.(_[a-zA-Z0-9_]+)\s*\)", candidate_repl)) - prev_referenced_private
-            )
-            missing_methods = sorted(m for m in newly_called if m not in defined_attrs)
-            if missing_methods:
-                return (
-                    False,
-                    f"AST Method Resolution Error in '{clean_name}' (reverted automatically): Patch calls undefined method(s) "
-                    f"{', '.join('self.' + m + '()' for m in missing_methods)}. Define the helper method(s) in the same patch!",
-                )
+            try:
+                prev_tree = _ast.parse(content, filename=clean_name)
+            except SyntaxError:
+                prev_tree = None
+            curr_cls_map = _build_class_map(tree)
+            prev_cls_map = _build_class_map(prev_tree)
+            for cls_name, cls_nodes in curr_cls_map.items():
+                prev_missing: set[str] = set()
+                for prev_cls in prev_cls_map.get(cls_name, ()):
+                    prev_missing.update(_collect_class_missing_private_methods(prev_cls, prev_cls_map))
+                curr_missing: set[str] = set()
+                for curr_cls in cls_nodes:
+                    curr_missing.update(_collect_class_missing_private_methods(curr_cls, curr_cls_map))
+                new_missing = sorted(curr_missing - prev_missing)
+                if new_missing:
+                    return (
+                        False,
+                        f"AST Method Resolution Error in '{clean_name}' (reverted automatically): Class '{cls_name}' references undefined method(s) "
+                        f"{', '.join('self.' + m + '()' for m in new_missing)}. Define the helper method(s) on '{cls_name}' in the same patch!",
+                    )
 
             mod_bindings = _collect_scope_bindings(tree.body)
             prev_mod_helpers = set(_re.findall(r"(?<![.\w])(_[a-zA-Z0-9_]+)\s*\(", content))
@@ -1066,7 +1140,7 @@ def write_post_reboot_task(
         "active_edition": active_ed,
         "chat_session_id": chat_session_id or "legacy",
         "context": {
-            "user_request_summary": (user_request_summary or "")[:600],
+            "user_request_summary": (user_request_summary or "")[:2000],
             "what_was_attempted": (what_was_attempted or "")[:600],
         },
         "instructions_for_agents": list(

@@ -26,6 +26,7 @@ from provider_result import ProviderResult
 from synthesizer import (
     PalaceSynthesizer,
     SynthesisResult,
+    _strip_raw_tool_markup,
     has_executable_image_tag,
     is_pass_or_defer_text,
 )
@@ -1614,6 +1615,8 @@ _FALSE_EXECUTION_CLAIM_RE = re.compile(
     r"startup\s+came\s+back\s+healthy|"
     r"no\s+watchdog\s+rollback|"
     r"no\s+missed\s+heartbeat|"
+    r"ALL\s+TASKS\s+COMPLETED\s+SUCCESSFULLY|"
+    r"I\s+went\s+back\s+and\s+(?:rebuilt|rewired|patched|fixed|reworked)|"
     r"I(?:'ve| have)\s+(?:applied|deployed|staged|patched)\s+(?:them|these|the\s+(?:fixes?|patches?)|all\s+\w+)"
     r")\b",
     re.IGNORECASE,
@@ -1635,11 +1638,18 @@ def _sanitize_false_patch_narration(text: str) -> str:
         "",
         out,
     )
+    out = re.sub(
+        r"(?im)[ \t]*[✓✅]?[ \t]*`?\[?\s*ALL\s+TASKS\s+COMPLETED\s+SUCCESSFULLY\s*\]?`?[ \t]*\r?\n?",
+        "",
+        out,
+    )
     _fake_sent_re = re.compile(
         r"(?i)(^|[.!?\n][ \t]*)[^.!?\n]*\b(?:"
-        r"I(?:'m| am)\s+staging\s+(?:them|these|the\s+patches?|it)\s+now|"
-        r"staging\s+(?:them|these|the\s+patches?|it)\s+now(?:\s+and\s+(?:then\s+)?hot[- ]?rebooting)?|"
+        r"I(?:'m| am)\s+staging\s+(?:them|these|the\s+[\w\- ]+|it)\s+now|"
+        r"staging\s+(?:them|these|the\s+[\w\- ]+|it)\s+now(?:\s+and\s+(?:then\s+)?hot[- ]?rebooting)?|"
         r"hot[- ]?rebooting\s+now|"
+        r"that\s+closes\s+the\s+[\w\- ]+\s+hole|"
+        r"I\s+went\s+back\s+and\s+(?:rebuilt|rewired|patched|fixed|reworked)|"
         r"I(?:'ve| have)\s+(?:staged|applied|deployed|patched)\s+(?:these|the\s+(?:patches?|fixes?)|them|all\s+\w+)|"
         r"applied\s+(?:them|these|the\s+(?:fixes?|patches?)|it)\s+(?:cleanly|successfully|to\s+(?:disk|live))|"
         r"(?:then\s+)?hot[- ]?rebooted|"
@@ -1935,6 +1945,743 @@ def filter_ungrounded_audit_contributors(
     return filtered, (ungrounded_names if grounded else []), "\n".join(ledger_lines)
 
 
+_FLAGSHIP_MULTI_AI_ORDER: tuple[str, ...] = (
+    "openai",
+    "gemini",
+    "deepseek",
+    "claude",
+    "mistral",
+    "qwen",
+    "groq",
+    "cerebras",
+    "cohere",
+)
+_FLAGSHIP_CRITIC_ORDER: tuple[str, ...] = (
+    "openai",
+    "gemini",
+    "deepseek",
+    "claude",
+    "mistral",
+    "qwen",
+)
+
+
+def _run_multi_ai_answer_critic_gate(
+    *,
+    question: str,
+    draft_answer: str,
+    synth_provider: str,
+    active_results: dict[str, ProviderResult],
+    succeeded_initial: list[str],
+    dispatcher: Any,
+    on_phase_status: Any = None,
+    emit_cost_fn: Any = None,
+) -> tuple[str, str]:
+    """Verify a multi-AI final answer with an independent flagship critic before showing it."""
+    if not draft_answer or not succeeded_initial or dispatcher is None:
+        return draft_answer, ""
+    synth_low = (synth_provider or "").strip().lower()
+    critic = next(
+        (
+            c
+            for c in _FLAGSHIP_CRITIC_ORDER
+            if c in [s.lower() for s in succeeded_initial] and c != synth_low
+        ),
+        None,
+    )
+    if not critic:
+        return draft_answer, ""
+
+    digest_parts: list[str] = []
+    total_chars = 0
+    for pname, pres in (active_results or {}).items():
+        if not pres or not pres.succeeded or pres.response is None:
+            continue
+        txt = (pres.response.text or "").strip()
+        if not txt or txt.startswith("[PASS]"):
+            continue
+        snippet = txt[:1200]
+        if total_chars + len(snippet) > 10000:
+            break
+        digest_parts.append(f"[{pname.upper()}]:\n{snippet}")
+        total_chars += len(snippet)
+    if not digest_parts:
+        return draft_answer, ""
+
+    if on_phase_status is not None:
+        try:
+            on_phase_status(
+                {
+                    "event": "phase",
+                    "text": f"Multi-AI Critic ({critic.upper()}) verifying final answer…",
+                }
+            )
+        except Exception:
+            pass
+
+    current_answer = draft_answer
+    last_tag = ""
+    for _crit_round in range(2):
+        critic_prompt = (
+            f"You are the independent Flagship Answer Critic ({critic.upper()}).\n"
+            f"Verify the DRAFT FINAL ANSWER against the USER REQUEST and COUNCIL DIGEST.\n\n"
+            f"USER REQUEST:\n{question}\n\n"
+            f"COUNCIL DIGEST:\n" + "\n\n---\n\n".join(digest_parts) + "\n\n"
+            f"DRAFT FINAL ANSWER:\n{current_answer[:12000]}\n\n"
+            "Respond with ONLY one of these three verdicts:\n"
+            "1. `VERDICT: PASS` — if accurate, complete, reflects council findings, and has no leaked tool markup or template placeholders.\n"
+            "2. `VERDICT: SMALL_FIX` on line 1, followed immediately by the complete corrected final answer — if only minor omissions/cleanups are needed.\n"
+            "3. `VERDICT: RESUBMIT: <exact missing requirements or factual errors>` — if the synthesizer dropped major requirements or contradicted consensus."
+        )
+        try:
+            cmap = dispatcher.dispatch(critic_prompt, provider_names=[critic])
+            cres = cmap.get(critic) if isinstance(cmap, dict) else None
+            if emit_cost_fn is not None and cres is not None:
+                emit_cost_fn(cres, critic_prompt, source="synthesis_critic")
+        except Exception:
+            return current_answer, last_tag
+
+        if not (cres and cres.succeeded and cres.response and cres.response.text):
+            return current_answer, last_tag
+        ctext = _strip_raw_tool_markup(cres.response.text or "").strip()
+        if not ctext:
+            return current_answer, last_tag
+        first_line = ctext.splitlines()[0].strip()
+        first_upper = first_line.upper()
+
+        if "VERDICT: PASS" in first_upper or ctext.upper().startswith("VERDICT: PASS"):
+            return current_answer, (last_tag or f"{critic}:PASS")
+
+        if first_upper.startswith("VERDICT: SMALL_FIX") or "VERDICT: SMALL_FIX" in first_upper:
+            body = ctext.split("\n", 1)[1].strip() if "\n" in ctext else ""
+            if len(body) >= max(40, len(current_answer) // 5):
+                return body, f"{critic}:SMALL_FIX"
+            return current_answer, last_tag
+
+        resub_m = re.match(r"VERDICT\s*:\s*RESUBMIT\s*:?\s*(.+)", ctext, re.IGNORECASE | re.DOTALL)
+        if not resub_m:
+            break
+        critique = resub_m.group(1).strip()
+        alt_writer = next(
+            (
+                c
+                for c in _FLAGSHIP_CRITIC_ORDER
+                if c in [s.lower() for s in succeeded_initial] and c not in {synth_low, critic}
+            ),
+            critic,
+        )
+        if on_phase_status is not None:
+            try:
+                on_phase_status(
+                    {
+                        "event": "phase",
+                        "text": f"Critic flagged gaps — {alt_writer.upper()} revising final answer…",
+                    }
+                )
+            except Exception:
+                pass
+        revise_prompt = (
+            f"You are {alt_writer.upper()}. A previous synthesis answer had verified gaps flagged by our independent critic.\n"
+            f"Write the complete, accurate final answer for the user.\n\n"
+            f"USER REQUEST:\n{question}\n\n"
+            f"CRITIC FEEDBACK TO FIX:\n{critique[:2500]}\n\n"
+            f"COUNCIL DIGEST:\n" + "\n\n---\n\n".join(digest_parts)
+        )
+        try:
+            rmap = dispatcher.dispatch(revise_prompt, provider_names=[alt_writer])
+            rres = rmap.get(alt_writer) if isinstance(rmap, dict) else None
+            if emit_cost_fn is not None and rres is not None:
+                emit_cost_fn(rres, revise_prompt, source="synthesis_resubmit")
+        except Exception:
+            return current_answer, last_tag
+        if rres and rres.succeeded and rres.response and rres.response.text:
+            revised = _strip_raw_tool_markup(rres.response.text or "").strip()
+            if len(revised) >= 40:
+                current_answer = revised
+                last_tag = f"{critic}:RESUBMIT->{alt_writer}"
+                continue
+        break
+    return current_answer, last_tag
+
+
+def _collect_multi_ai_target_files(
+    question: str,
+    synthesis_text: str,
+    active_results: dict[str, ProviderResult],
+    rejection_notes: list[str],
+    held_files: list[str],
+) -> list[str]:
+    """Gather deduplicated allowlisted target files from the prompt, patches, and diagnostics."""
+    try:
+        from idle_service import extract_patch_manifest_files, strip_unclosed_idle_patch_blocks
+        from palace_ouroboros import EDITABLE_PALACE_FILES, normalize_editable_relpath
+    except Exception:
+        return []
+
+    allow_map = {Path(f).name.lower(): f for f in EDITABLE_PALACE_FILES}
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def _add_raw(raw: str) -> None:
+        norm = normalize_editable_relpath(raw) or Path(str(raw or "")).name
+        key = Path(norm).name.lower()
+        canonical = allow_map.get(key)
+        if canonical and key not in seen:
+            seen.add(key)
+            ordered.append(canonical)
+
+    user_q_only = re.split(
+        r"\n*\s*\[(?:OPERATOR SELF-PATCH DIRECTIVE ACTIVE|NATURAL SELF-MOD REQUEST|AGREED SCOPE FROM PREVIOUS PLAN|SHARED VERIFIED SOURCE CODE|ALLOWLISTED EDITABLE FILES)",
+        str(question or ""),
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    for mf in extract_patch_manifest_files(user_q_only):
+        _add_raw(mf)
+    for hf in held_files or []:
+        _add_raw(hf)
+    for blk in _extract_structured_patch_blocks(synthesis_text or ""):
+        _add_raw(blk.get("file") or blk.get("file_key") or "")
+    if synthesis_text and "[IDLE_PATCH" in synthesis_text.upper():
+        _, unclosed = strip_unclosed_idle_patch_blocks(synthesis_text)
+        for uf in unclosed:
+            _add_raw(uf)
+    for rn in rejection_notes or []:
+        for mf in extract_patch_manifest_files(rn):
+            _add_raw(mf)
+    for pres in (active_results or {}).values():
+        if pres and pres.succeeded and pres.response and pres.response.text:
+            for blk in _extract_structured_patch_blocks(pres.response.text):
+                _add_raw(blk.get("file") or blk.get("file_key") or "")
+    return ordered
+
+
+def _build_multi_ai_coder_roster(
+    succeeded_initial: list[str],
+    *,
+    original_author: str = "",
+    last_author: str = "",
+    health_reg: Any = None,
+) -> list[str]:
+    """Build repair escalation order: 2nd-AI Healer -> Original Author -> Alternate Flagship Peers."""
+    avail_low = [str(s).strip().lower() for s in (succeeded_initial or []) if str(s).strip()]
+    if not avail_low:
+        return []
+    if health_reg is not None and hasattr(health_reg, "is_tightly_limited"):
+        healthy = [c for c in avail_low if not health_reg.is_tightly_limited(c)]
+        ordered_pool = healthy + [c for c in avail_low if c not in healthy]
+    else:
+        ordered_pool = list(avail_low)
+
+    ranked = [c for c in _FLAGSHIP_MULTI_AI_ORDER if c in ordered_pool] + [
+        c for c in ordered_pool if c not in _FLAGSHIP_MULTI_AI_ORDER
+    ]
+    orig_low = (original_author or "").strip().lower()
+    last_low = (last_author or "").strip().lower()
+
+    roster: list[str] = []
+    # Stage 1: Independent 2nd-AI Healer (different from whoever wrote the rejected attempt)
+    second_ai = next((c for c in ranked if c != (last_low or orig_low)), None)
+    if second_ai:
+        roster.append(second_ai)
+    # Stage 2: Back to Original Author so it fixes its own mistake if Stage 1 couldn't
+    if orig_low and orig_low in ranked and orig_low not in roster:
+        roster.append(orig_low)
+    # Stage 3+: Every remaining flagship peer in priority order
+    for c in ranked:
+        if c not in roster:
+            roster.append(c)
+    return roster or ranked
+
+
+def _format_locker_for_closed_loop(
+    locker: Any,
+    max_chars: int = 24000,
+    pinned_files: set[str] | None = None,
+) -> str:
+    """Format shared_evidence_locker (list or dict) cleanly with pinned files prioritized."""
+    if not locker:
+        return ""
+    blocks: list[str] = []
+    if isinstance(locker, dict):
+        for k, v in locker.items():
+            blocks.append(f"[{k}]\n{v}")
+    elif isinstance(locker, (list, tuple)):
+        for item in locker:
+            txt = str(item or "").strip()
+            if txt:
+                blocks.append(txt)
+    else:
+        txt = str(locker or "").strip()
+        if txt:
+            blocks.append(txt)
+    if pinned_files:
+        pin_low = {str(p).lower() for p in pinned_files if p}
+        blocks.sort(key=lambda b: 0 if any(pf in b.lower() for pf in pin_low) else 1)
+    out = "\n\n".join(blocks)
+    return out[:max_chars]
+
+
+def _run_multi_ai_closed_loop_patch_engine(
+    *,
+    effective_question: str,
+    synthesis_text: str,
+    active_results: dict[str, ProviderResult],
+    succeeded_initial: list[str],
+    dispatcher: Any,
+    shared_evidence_locker: dict[str, str],
+    session_context: str,
+    already_applied_files: list[str],
+    rejection_notes: list[str],
+    held_files: list[str],
+    original_author: str = "",
+    on_phase_status: Any = None,
+    emit_cost_fn: Any = None,
+    health_reg: Any = None,
+    cancel_event: Any = None,
+    max_review_cycles: int = 4,
+) -> dict[str, Any]:
+    """Closed-loop multi-AI staged coding engine: Edit -> Validate -> Repair -> Real-Diff Audit -> Promote."""
+    import difflib as _difflib
+    import py_compile as _pyc
+    from idle_service import (
+        execute_all_code_tools_in_text,
+        execute_live_autopatches_in_text,
+        extract_mismatch_context_snippet,
+        extract_patch_manifest_files,
+        promote_staged_files_to_live,
+    )
+    from palace_ouroboros import (
+        EDITABLE_PALACE_FILES,
+        LIVE_DIR,
+        STAGING_DIR,
+        normalize_editable_relpath,
+        sync_live_to_staging,
+    )
+
+    if (
+        not rejection_notes
+        and re.search(r"\b(?:without\s+editing|do\s+not\s+edit|don't\s+edit|no\s+edits?)\b", effective_question or "", re.IGNORECASE)
+    ):
+        return {
+            "ran": False,
+            "promoted": False,
+            "promoted_files": [],
+            "summary": "",
+            "held_files": [],
+            "hold_notes": [],
+            "rejection_notes": [],
+            "repair_log": [],
+        }
+
+    applied_low = {Path(af).name.lower() for af in (already_applied_files or [])}
+    target_files = [
+        f
+        for f in _collect_multi_ai_target_files(
+            effective_question,
+            synthesis_text,
+            active_results,
+            rejection_notes,
+            held_files,
+        )
+        if Path(f).name.lower() not in applied_low
+    ][:6]
+
+    if not target_files and dispatcher is not None and succeeded_initial:
+        planner = next(
+            (c for c in _FLAGSHIP_MULTI_AI_ORDER if c in [s.lower() for s in succeeded_initial]),
+            succeeded_initial[0].lower(),
+        )
+        allow_list = ", ".join(sorted(EDITABLE_PALACE_FILES))
+        locker_hint = _format_locker_for_closed_loop(shared_evidence_locker, max_chars=8000) if shared_evidence_locker else ""
+        plan_prompt = (
+            f"Identify the exact allowlisted file(s) that must be edited for this request.\n"
+            f"ALLOWLIST: {allow_list}\n"
+            f"REQUEST: {effective_question[:2500]}\n"
+            f"{locker_hint}\n"
+            "Reply with ONLY a comma-separated list of filenames from the allowlist."
+        )
+        try:
+            pmap = dispatcher.dispatch(plan_prompt, provider_names=[planner])
+            pres = pmap.get(planner) if isinstance(pmap, dict) else None
+            if emit_cost_fn is not None and pres is not None:
+                emit_cost_fn(pres, plan_prompt, source="autopatch")
+            if pres and pres.succeeded and pres.response and pres.response.text:
+                target_files = [
+                    f
+                    for f in extract_patch_manifest_files(pres.response.text)
+                    if Path(f).name.lower() not in applied_low
+                ][:6]
+        except Exception:
+            target_files = []
+
+    if not target_files:
+        return {
+            "ran": False,
+            "promoted": False,
+            "promoted_files": [],
+            "summary": "",
+            "held_files": [],
+            "hold_notes": [],
+            "rejection_notes": list(rejection_notes or []),
+            "repair_log": [],
+        }
+
+    sync_live_to_staging()
+    failed_blocks_by_file: dict[str, str] = {}
+    diag_by_file: dict[str, str] = {}
+    for blk in _extract_structured_patch_blocks(synthesis_text or ""):
+        rel_b = normalize_editable_relpath(blk.get("file") or blk.get("file_key") or "") or Path(blk.get("file", "")).name
+        if rel_b:
+            failed_blocks_by_file.setdefault(rel_b, blk.get("raw_block", ""))
+    for rn in rejection_notes or []:
+        for mf in extract_patch_manifest_files(rn):
+            diag_by_file[mf] = (diag_by_file.get(mf, "") + "\n" + rn).strip()
+
+    staged_files: list[str] = []
+    staged_authors: dict[str, str] = {}
+    review_feedback_by_file: dict[str, str] = {}
+    repair_log: list[str] = []
+    allow_txt = ", ".join(sorted(EDITABLE_PALACE_FILES))
+    last_hold_notes: list[str] = []
+    last_rejs: list[str] = []
+
+    for review_cycle in range(max(1, int(max_review_cycles))):
+        if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
+            break
+
+        files_this_cycle = (
+            [f for f in target_files if f in review_feedback_by_file] or list(target_files)
+            if review_cycle > 0
+            else list(target_files)
+        )
+        cycle_failed = False
+
+        for rel_file in files_this_cycle:
+            if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
+                cycle_failed = True
+                break
+            if review_cycle == 0 and rel_file in staged_files:
+                continue
+
+            roster = _build_multi_ai_coder_roster(
+                succeeded_initial,
+                original_author=original_author,
+                last_author=staged_authors.get(rel_file) or original_author,
+                health_reg=health_reg,
+            )
+            max_attempts = min(8, max(4, len(roster) * 2))
+            file_staged = False
+            staged_fp = STAGING_DIR / rel_file
+            if review_cycle > 0:
+                live_fp_reset = LIVE_DIR / rel_file
+                if live_fp_reset.exists():
+                    staged_fp.parent.mkdir(parents=True, exist_ok=True)
+                    staged_fp.write_bytes(live_fp_reset.read_bytes())
+
+            for attempt_idx in range(max_attempts):
+                if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
+                    break
+                coder = roster[attempt_idx % len(roster)]
+                if attempt_idx == 0 and diag_by_file.get(rel_file):
+                    role_lbl = "2nd-AI Healer"
+                elif original_author and coder == original_author.strip().lower():
+                    role_lbl = "Original Author Fix"
+                else:
+                    role_lbl = "Flagship Escalation" if attempt_idx > 0 else "Primary Staged Coder"
+
+                if on_phase_status is not None:
+                    try:
+                        on_phase_status(
+                            {
+                                "event": "phase",
+                                "text": f"Multi-AI Patch Loop: {role_lbl} ({coder.upper()}) on {rel_file} (attempt {attempt_idx + 1}/{max_attempts})…",
+                            }
+                        )
+                    except Exception:
+                        pass
+
+                locker_ctx = (
+                    _format_locker_for_closed_loop(
+                        shared_evidence_locker,
+                        max_chars=24000,
+                        pinned_files={Path(rel_file).name.lower()},
+                    )
+                    if shared_evidence_locker
+                    else ""
+                )
+                prior_diag = (review_feedback_by_file.get(rel_file) or diag_by_file.get(rel_file) or "").strip()
+                prior_patch = failed_blocks_by_file.get(rel_file, "")
+                mismatch_ctx = ""
+                if prior_patch and staged_fp.exists():
+                    tgt_m = re.search(r"<<<TARGET\s*\r?\n(.*?)\r?\n===REPLACE", prior_patch, re.DOTALL)
+                    if tgt_m:
+                        mismatch_ctx = extract_mismatch_context_snippet(staged_fp, tgt_m.group(1), radius=35)
+
+                prompt_parts = [
+                    f"You are {coder.upper()} ({role_lbl}) inside Fairybread's Closed-Loop Multi-AI Patch Engine.",
+                    f"TARGET FILE FOR THIS STEP ONLY: `{rel_file}` (ALL MANIFEST FILES: {', '.join(target_files)})",
+                    f"ALLOWLISTED FILES: {allow_txt}",
+                    f"USER REQUEST:\n{effective_question}",
+                ]
+                if locker_ctx:
+                    prompt_parts.append(f"VERIFIED SOURCE EXCERPTS:\n{locker_ctx}")
+                if prior_diag:
+                    prompt_parts.append(f"EXACT ERROR / REVIEW CRITIQUE TO FIX:\n{prior_diag[-6000:]}")
+                if prior_patch:
+                    prompt_parts.append(f"PREVIOUS FAILED PATCH BLOCK:\n{prior_patch[-8000:]}")
+                if mismatch_ctx:
+                    prompt_parts.append(f"EXACT CURRENT LINES FROM STAGING:{mismatch_ctx[:8000]}")
+                elif not locker_ctx and staged_fp.exists():
+                    try:
+                        preview_lines = staged_fp.read_text(encoding="utf-8", errors="replace").splitlines()[:160]
+                        prompt_parts.append(f"STAGING FILE HEADER (`{rel_file}` L1-L160):\n" + "\n".join(preview_lines))
+                    except Exception:
+                        pass
+                prompt_parts.append(
+                    "INSTRUCTIONS:\n"
+                    f"1. If you need exact lines from `{rel_file}`, call `[TOOL: read_source_file file=\"{rel_file}\" start=1 end=300]` or `[TOOL: read_symbol file=\"{rel_file}\" query=\"...\"]` first.\n"
+                    "2. Define every new helper function and import you call inside the SAME patch block so AST & py_compile pass cleanly.\n"
+                    f"3. Emit ONLY executable `[IDLE_PATCH file=\"{rel_file}\" summary=\"...\"]\\n<<<TARGET\\nexact lines\\n===REPLACE\\nnew lines\\n>>>\\n[/IDLE_PATCH]`."
+                )
+                coder_prompt = "\n\n".join(prompt_parts)
+
+                try:
+                    cmap = dispatcher.dispatch(coder_prompt, provider_names=[coder])
+                    cres = cmap.get(coder) if isinstance(cmap, dict) else None
+                    if emit_cost_fn is not None and cres is not None:
+                        emit_cost_fn(cres, coder_prompt, source="autopatch")
+                except Exception as exc:
+                    diag_by_file[rel_file] = f"{coder} dispatch error: {exc}"
+                    continue
+
+                if not (cres and cres.succeeded and cres.response and cres.response.text):
+                    diag_by_file[rel_file] = f"{coder} returned empty response for {rel_file}."
+                    continue
+
+                coder_txt = cres.response.text
+                accumulated_reads: list[str] = []
+                for _hop_i in range(4):
+                    if "[TOOL:" not in coder_txt or _extract_structured_patch_blocks(coder_txt):
+                        break
+                    tool_out = execute_all_code_tools_in_text(coder_txt)
+                    if not tool_out:
+                        break
+                    accumulated_reads.append(f"[LIVE SOURCE READ RESULT (HOP {_hop_i + 1})]:\n{tool_out[-16000:]}")
+                    reads_block = "\n\n".join(accumulated_reads)[-32000:]
+                    hop_prompt = (
+                        f"{coder_prompt}\n\n{reads_block}\n\n"
+                        f"If you need to inspect more lines/symbols, emit `[TOOL: ...]`, otherwise emit the exact executable `[IDLE_PATCH file=\"{rel_file}\" summary=\"...\"]` block now."
+                    )
+                    try:
+                        hmap = dispatcher.dispatch(hop_prompt, provider_names=[coder])
+                        hres = hmap.get(coder) if isinstance(hmap, dict) else None
+                        if emit_cost_fn is not None and hres is not None:
+                            emit_cost_fn(hres, hop_prompt, source="autopatch")
+                        if hres and hres.succeeded and hres.response and hres.response.text:
+                            coder_txt = hres.response.text
+                        else:
+                            break
+                    except Exception:
+                        break
+
+                blocks = [
+                    b
+                    for b in _extract_structured_patch_blocks(coder_txt)
+                    if Path(b.get("file_key", "")).name.lower() == Path(rel_file).name.lower()
+                ]
+                if not blocks:
+                    diag_by_file[rel_file] = f"{coder} emitted no valid `[IDLE_PATCH]` block for `{rel_file}`."
+                    continue
+
+                failed_blocks_by_file[rel_file] = "\n\n".join(b["raw_block"] for b in blocks)
+                cleaned_p, af_p, _ = execute_live_autopatches_in_text(
+                    coder_txt,
+                    author=f"{coder}_multi_ai_loop",
+                    sync_before_apply=False,
+                    notify_mailbox=False,
+                    stage_only=True,
+                )
+                has_rej = "Autopatch Rejected" in (cleaned_p or "") or "Autopatch Error" in (cleaned_p or "")
+                af_low = {Path(x).name.lower() for x in (af_p or [])}
+                if Path(rel_file).name.lower() in af_low and not has_rej and staged_fp.exists():
+                    try:
+                        _pyc.compile(str(staged_fp), doraise=True)
+                        if rel_file not in staged_files:
+                            staged_files.append(rel_file)
+                        staged_authors[rel_file] = coder
+                        diag_by_file.pop(rel_file, None)
+                        review_feedback_by_file.pop(rel_file, None)
+                        repair_log.append(f"{rel_file}: staged cleanly by {coder} ({role_lbl})")
+                        file_staged = True
+                        break
+                    except Exception as py_exc:
+                        diag_by_file[rel_file] = f"py_compile failed after staging: {py_exc}"
+                        repair_log.append(f"{rel_file}: {coder} failed py_compile ({py_exc})")
+                else:
+                    err_lines = [
+                        ln.strip()
+                        for ln in (cleaned_p or "").splitlines()
+                        if "Autopatch Rejected" in ln or "Autopatch Error" in ln
+                    ]
+                    diag_by_file[rel_file] = "\n".join(err_lines) if err_lines else (cleaned_p or "Staging rejected")[-1200:]
+                    repair_log.append(f"{rel_file}: {coder} rejected ({diag_by_file[rel_file][:140]})")
+
+            if not file_staged:
+                last_rejs.append(f"⚠ **Autopatch Rejected (`{rel_file}`)**: {diag_by_file.get(rel_file, 'all repair attempts failed')[:350]}")
+                cycle_failed = True
+                break
+
+        if cycle_failed or not staged_files:
+            return {
+                "ran": True,
+                "promoted": False,
+                "promoted_files": [],
+                "summary": "",
+                "held_files": [],
+                "hold_notes": last_hold_notes,
+                "rejection_notes": last_rejs or list(rejection_notes or []),
+                "repair_log": repair_log,
+            }
+
+        # Real Unified-Diff Sign-Off across up to 2 independent flagship reviewers
+        diff_chunks: list[str] = []
+        for sf in staged_files:
+            live_fp = LIVE_DIR / sf
+            st_fp = STAGING_DIR / sf
+            live_lines = live_fp.read_text(encoding="utf-8", errors="replace").splitlines() if live_fp.exists() else []
+            st_lines = st_fp.read_text(encoding="utf-8", errors="replace").splitlines() if st_fp.exists() else []
+            udiff = "\n".join(
+                _difflib.unified_diff(live_lines, st_lines, fromfile=f"live/{sf}", tofile=f"staging/{sf}", n=3)
+            )
+            if udiff:
+                diff_chunks.append(udiff)
+        unified_diff_text = "\n\n".join(diff_chunks)
+
+        coder_set = set(staged_authors.values())
+        avail_low = [str(s).strip().lower() for s in succeeded_initial if str(s).strip()]
+        reviewers: list[str] = []
+        for cand in list(_FLAGSHIP_CRITIC_ORDER) + [c for c in avail_low if c not in _FLAGSHIP_CRITIC_ORDER]:
+            if cand in avail_low and cand not in coder_set and cand not in reviewers:
+                reviewers.append(cand)
+            if len(reviewers) >= 2:
+                break
+        if not reviewers and len(avail_low) >= 2:
+            # All coders succeeded; pick one distinct from any single file's author
+            fallback_rev = next((c for c in avail_low if c != next(iter(coder_set), "")), None)
+            if fallback_rev:
+                reviewers.append(fallback_rev)
+
+        if not reviewers:
+            prom_ok, prom_msg = promote_staged_files_to_live(staged_files)
+            return {
+                "ran": True,
+                "promoted": bool(prom_ok),
+                "promoted_files": list(staged_files) if prom_ok else [],
+                "summary": prom_msg if prom_ok else "",
+                "held_files": [] if prom_ok else list(staged_files),
+                "hold_notes": [] if prom_ok else [f"⚠ Autopatch Rejected (Promotion): {prom_msg}"],
+                "rejection_notes": [] if prom_ok else [f"⚠ Autopatch Rejected (Promotion): {prom_msg}"],
+                "repair_log": repair_log,
+            }
+
+        if on_phase_status is not None:
+            try:
+                on_phase_status(
+                    {
+                        "event": "phase",
+                        "text": f"Multi-AI Diff Sign-Off ({', '.join(r.upper() for r in reviewers)}) checking compiled changes…",
+                    }
+                )
+            except Exception:
+                pass
+
+        rev_prompt = (
+            f"You are an independent Flagship Diff Auditor inside Fairybread.\n"
+            f"All staged file(s) ALREADY passed AST validation and `py_compile`: {', '.join(staged_files)}.\n\n"
+            f"USER REQUEST:\n{effective_question}\n\n"
+            f"REAL COMPILED UNIFIED DIFF:\n{unified_diff_text[:24000]}\n\n"
+            "Verify every requirement in USER REQUEST is actually implemented in the diff with no missing helpers, bugs, or regressions.\n"
+            "Reply with ONLY:\n"
+            "- `VERDICT: APPROVE` if complete and safe, OR\n"
+            "- `VERDICT: FIX: <filename>: <exact bug or missing requirement>` if anything needs fixing."
+        )
+        try:
+            rev_map = dispatcher.dispatch(rev_prompt, provider_names=reviewers)
+        except Exception:
+            rev_map = {}
+
+        critiques: list[str] = []
+        approvals = 0
+        has_unverified_hold = False
+        review_feedback_by_file.clear()
+        for rev_name in reviewers:
+            rres = rev_map.get(rev_name) if isinstance(rev_map, dict) else None
+            if emit_cost_fn is not None and rres is not None:
+                emit_cost_fn(rres, rev_prompt, source="autopatch_consensus")
+            if not (rres and rres.succeeded and rres.response and rres.response.text):
+                continue
+            rtxt = rres.response.text.strip()
+            rup = rtxt.upper()
+            if "VERDICT: APPROVE" in rup or ("VERDICT=\"CONFIRMED\"" in rup and "REJECT" not in rup and "HOLD" not in rup):
+                approvals += 1
+            elif any(tok in rup for tok in ("VERDICT: FIX", "VERDICT: HOLD", "VERDICT: REJECT")) or "not verified" in rtxt.lower() or "unverified" in rtxt.lower():
+                critiques.append(f"{rev_name}: {rtxt[:400]}")
+                if "not verified" in rtxt.lower() or "unverified" in rtxt.lower():
+                    has_unverified_hold = True
+                for mf in extract_patch_manifest_files(rtxt) or staged_files:
+                    review_feedback_by_file[mf] = (review_feedback_by_file.get(mf, "") + f"\n[{rev_name}]: {rtxt}").strip()
+
+        if not critiques and approvals >= 1:
+            prom_ok, prom_msg = promote_staged_files_to_live(staged_files)
+            if prom_ok:
+                repair_log.append(f"Promoted after Multi-AI Diff Sign-Off ({', '.join(reviewers)}): {', '.join(staged_files)}")
+                return {
+                    "ran": True,
+                    "promoted": True,
+                    "promoted_files": list(staged_files),
+                    "summary": prom_msg,
+                    "held_files": [],
+                    "hold_notes": [],
+                    "rejection_notes": [],
+                    "repair_log": repair_log,
+                }
+            last_rejs = [f"⚠ **Autopatch Rejected (Promotion)**: {prom_msg}"]
+            break
+
+        if critiques:
+            repair_log.append("Review critiques sent back to repair loop: " + "; ".join(critiques))
+            if review_cycle < max_review_cycles - 1 and not has_unverified_hold:
+                continue
+            last_hold_notes = [f"⏸ **Multi-AI Diff Sign-Off Hold**: {'; '.join(critiques)}"]
+            break
+
+        # Reviewers gave neither explicit APPROVE nor actionable critique — promote if no hold raised
+        prom_ok, prom_msg = promote_staged_files_to_live(staged_files)
+        if prom_ok:
+            return {
+                "ran": True,
+                "promoted": True,
+                "promoted_files": list(staged_files),
+                "summary": prom_msg,
+                "held_files": [],
+                "hold_notes": [],
+                "rejection_notes": [],
+                "repair_log": repair_log,
+            }
+        last_rejs = [f"⚠ **Autopatch Rejected (Promotion)**: {prom_msg}"]
+        break
+
+    return {
+        "ran": True,
+        "promoted": False,
+        "promoted_files": [],
+        "summary": "",
+        "held_files": list(staged_files) if last_hold_notes else [],
+        "hold_notes": last_hold_notes,
+        "rejection_notes": last_rejs,
+        "repair_log": repair_log,
+    }
 
 
 class PalaceOrchestrator:
@@ -1972,10 +2719,10 @@ class PalaceOrchestrator:
         try:
             from palace_config import load_graphics_settings as _load_g_cfg
             _g_cfg = _load_g_cfg()
-            _prim_eng = str(_g_cfg.get("primary_image_engine") or "gpt-image-2.6-sunburst")
+            _prim_eng = str(_g_cfg.get("primary_image_engine") or "gemini-nano-banana-3")
             _draft_eng = str(_g_cfg.get("draft_image_engine") or "gpt-image-2.6-sunburst")
         except Exception:
-            _prim_eng = "gpt-image-2.6-sunburst"
+            _prim_eng = "gemini-nano-banana-3"
             _draft_eng = "gpt-image-2.6-sunburst"
         pixel_anchor_note = (
             "\n- PIXEL-ANCHORED EDIT MODE: Attached Image #1 is the EXACT rendered image/draft to preserve and modify locally "
@@ -1990,11 +2737,13 @@ class PalaceOrchestrator:
         )
         art_director_rules = (
             "\n- CHATGPT-GRADE ART DIRECTION: Act like a sharp art director, NOT a buzzword generator. "
-            "BAN empty filler words ('stunning', 'ultra-realistic', '8K DSLR', 'masterpiece', 'award-winning', 'photorealistic portrait'). "
-            "Instead write concrete observable details: exact pose, comedic/expressive facial acting, lighting direction & mood, material textures, camera angle, and clean composition. "
+            "For realistic photo requests use the Photographer's Brief in this order: [Subject & Scale/Framing] + [Environment] + [Physical Camera/Lens] + [Single Natural Light Source] + [Organic Imperfections & Restraint]. "
+            "Across every drawing mode, never add CGI/stock-photo clichés to realistic-photo prompts: 8K, 4K, hyperrealistic, ultra-realistic, hyper-detailed, or photorealistic. "
+            "Instead write concrete observable details: exact pose, expressive/comic facial acting, lighting direction & mood, material textures, camera angle, and clean composition; retain organic imperfections and avoid waxy surfaces, oversaturated HDR, and oversized glassy droplets. "
             "If the user says 'that was funny, now draw it' or references a recent joke/moment, capture the EXACT comedic gag and visual contradiction from the recent conversation verbatim (do not water down the punchline) and honor their recurring visual style (e.g. expressive comic/cartoon style for Absurdityverse humor, or natural film photography when asked for realism). "
             "Only include text if requested, and state its EXACT placement (e.g., large bold text across the lower foreground) so nothing shifts unexpectedly. "
-            "ON-THE-FLY IMAGE ENGINE SWITCHING: Available engines are `gpt-image-2.6-sunburst` (ChatGPT Flagship), `gemini-3-pro-image` (Nano Banana 3 Pro), `gemini-3.1-flash-image` (Nano Banana 3.1 Flash), `flux-1-dev`, and `comfyui:local`. "
+            "For `[GENERATE_IMAGE ...]`, optional attributes include `task_type=\"photo|painting|poster_text|logo_transparent|diagram|comic|photo_edit\"` and `background=\"transparent\"` when a logo, icon, or sticker needs alpha transparency. "
+            "ON-THE-FLY IMAGE ENGINE SWITCHING: Available engines are `gemini-nano-banana-3` (Google Nano Banana 3, Fairybread flagship), `gpt-image-2.6-sunburst` (OpenAI Sunburst), `gemini-3-pro-image` (Gemini 3 Pro Image), `gemini-3.1-flash-image` (Gemini 3.1 Flash Image), `flux-1-dev`, and `comfyui:local`. "
             "If the user says the last render was bad or asks to try/switch to another image generator, emit `model=\"<alternate_engine>\" fresh=\"true\"` inside `[GENERATE_IMAGE ...]` (temporary per-render switch; only emit `[SET_SETTING key=\"primary_image_engine\" value=\"<engine>\"]` if they explicitly ask to make it their permanent default)."
         )
         if drawing_mode == "direct_draw":
@@ -2307,9 +3056,9 @@ Rules:
                 last_asst = session_context.rsplit("\n\nASSISTANT", 1)[-1].strip()
                 prior_snip = last_asst[:900]
             cls_prompt = (
-                "You are Fairybread's Self-Mod Intent Router. The user has Fairybread's `{}` Code Mode toggle ON, "
-                "which means they MIGHT be modding Fairybread's own Python source code — OR they might have forgotten `{}` was left ON "
-                "and are just chatting about something unrelated (a recipe, weather, another project, etc.).\n"
+                "You are Fairybread's Self-Mod Intent Router. Determine whether the user is asking about, inspecting, "
+                "planning edits for, or modifying Fairybread's own Python source code — or just having a normal chat, "
+                "drawing, search, or working on another unrelated project.\n"
                 "Classify the USER MESSAGE into EXACTLY ONE intent:\n"
                 "- \"chat\": Unrelated to Fairybread's own source code (recipes, banter, general questions, or an external non-Fairybread repo).\n"
                 "- \"inspect\": Asking to audit, hunt for bugs, check, or explain Fairybread's code WITHOUT editing files yet (e.g. 'take a look', 'hunt for bugs', 'don't change anything yet').\n"
@@ -2690,10 +3439,11 @@ Instructions:
         if is_full_render and not (_NEGATED_DRAW_INTENT_RE.search(cleaned_q or "") or _EXPLICIT_NO_MEDIA_RE.search(cleaned_q or "")):
             effective_question += (
                 "\n[IMAGE RENDER OVERRIDE: /fullrender requested — emit 1 finished full-resolution quality=\"high\" image instead of 3 small drafts.\n"
-                "PHOTOREALISM & RESTRAINT RULE: Honor subtle qualifiers literally (e.g. 'lite dew' / 'subtle' = barely-visible micro-moisture sheen on a few edges, "
-                "explicitly avoiding oversized beaded glass droplets or heavy water blobs). For realistic/lifelike photos, use real camera cues "
-                "(e.g. candid 50mm/85mm DSLR photo, natural lighting, authentic depth of field, organic texture) and NEVER inject CGI/stock-photo clichés "
-                "like 'hyper-detailed 8k', 'ultra-realistic', 'oversaturated HDR', or exaggerated glowing water beads.]"
+                "For realistic photos, require the Photographer's Brief: [Subject & Scale/Framing] + [Environment] + [Physical Camera/Lens] + "
+                "[Single Natural Light Source] + [Organic Imperfections & Restraint]. Never add 8K, 4K, hyperrealistic, ultra-realistic, "
+                "hyper-detailed, or photorealistic CGI clichés to realistic-photo prompts. Honor subtle qualifiers literally and avoid oversized "
+                "glass droplets, waxy surfaces, and oversaturated HDR. Optional image-tag attributes: "
+                "`task_type=\"photo|painting|poster_text|logo_transparent|diagram|comic|photo_edit\"`; use `background=\"transparent\"` for logo/icon/sticker alpha.]"
             )
         if is_autopatch:
             max_rounds = max(2, max_rounds)
@@ -2835,18 +3585,20 @@ Instructions:
             self.dispatcher is not None and hasattr(self.dispatcher, "registry") and self.dispatcher.registry is not None
         ) else []
 
-        # Layer 1 + Layer 2 Natural-Language Self-Mod Router (replaces brittle regexes when `{}` Code Mode is ON):
+        # Layer 1 + Layer 2 Automatic Natural-Language Self-Mod Router (replaces the redundant `{}` toggle):
         # - Runs BEFORE classify_drawing_request() so coding bug-hunts mentioning "picture/redraw" are NEVER hijacked into drawing mode.
-        # - If `{}` (`include_palace_code`) is OFF and user did not pass explicit `/autopatch`, self-patching stays hard-OFF.
+        # - `/code` stays available in the slash command list as a manual fallback switch (`cmd_info.get("include_code")`).
+        _has_prop_ctx = bool(pending_prop is not None or _last_assistant_has_patch_proposal(session_context))
+        _manual_code_cmd = bool(cmd_info.get("include_code")) if "cmd_info" in locals() and isinstance(cmd_info, dict) else False
+        _skip_trivial_router = bool(len((cleaned_q or question or "").strip()) < 8 and not include_palace_code and not _has_prop_ctx)
         if (
-            include_palace_code
-            and can_patch
+            can_patch
             and not explicit_autopatch_requested
             and not approval_gated_request
             and not targets_external_repo_only
+            and not _skip_trivial_router
             and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
         ):
-            _has_prop_ctx = bool(pending_prop is not None or _last_assistant_has_patch_proposal(session_context))
             sm_intent, sm_reason = self._classify_self_mod_intent(
                 cleaned_q or question,
                 session_context,
@@ -2861,7 +3613,7 @@ Instructions:
                 "propose": "📝 Planning Patch (No Code Changes Yet)",
                 "patch": "🛠️ Self-Patching Fairybread (Sandbox)",
             }
-            if on_phase_status is not None:
+            if on_phase_status is not None and (sm_intent != "chat" or include_palace_code):
                 try:
                     _b_txt = _lane_badges.get(sm_intent, _lane_badges["inspect"])
                     if sm_reason:
@@ -2871,9 +3623,11 @@ Instructions:
                     pass
             if sm_intent == "chat":
                 is_autopatch = False
-                include_palace_code = False
+                if not _manual_code_cmd:
+                    include_palace_code = False
             elif sm_intent in {"inspect", "propose"}:
                 is_autopatch = False
+                include_palace_code = True
                 _self_mod_blocks_drawing = True
             elif sm_intent == "patch":
                 is_autopatch = True
@@ -3485,8 +4239,11 @@ Instructions:
                     if "[IMAGE RENDER OVERRIDE:" not in effective_question:
                         effective_question += (
                             "\n[IMAGE RENDER OVERRIDE: /fullrender requested — emit 1 finished full-resolution quality=\"high\" image instead of 3 small drafts.\n"
-                            "PHOTOREALISM & RESTRAINT RULE: Honor subtle qualifiers literally (e.g. 'lite dew' = barely-visible micro-mist sheen, NO giant CGI water beads). "
-                            "Use natural camera/lens photography cues and avoid stock-photo '8k hyper-detailed HDR' clichés.]"
+                            "For realistic photos, require the Photographer's Brief: [Subject & Scale/Framing] + [Environment] + [Physical Camera/Lens] + "
+                            "[Single Natural Light Source] + [Organic Imperfections & Restraint]. Never add 8K, 4K, hyperrealistic, ultra-realistic, "
+                            "hyper-detailed, or photorealistic CGI clichés to realistic-photo prompts. Honor subtle qualifiers literally and avoid oversized "
+                            "glass droplets, waxy surfaces, and oversaturated HDR. Optional image-tag attributes: "
+                            "`task_type=\"photo|painting|poster_text|logo_transparent|diagram|comic|photo_edit\"`; use `background=\"transparent\"` for logo/icon/sticker alpha.]"
                         )
                 _ai_sz = str(ai_intent.get("target_size") or "").strip()
                 if _ai_sz and not _extract_requested_image_size(q_no_att):
@@ -5955,6 +6712,11 @@ Instructions:
                             session_context=effective_session_context
                         )
                     )
+            if synthesis is not None and getattr(synthesis, "text", None) is not None:
+                synthesis.text = _strip_raw_tool_markup(synthesis.text)
+                if not synthesis.text.strip():
+                    synthesis.text = None
+                    synthesis.error = "Synthesis output contained raw tool markup only."
             if synthesis and synthesis.succeeded and getattr(synthesis, "api_called", False):
                 try:
                     from cost_service import emit_llm_cost
@@ -5970,6 +6732,34 @@ Instructions:
                     )
                 except Exception:
                     pass
+            _is_cancelled_critic = bool(
+                cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set()
+            )
+            _is_trivial_greeting = bool(
+                len(effective_question.strip()) < 12
+                or re.match(r"^(?:hi|hello|hey|thanks|thank you|ok|yes|no|ping)\W*$", effective_question.strip(), re.IGNORECASE)
+            )
+            if (
+                not is_autopatch
+                and not _is_cancelled_critic
+                and not _is_trivial_greeting
+                and synthesis is not None
+                and synthesis.succeeded
+                and synthesis.text
+                and len(succeeded_initial) >= 2
+            ):
+                _checked_ans, _critic_tag = _run_multi_ai_answer_critic_gate(
+                    question=effective_question,
+                    draft_answer=synthesis.text,
+                    synth_provider=getattr(synthesis, "provider_name", "") or "",
+                    active_results=active_results,
+                    succeeded_initial=succeeded_initial,
+                    dispatcher=self.dispatcher,
+                    on_phase_status=on_phase_status,
+                    emit_cost_fn=_emit_provider_cost,
+                )
+                if _checked_ans and _checked_ans.strip():
+                    synthesis.text = _checked_ans
             _ai_wants_visual = bool(ai_intent and ai_intent.get("mode") in {"new_image", "edit_image", "retry_image"})
             block_media_tags = bool(
                 is_autopatch
@@ -5994,6 +6784,7 @@ Instructions:
                 try:
                     from palace_theme import (
                         _GENERATE_IMAGE_TAG_PATTERN,
+                        _looks_like_placeholder_prompt,
                         _may_contain_media_tag,
                         _parse_generate_image_attrs,
                         _unwrap_real_image_tags,
@@ -6012,8 +6803,13 @@ Instructions:
                         valid: list[str] = []
                         for m in _GENERATE_IMAGE_TAG_PATTERN.finditer(candidate_txt or ""):
                             attrs = _parse_generate_image_attrs(m.group(1))
-                            if (attrs.get("prompt") or "").strip():
-                                valid.append(m.group(0))
+                            prompt_val = (attrs.get("prompt") or "").strip()
+                            title_val = (attrs.get("title") or "").strip()
+                            if not prompt_val:
+                                continue
+                            if _looks_like_placeholder_prompt(prompt_val) or _looks_like_placeholder_prompt(title_val):
+                                continue
+                            valid.append(m.group(0))
                         return valid
 
                     if not _extract_valid_image_tags(synthesis.text):
@@ -6528,6 +7324,230 @@ Instructions:
                 _saw_structured_patch_blocks = False
                 _final_rejected_files: list[str] = []
                 _final_held_files: list[str] = []
+                def _replace_file_patch_block(src_text: str, file_key: str, replacement_text: str) -> str:
+                    rep_blocks = [
+                        b for b in _extract_structured_patch_blocks(replacement_text or "")
+                        if b["file_key"] == file_key
+                    ]
+                    if not rep_blocks:
+                        return src_text
+                    cleaned = _strip_patch_blocks_safely(src_text or "", only_files={file_key})
+                    joined = "\n\n".join(b["raw_block"] for b in rep_blocks)
+                    return f"{cleaned}\n\n{joined}".strip() if cleaned else joined
+
+                def _run_needs_review_passes(
+                    patch_text: str,
+                    proposer_name: str,
+                    verdicts: dict[str, dict[str, Any]],
+                    extra_reviews: dict[str, list[dict[str, str]]],
+                    *,
+                    is_revised: bool,
+                ) -> dict[str, dict[str, Any]]:
+                    asked_reviewers: set[str] = set()
+                    for _ in range(2):
+                        needs_rev_files = [f for f, v in verdicts.items() if v["status"] == "needs_review"]
+                        if not needs_rev_files or len(succeeded_initial) < 2:
+                            break
+                        excl = set(asked_reviewers)
+                        pref_objectors: list[str] = []
+                        for nf in needs_rev_files:
+                            excl.update(verdicts[nf]["confirming"])
+                            excl.update(verdicts[nf]["holding"])
+                            for op in verdicts[nf].get("objecting_providers", []):
+                                if op not in pref_objectors:
+                                    pref_objectors.append(op)
+                        reviewer = next(
+                            (
+                                c
+                                for c in succeeded_initial
+                                if c.lower() in pref_objectors and c.lower() not in excl
+                            ),
+                            None,
+                        )
+                        if not reviewer:
+                            reviewer = _pick_distinct_reviewer(excl)
+                        if not reviewer:
+                            break
+                        asked_reviewers.add(reviewer.lower())
+                        rev_payload_parts: list[str] = []
+                        rev_checklist_lines: list[str] = []
+                        for nf in needs_rev_files:
+                            vinfo = verdicts[nf]
+                            rev_payload_parts.append(
+                                f"File: {nf} | SHA256-Fingerprint: {vinfo['fingerprint']}\n"
+                                + "\n\n".join(b["raw_block"] for b in vinfo["blocks"])
+                            )
+                            for cn in vinfo.get("checklist_notes", []):
+                                rev_checklist_lines.append(f"- {nf}: {cn}")
+                        checklist_sec = (
+                            "\n\nPRIOR OBJECTIONS TO VERIFY FIXED IN THIS REVISED DIFF:\n"
+                            + "\n".join(rev_checklist_lines)
+                            if rev_checklist_lines
+                            else ""
+                        )
+                        rev_prompt = (
+                            f"You are the independent 2nd-AI Code Reviewer ({reviewer.upper()}).\n"
+                            f"Inspect the EXACT diff block(s) proposed by `{proposer_name}` against the user request and verified source excerpts.\n\n"
+                            f"USER REQUEST:\n{effective_question}\n\n"
+                            f"VERIFIED SOURCE EXCERPTS:\n{_build_evidence_ctx_for_review()}{checklist_sec}\n\n"
+                            f"EXACT PROPOSED DIFF(S) & SHA256 FINGERPRINTS:\n"
+                            + "\n\n---\n\n".join(rev_payload_parts)
+                            + "\n\nIMPORTANT: Tools are DISABLED in this review turn — do NOT emit `[TOOL: ...]` calls. "
+                            "Evaluate the diff directly using the VERIFIED SOURCE EXCERPTS and EXACT PROPOSED DIFF(S) above.\n"
+                            "For EACH file above, reply with ONLY one tag per line:\n"
+                            '`[PATCH_REVIEW file="<filename>" fingerprint="<exact_12_hex_fingerprint>" verdict="CONFIRMED" reason="..."]`\n'
+                            'if exact and bug-free (including prior objections resolved), OR `verdict="HOLD"` / `verdict="REJECTED"` with reason if anything is still wrong or unverified.'
+                        )
+                        rev_res = _dispatch_internal_followup(reviewer, rev_prompt)
+                        rev_txt = (rev_res.response.text or "") if (rev_res and rev_res.succeeded and rev_res.response) else ""
+                        parsed_tags = _parse_patch_review_tags(rev_txt)
+                        for nf in needs_rev_files:
+                            matched = [tg for tg in parsed_tags if tg["file"] == nf]
+                            if not matched and len(needs_rev_files) == 1:
+                                matched = [tg for tg in parsed_tags if not tg["file"]]
+                            if matched:
+                                for tg in matched:
+                                    extra_reviews.setdefault(nf, []).append(
+                                        {
+                                            "provider": reviewer,
+                                            "verdict": tg["verdict"],
+                                            "fingerprint": tg["fingerprint"],
+                                            "reason": tg["reason"],
+                                        }
+                                    )
+                            else:
+                                extra_reviews.setdefault(nf, []).append(
+                                    {
+                                        "provider": reviewer,
+                                        "verdict": "hold",
+                                        "fingerprint": "",
+                                        "reason": rev_txt.strip()[:220] or "no confirmation returned",
+                                    }
+                                )
+                        verdicts = _evaluate_patch_consensus_by_file(
+                            patch_text,
+                            proposer_name,
+                            extra_reviews=extra_reviews,
+                            is_revised_synthesis=is_revised,
+                        )
+                    return verdicts
+
+                def _run_consensus_review_and_repair(
+                    patch_text: str,
+                    proposer_name: str,
+                    verdicts: dict[str, dict[str, Any]],
+                    extra_reviews: dict[str, list[dict[str, str]]],
+                    *,
+                    is_revised: bool = False,
+                    max_repair_rounds: int = 3,
+                ) -> tuple[str, dict[str, dict[str, Any]]]:
+                    verdicts = _run_needs_review_passes(
+                        patch_text,
+                        proposer_name,
+                        verdicts,
+                        extra_reviews,
+                        is_revised=is_revised,
+                    )
+                    tried_repair_coders: set[str] = set()
+                    for rep_round in range(max_repair_rounds):
+                        if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
+                            break
+                        if len(succeeded_initial) < 2:
+                            break
+                        unconfirmed = [
+                            f
+                            for f, v in verdicts.items()
+                            if v["status"] != "confirmed"
+                            and "changed on disk" not in str(v.get("hold_note") or "").lower()
+                        ]
+                        if not unconfirmed:
+                            break
+                        succeeded_map = {s.lower(): s for s in succeeded_initial}
+                        prop_low = (proposer_name or "").strip().lower()
+                        if rep_round == 0 and prop_low in succeeded_map and prop_low != "synthesizer":
+                            rep_coder = succeeded_map[prop_low]
+                        else:
+                            rep_coder = _pick_distinct_reviewer(tried_repair_coders)
+                            if not rep_coder:
+                                rep_coder = next(
+                                    (c for c in succeeded_initial if c.lower() not in tried_repair_coders),
+                                    None,
+                                )
+                        if not rep_coder:
+                            break
+                        tried_repair_coders.add(rep_coder.lower())
+                        objection_lines: list[str] = []
+                        held_blocks_parts: list[str] = []
+                        prior_objectors: list[str] = []
+                        for uf in unconfirmed:
+                            vinfo = verdicts[uf]
+                            if vinfo.get("hold_note"):
+                                objection_lines.append(f"- {uf}: {vinfo['hold_note']}")
+                            for cn in vinfo.get("checklist_notes", []):
+                                objection_lines.append(f"- {uf}: {cn}")
+                            for op in list(vinfo.get("holding", set())) + list(vinfo.get("objecting_providers", [])):
+                                if op and op.lower() not in prior_objectors:
+                                    prior_objectors.append(op.lower())
+                            held_blocks_parts.append(
+                                f"File: {uf}\n" + "\n\n".join(b["raw_block"] for b in vinfo.get("blocks", []))
+                            )
+                        if on_phase_status is not None:
+                            try:
+                                on_phase_status(
+                                    {
+                                        "event": "phase",
+                                        "text": f"Consensus Repair Loop ({rep_coder.upper()} round {rep_round + 1}/{max_repair_rounds}) on {', '.join(unconfirmed)}…",
+                                    }
+                                )
+                            except Exception:
+                                pass
+                        rep_prompt = (
+                            f"You are {rep_coder.upper()} running Consensus Repair Round {rep_round + 1}/{max_repair_rounds} in Fairybread.\n"
+                            "Your previous patch was held at the 2-AI Consensus Gate. Fix every objection raised below and emit a clean, exact replacement patch.\n\n"
+                            f"USER REQUEST:\n{effective_question}\n\n"
+                            f"OBJECTIONS / HOLD REASONS TO FIX:\n"
+                            + ("\n".join(objection_lines) or "- Peer requested a revised, unified patch.")
+                            + f"\n\nVERIFIED SOURCE EXCERPTS:\n{_build_evidence_ctx_for_review()}\n\n"
+                            f"HELD PATCH BLOCK(S):\n" + "\n\n---\n\n".join(held_blocks_parts)
+                            + "\n\nIMPORTANT: Tools are DISABLED in this repair pass — use VERIFIED SOURCE EXCERPTS above directly. "
+                            "Do NOT emit `[TOOL: ...]` or prose explanations; emit ONLY the complete executable `[IDLE_PATCH file=\"<filename>\" summary=\"...\"]` block(s) for: "
+                            + ", ".join(unconfirmed)
+                        )
+                        rep_res = _dispatch_internal_followup(rep_coder, rep_prompt)
+                        rep_txt = (rep_res.response.text or "") if (rep_res and rep_res.succeeded and rep_res.response) else ""
+                        rep_blocks = [
+                            b for b in _extract_structured_patch_blocks(rep_txt)
+                            if b["file_key"] in set(unconfirmed)
+                        ]
+                        if not rep_blocks:
+                            continue
+                        rep_extra_reviews: dict[str, list[dict[str, str]]] = {}
+                        rep_verdicts = _evaluate_patch_consensus_by_file(
+                            rep_txt,
+                            rep_coder,
+                            extra_reviews=rep_extra_reviews,
+                            is_revised_synthesis=True,
+                        )
+                        for _uf, _rv in rep_verdicts.items():
+                            for _po in prior_objectors:
+                                if _po not in _rv.get("objecting_providers", []) and _po != rep_coder.lower():
+                                    _rv.setdefault("objecting_providers", []).append(_po)
+                        rep_verdicts = _run_needs_review_passes(
+                            rep_txt,
+                            rep_coder,
+                            rep_verdicts,
+                            rep_extra_reviews,
+                            is_revised=True,
+                        )
+                        for uf in unconfirmed:
+                            rv = rep_verdicts.get(uf)
+                            if not rv:
+                                continue
+                            verdicts[uf] = rv
+                            if rv["status"] == "confirmed":
+                                patch_text = _replace_file_patch_block(patch_text, uf, rep_txt)
+                    return patch_text, verdicts
+
                 _syn_evaluated_files: set[str] = set()
                 _syn_confirmed_files: set[str] = set()
 
@@ -6580,95 +7600,16 @@ Instructions:
                     )
                     _syn_evaluated_files.update(syn_verdicts.keys())
 
-                    # Post-synthesis exact-diff 2nd-AI review pass for files with `needs_review`.
-                    # Explicit `HOLD`/`REJECTED` vetoes on an unchanged diff (`status == "rejected"`) are NEVER overridden here.
-                    _asked_reviewers: set[str] = set()
-                    for _rev_pass in range(2):
-                        _needs_rev_files = [f for f, v in syn_verdicts.items() if v["status"] == "needs_review"]
-                        if not _needs_rev_files or len(succeeded_initial) < 2:
-                            break
-                        _excl = set(_asked_reviewers)
-                        _pref_objectors: list[str] = []
-                        for _nf in _needs_rev_files:
-                            _excl.update(syn_verdicts[_nf]["confirming"])
-                            _excl.update(syn_verdicts[_nf]["holding"])
-                            for _op in syn_verdicts[_nf].get("objecting_providers", []):
-                                if _op not in _pref_objectors:
-                                    _pref_objectors.append(_op)
-                        _reviewer = next(
-                            (
-                                c
-                                for c in succeeded_initial
-                                if c.lower() in _pref_objectors and c.lower() not in _excl
-                            ),
-                            None,
-                        )
-                        if not _reviewer:
-                            _reviewer = _pick_distinct_reviewer(_excl)
-                        if not _reviewer:
-                            break
-                        _asked_reviewers.add(_reviewer.lower())
-                        _rev_payload_parts: list[str] = []
-                        _rev_checklist_lines: list[str] = []
-                        for _nf in _needs_rev_files:
-                            _vinfo = syn_verdicts[_nf]
-                            _rev_payload_parts.append(
-                                f"File: {_nf} | SHA256-Fingerprint: {_vinfo['fingerprint']}\n"
-                                + "\n\n".join(b["raw_block"] for b in _vinfo["blocks"])
-                            )
-                            for _cn in _vinfo.get("checklist_notes", []):
-                                _rev_checklist_lines.append(f"- {_nf}: {_cn}")
-                        _checklist_sec = (
-                            "\n\nPRIOR ROUND 2 OBJECTIONS TO VERIFY FIXED IN THIS REVISED DIFF:\n"
-                            + "\n".join(_rev_checklist_lines)
-                            if _rev_checklist_lines
-                            else ""
-                        )
-                        _rev_prompt = (
-                            f"You are the independent 2nd-AI Code Reviewer ({_reviewer.upper()}).\n"
-                            f"Inspect the EXACT diff block(s) synthesized by `{_syn_proposer}` against the user request and verified source excerpts.\n\n"
-                            f"USER REQUEST:\n{effective_question}\n\n"
-                            f"VERIFIED SOURCE EXCERPTS:\n{_build_evidence_ctx_for_review()}{_checklist_sec}\n\n"
-                            f"EXACT PROPOSED DIFF(S) & SHA256 FINGERPRINTS:\n"
-                            + "\n\n---\n\n".join(_rev_payload_parts)
-                            + "\n\nIMPORTANT: Tools are DISABLED in this review turn — do NOT emit `[TOOL: ...]` calls. "
-                            "Evaluate the diff directly using the VERIFIED SOURCE EXCERPTS and EXACT PROPOSED DIFF(S) above.\n"
-                            "For EACH file above, reply with ONLY one tag per line:\n"
-                            '`[PATCH_REVIEW file="<filename>" fingerprint="<exact_12_hex_fingerprint>" verdict="CONFIRMED" reason="..."]`\n'
-                            'if exact and bug-free (including prior Round 2 objections resolved), OR `verdict="HOLD"` / `verdict="REJECTED"` with reason if anything is still wrong or unverified.'
-                        )
-                        _rev_res = _dispatch_internal_followup(_reviewer, _rev_prompt)
-                        _rev_txt = (_rev_res.response.text or "") if (_rev_res and _rev_res.succeeded and _rev_res.response) else ""
-                        _parsed_tags = _parse_patch_review_tags(_rev_txt)
-                        for _nf in _needs_rev_files:
-                            _matched = [tg for tg in _parsed_tags if tg["file"] == _nf]
-                            if not _matched and len(_needs_rev_files) == 1:
-                                _matched = [tg for tg in _parsed_tags if not tg["file"]]
-                            if _matched:
-                                for _tg in _matched:
-                                    _syn_extra_reviews.setdefault(_nf, []).append(
-                                        {
-                                            "provider": _reviewer,
-                                            "verdict": _tg["verdict"],
-                                            "fingerprint": _tg["fingerprint"],
-                                            "reason": _tg["reason"],
-                                        }
-                                    )
-                            else:
-                                _syn_extra_reviews.setdefault(_nf, []).append(
-                                    {
-                                        "provider": _reviewer,
-                                        "verdict": "hold",
-                                        "fingerprint": "",
-                                        "reason": _rev_txt.strip()[:220] or "no confirmation returned",
-                                    }
-                                )
-                        syn_verdicts = _evaluate_patch_consensus_by_file(
-                            synthesis.text,
-                            _syn_proposer,
-                            extra_reviews=_syn_extra_reviews,
-                            is_revised_synthesis=_syn_is_revised,
-                        )
+                    # Post-synthesis exact-diff 2nd-AI review + bounded 3-round Consensus Repair loop.
+                    # Explicit `HOLD`/`REJECTED` vetoes on an unchanged diff are NEVER silently overridden.
+                    synthesis.text, syn_verdicts = _run_consensus_review_and_repair(
+                        synthesis.text,
+                        _syn_proposer,
+                        syn_verdicts,
+                        _syn_extra_reviews,
+                        is_revised=_syn_is_revised,
+                        max_repair_rounds=3,
+                    )
 
                     _syn_confirmed_files = {f for f, v in syn_verdicts.items() if v["status"] == "confirmed"}
                     _syn_held_files = {f for f, v in syn_verdicts.items() if v["status"] != "confirmed"}
@@ -6730,7 +7671,20 @@ Instructions:
                         for f in _bp_files
                     ):
                         continue
-                    _peer_verdicts = _evaluate_patch_consensus_by_file(_bp_txt, _bp_name)
+                    _peer_extra_reviews: dict[str, list[dict[str, str]]] = {}
+                    _peer_verdicts = _evaluate_patch_consensus_by_file(
+                        _bp_txt,
+                        _bp_name,
+                        extra_reviews=_peer_extra_reviews,
+                    )
+                    _bp_txt, _peer_verdicts = _run_consensus_review_and_repair(
+                        _bp_txt,
+                        _bp_name,
+                        _peer_verdicts,
+                        _peer_extra_reviews,
+                        is_revised=False,
+                        max_repair_rounds=3,
+                    )
                     _peer_held_files = {f for f, v in _peer_verdicts.items() if v["status"] != "confirmed"}
                     _peer_conf_files = {
                         f
@@ -6803,14 +7757,140 @@ Instructions:
                     for v in active_results.values()
                     if v.succeeded and v.response is not None
                 )
-                _synthesis_paused_for_user = bool(
-                    synthesis and synthesis.text and (
-                        "PAUSED — WAITING FOR USER INPUT" in synthesis.text.upper()
-                        or "[PAUSED" in synthesis.text.upper()
+                _syn_raw_txt = (synthesis.text or "") if synthesis else ""
+                _syn_paused_handoff_excuse = bool(
+                    re.search(
+                        r"(?:no\s+file[- ]?write\s+ability|synthesis\s+handoff|ready\s+to\s+apply\b.{0,80}\bnext\s+live\s+turn)",
+                        _syn_raw_txt,
+                        re.IGNORECASE,
                     )
                 )
+                _synthesis_paused_for_user = bool(
+                    synthesis
+                    and _syn_raw_txt
+                    and not (
+                        _syn_paused_handoff_excuse
+                        or (_saw_structured_patch_blocks and (is_autopatch or explicit_autopatch_requested) and not approval_gated_request)
+                    )
+                    and (
+                        "PAUSED — WAITING FOR USER INPUT" in _syn_raw_txt.upper()
+                        or "[PAUSED" in _syn_raw_txt.upper()
+                    )
+                )
+                _explicit_unverified_hold = bool(
+                    _held_by_consensus_notes
+                    and not rejection_notes
+                    and any(
+                        "changed on disk" in note.lower()
+                        for note in _held_by_consensus_notes
+                    )
+                )
+                _missing_manifest_targets = [
+                    _tf
+                    for _tf in _collect_multi_ai_target_files(
+                        cleaned_q or question,
+                        synthesis.text if (synthesis and synthesis.text) else "",
+                        active_results,
+                        rejection_notes,
+                        _final_held_files,
+                    )
+                    if Path(_tf).name.lower() not in {Path(af).name.lower() for af in applied_files}
+                ]
+                _closed_loop_handled = False
                 if (
                     not approval_gated_request
+                    and not _synthesis_paused_for_user
+                    and succeeded_initial
+                    and (is_autopatch or explicit_autopatch_requested or bool(rejection_notes))
+                    and (
+                        (not applied_files and not _explicit_unverified_hold)
+                        or bool(rejection_notes)
+                        or bool(has_unapplied_r2_tools and not applied_files and not _explicit_unverified_hold)
+                        or (bool(_missing_manifest_targets) and not _explicit_unverified_hold)
+                    )
+                ):
+                    _orig_author = (
+                        getattr(synthesis, "provider_name", "") or ""
+                        if (synthesis and getattr(synthesis, "text", None) and _extract_structured_patch_blocks(synthesis.text))
+                        else (next((b_name for b_name in succeeded_initial), ""))
+                    )
+                    _closed_res = _run_multi_ai_closed_loop_patch_engine(
+                        effective_question=effective_question,
+                        synthesis_text=synthesis.text if (synthesis and synthesis.text) else "",
+                        active_results=active_results,
+                        succeeded_initial=succeeded_initial,
+                        dispatcher=self.dispatcher,
+                        shared_evidence_locker=shared_evidence_locker,
+                        session_context=effective_session_context,
+                        already_applied_files=applied_files,
+                        rejection_notes=rejection_notes,
+                        held_files=_final_held_files,
+                        original_author=_orig_author,
+                        on_phase_status=on_phase_status,
+                        emit_cost_fn=_emit_provider_cost,
+                        health_reg=_health_reg,
+                        cancel_event=cancel_event,
+                        max_review_cycles=4,
+                    )
+                    if _closed_res.get("ran"):
+                        _closed_loop_handled = True
+                        if _closed_res.get("promoted"):
+                            _prom_files = list(_closed_res.get("promoted_files") or [])
+                            _prom_low = {Path(pf).name.lower() for pf in _prom_files}
+                            for _pf in _prom_files:
+                                if _pf not in applied_files:
+                                    applied_files.append(_pf)
+                            _prom_sum = str(_closed_res.get("summary") or "")
+                            autopatch_summary = (
+                                f"{autopatch_summary}; {_prom_sum}".strip("; ")
+                                if autopatch_summary
+                                else _prom_sum
+                            )
+                            rejection_notes.clear()
+                            _final_held_files[:] = [
+                                hf for hf in _final_held_files if Path(hf).name.lower() not in _prom_low
+                            ]
+                            if not _final_held_files:
+                                _held_by_consensus_notes.clear()
+                            if synthesis and synthesis.text:
+                                _kept_lines = []
+                                for _ln in synthesis.text.splitlines():
+                                    _low_ln = _ln.strip().lower()
+                                    if (
+                                        "autopatch rejected" in _low_ln
+                                        or "autopatch error" in _low_ln
+                                        or (
+                                            "2-ai patch consensus gate" in _low_ln
+                                            and (not _final_held_files or any(pf in _low_ln for pf in _prom_low))
+                                        )
+                                    ):
+                                        continue
+                                    _kept_lines.append(_ln)
+                                synthesis.text = "\n".join(_kept_lines).strip()
+                                synthesis.text += (
+                                    f"\n\n---\n✓ **Multi-AI Verified & Promoted ({', '.join(_prom_files)})**: {_prom_sum}"
+                                )
+                            else:
+                                synthesis = SynthesisResult(
+                                    text=f"✓ **Multi-AI Verified & Promoted ({', '.join(_prom_files)})**: {_prom_sum}",
+                                    provider_name="palace",
+                                    contributors=tuple(succeeded_initial),
+                                )
+                        else:
+                            for _rn in _closed_res.get("rejection_notes") or []:
+                                if _rn not in rejection_notes:
+                                    rejection_notes.append(_rn)
+                            for _hf in _closed_res.get("held_files") or []:
+                                if _hf not in _final_held_files:
+                                    _final_held_files.append(_hf)
+                            for _hn in _closed_res.get("hold_notes") or []:
+                                _append_unique_hold_note(_hn)
+                                if synthesis and synthesis.text and _hn not in synthesis.text:
+                                    synthesis.text = f"{synthesis.text}\n\n---\n{_hn}".strip()
+
+                if (
+                    not _closed_loop_handled
+                    and not approval_gated_request
                     and not _synthesis_paused_for_user
                     and not _held_by_consensus_notes
                     and (not applied_files or rejection_notes or has_unapplied_r2_tools)
@@ -7010,7 +8090,8 @@ Instructions:
                 # iterate file-by-file into STAGING_DIR with targeted ±30-line mismatch retries, verify py_compile across
                 # the complete staged set, run 2-AI consensus on the unified diff, then atomically promote to LIVE_DIR.
                 if (
-                    not approval_gated_request
+                    not _closed_loop_handled
+                    and not approval_gated_request
                     and not _synthesis_paused_for_user
                     and (is_autopatch or explicit_autopatch_requested)
                     and succeeded_initial
@@ -7022,7 +8103,7 @@ Instructions:
                             promote_staged_files_to_live as _promote_mf_live,
                             strip_unclosed_idle_patch_blocks as _strip_unclosed_mf,
                         )
-                        _mf_manifest = _extract_mf_files(effective_question)
+                        _mf_manifest = _extract_mf_files(cleaned_q or question)
                         if synthesis and synthesis.text and "[IDLE_PATCH" in synthesis.text.upper():
                             _, _trunc_mf = _strip_unclosed_mf(synthesis.text)
                             for _tf in _trunc_mf:

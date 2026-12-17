@@ -25,6 +25,41 @@ _EXEC_IMAGE_TAG_ANY_ATTR_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
+_DSML_BLOCK_RE = re.compile(
+    r"<｜DSML｜([A-Za-z0-9_]+)[^>]*>[\s\S]*?(?:</｜DSML｜\1\s*>|<｜DSML｜/\1\s*>)",
+    re.IGNORECASE,
+)
+_XML_TOOL_BLOCK_RE = re.compile(
+    r"<(tool_call|tool_calls|function_calls|function_call|invoke)\b[^>]*>[\s\S]*?</\1\s*>",
+    re.IGNORECASE,
+)
+_DSML_TAG_RE = re.compile(r"</?｜DSML｜[^>]*>", re.IGNORECASE)
+_XML_TOOL_TAG_RE = re.compile(
+    r"</?(?:tool_call|tool_calls|function_calls|function_call|invoke)\b[^>]*>",
+    re.IGNORECASE,
+)
+_RAW_TOOL_MARKUP_PRESENT_RE = re.compile(
+    r"<｜DSML｜|</｜DSML｜|<(?:tool_call|tool_calls|function_calls|function_call|invoke)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_raw_tool_markup(text: str) -> str:
+    """Remove raw DSML and XML tool-call markup from model output."""
+    cleaned = str(text or "")
+    cleaned = _DSML_BLOCK_RE.sub("", cleaned)
+    cleaned = _XML_TOOL_BLOCK_RE.sub("", cleaned)
+    cleaned = _DSML_TAG_RE.sub("", cleaned)
+    cleaned = _XML_TOOL_TAG_RE.sub("", cleaned)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
+def _is_raw_tool_markup_only(text: str) -> bool:
+    """Return True when text contains tool markup and nothing remains after stripping."""
+    raw = str(text or "")
+    return bool(_RAW_TOOL_MARKUP_PRESENT_RE.search(raw)) and not _strip_raw_tool_markup(raw).strip()
+
+
 _MAX_REPLACEMENTS = 2
 _HARD_CEILING_SEC = 1800.0
 
@@ -318,15 +353,13 @@ class PalaceSynthesizer:
         on_draft_chunk: Callable[[str], None] | None = None,
         active_handle_callback: Callable[[Any], None] | None = None,
     ) -> SynthesisResult:
-        successful = [
-            (name, result.response.text)
-            for name, result in provider_results.items()
-            if (
-                result.succeeded
-                and result.response is not None
-                and (result.response.text or "").strip()
-            )
-        ]
+        successful = []
+        for name, result in provider_results.items():
+            if not result.succeeded or result.response is None:
+                continue
+            cleaned_text = _strip_raw_tool_markup(result.response.text or "")
+            if cleaned_text.strip():
+                successful.append((name, cleaned_text))
         contributors = tuple(name for name, _ in successful)
         if not successful:
             return SynthesisResult(
@@ -418,6 +451,8 @@ COUNCIL AI RESPONSES:
 {responses}
 
 Create one strong final answer for the user.
+
+You have NO filesystem or code tools during synthesis; never emit XML/DSML tool calls — write your final answer in plain Markdown only.
 
 Rules:
 - Voice & Rapport: Speak directly in first-person conversational prose like a knowledgeable friend and collaborator — do NOT narrate agent consensus as committee minutes ("The council agrees...") unless the user specifically asked how agents voted. Never open with sycophantic or robotic filler ("Great question!", "Certainly!", "As an AI...", "Absolutely!").
@@ -620,10 +655,17 @@ Rules:
                     legacy_prompt, call_kw = _prepare_call(generate, send_prompt, history)
                     mark_called()
                     response = generate(legacy_prompt, **call_kw)
-                    add_usage(record, _usage(response, {}, prompt, response.text or ""))
+                    raw_text = response.text or ""
+                    text = _strip_raw_tool_markup(raw_text)
+                    add_usage(record, _usage(response, {}, prompt, raw_text))
                     model = str(getattr(response, "model", "") or getattr(candidate.provider, "model", "") or "")
+                    if not text.strip():
+                        last_error = "Synthesis candidate returned no answer after removing raw tool markup."
+                        record.update(model=model, status="failed", error=last_error)
+                        emit("attempt_failed", **record)
+                        continue
                     record.update(model=model, status="completed" if not stopped() else "cancelled")
-                    return result(response.text, candidate=candidate, model=model, provenance=(attempt_id,))
+                    return result(text, candidate=candidate, model=model, provenance=(attempt_id,))
                 except Exception as exc:
                     cost_complete = False
                     last_error = str(exc)
@@ -648,7 +690,8 @@ Rules:
                 )
             except Exception as exc:
                 failure = exc
-            visible = (getattr(outcome, "text", "") or "")
+            raw_visible = getattr(outcome, "text", "") or ""
+            visible = _strip_raw_tool_markup(raw_visible)
             if outcome is not None:
                 usage = getattr(outcome, "usage", None) or {}
                 add_usage(record, _usage(outcome, usage, send_prompt, visible))
@@ -664,6 +707,12 @@ Rules:
                 record.update(status="cancelled")
                 remember_draft(record, outcome, "operator_stop")
                 break
+
+            if outcome is not None and _completed(outcome) and raw_visible.strip() and not visible.strip():
+                last_error = "Synthesis candidate returned only raw tool markup."
+                record.update(status="failed", error=last_error)
+                emit("attempt_failed", **record)
+                continue
 
             if outcome is not None and _completed(outcome) and visible.strip():
                 registry.record_success(candidate.route)

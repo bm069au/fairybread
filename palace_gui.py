@@ -1021,10 +1021,19 @@ class BackdropPanelWidget(QFrame):
         border_hex: str,
         washout_pct: int = 90,
     ) -> None:
-        self._source_img = source_img if (source_img is not None and not source_img.isNull()) else None
-        self._base_hex = str(base_hex or '#11161d')
-        self._border_hex = str(border_hex or '#21262d')
-        self._washout_pct = max(0, min(95, int(washout_pct if washout_pct is not None else 42)))
+        src = source_img if (source_img is not None and not source_img.isNull()) else None
+        b_hex = str(base_hex or '#11161d')
+        bdr_hex = str(border_hex or '#21262d')
+        w_pct = max(0, min(95, int(washout_pct if washout_pct is not None else 42)))
+        source_cache_key = id(src) if src is not None else 0
+        input_key = (source_cache_key, b_hex, bdr_hex, w_pct)
+        if getattr(self, '_washed_input_key', None) == input_key and getattr(self, '_source_img', None) is src:
+            return
+        self._source_img = src
+        self._base_hex = b_hex
+        self._border_hex = bdr_hex
+        self._washout_pct = w_pct
+        self._washed_input_key = input_key
         self._cached_pix = None
         self._cached_key = None
         self.update()
@@ -1231,9 +1240,9 @@ class ChatBrowser(QTextBrowser):
         self.sprinkles_enabled = bool(theme_dict.get('sprinkles', False))
         self._work_dim_hex = str(theme_dict.get('bg_main', '#0d1117'))
         try:
-            self._work_dim_pct = max(0, min(95, int(theme_dict.get('work_area_dim', 22))))
+            self._work_dim_pct = max(0, min(95, int(theme_dict.get('work_area_dim', 85))))
         except (TypeError, ValueError):
-            self._work_dim_pct = 22
+            self._work_dim_pct = 85
         try:
             self._work_dim_rad = max(0, min(24, int(theme_dict.get('chat_radius', 10))))
         except (TypeError, ValueError):
@@ -7537,28 +7546,38 @@ class ManageAIsDialog(QDialog):
 
         self.theme_combo = QComboBox()
         self.theme_combo.setToolTip('Select color palette and window styling across Fairybread')
-        avail_themes = list_available_themes()
-        cur_theme = str(ui_cfg.get('theme', 'dark') or 'dark').strip().lower()
-        if cur_theme == 'fairybread':
-            cur_theme = 'dark'
-        pinned_themes, remaining_themes = order_themes_with_recent(
-            avail_themes,
-            cur_theme,
-            ui_cfg.get('recent_themes'),
-            max_recent=3,
-        )
-        for tid, tname in pinned_themes:
-            self.theme_combo.addItem(make_theme_swatch_icon(tid), tname, tid)
-        if pinned_themes and remaining_themes:
-            self.theme_combo.insertSeparator(self.theme_combo.count())
-        for tid, tname in remaining_themes:
-            self.theme_combo.addItem(make_theme_swatch_icon(tid), tname, tid)
         self.theme_combo.setMaxVisibleItems(12)
         if self.theme_combo.view() is not None:
             self.theme_combo.view().setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        t_idx = self.theme_combo.findData(cur_theme)
-        if t_idx >= 0:
-            self.theme_combo.setCurrentIndex(t_idx)
+
+        def _repopulate_theme_combo(selected_tid: str):
+            self.theme_combo.blockSignals(True)
+            try:
+                self.theme_combo.clear()
+                avail_themes = list_available_themes()
+                pinned_themes, remaining_themes = order_themes_with_recent(
+                    avail_themes,
+                    selected_tid,
+                    ui_cfg.get('recent_themes'),
+                    max_recent=3,
+                )
+                for tid, tname in pinned_themes:
+                    self.theme_combo.addItem(make_theme_swatch_icon(tid), tname, tid)
+                if pinned_themes and remaining_themes:
+                    self.theme_combo.insertSeparator(self.theme_combo.count())
+                for tid, tname in remaining_themes:
+                    self.theme_combo.addItem(make_theme_swatch_icon(tid), tname, tid)
+                idx = self.theme_combo.findData(selected_tid)
+                if idx >= 0:
+                    self.theme_combo.setCurrentIndex(idx)
+            finally:
+                self.theme_combo.blockSignals(False)
+
+        self._repopulate_theme_combo = _repopulate_theme_combo
+        cur_theme = str(ui_cfg.get('theme', 'dark') or 'dark').strip().lower()
+        if cur_theme == 'fairybread':
+            cur_theme = 'dark'
+        _repopulate_theme_combo(cur_theme)
         self.theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
         badge_form.addRow('Application Theme:', self.theme_combo)
 
@@ -7610,7 +7629,7 @@ class ManageAIsDialog(QDialog):
         work_dim_row.setSpacing(6)
         self.theme_work_dim_slider = QSlider(Qt.Orientation.Horizontal)
         self.theme_work_dim_slider.setRange(0, 95)
-        self.theme_work_dim_slider.setValue(int(_cur_t_dict.get('work_area_dim', 22)))
+        self.theme_work_dim_slider.setValue(int(_cur_t_dict.get('work_area_dim', 85)))
         self.theme_work_dim_slider.setToolTip('Dims the inside of the main conversation box (saved in this theme).')
         self.theme_work_dim_lbl = QLabel(f"{self.theme_work_dim_slider.value()}%")
         self.theme_work_dim_lbl.setFixedWidth(36)
@@ -7623,7 +7642,7 @@ class ManageAIsDialog(QDialog):
         info_dim_row.setSpacing(6)
         self.theme_info_dim_slider = QSlider(Qt.Orientation.Horizontal)
         self.theme_info_dim_slider.setRange(0, 95)
-        self.theme_info_dim_slider.setValue(int(_cur_t_dict.get('info_area_dim', 42)))
+        self.theme_info_dim_slider.setValue(int(_cur_t_dict.get('info_area_dim', 70)))
         self.theme_info_dim_slider.setToolTip('Dims the surround frame around the discussion box (header, margins, bottom bar).')
         self.theme_info_dim_lbl = QLabel(f"{self.theme_info_dim_slider.value()}%")
         self.theme_info_dim_lbl.setFixedWidth(36)
@@ -7636,7 +7655,7 @@ class ManageAIsDialog(QDialog):
         side_dim_row.setSpacing(6)
         self.theme_side_dim_slider = QSlider(Qt.Orientation.Horizontal)
         self.theme_side_dim_slider.setRange(0, 95)
-        self.theme_side_dim_slider.setValue(int(_cur_t_dict.get('sidebar_dim', _cur_t_dict.get('info_area_dim', 42))))
+        self.theme_side_dim_slider.setValue(int(_cur_t_dict.get('sidebar_dim', 75)))
         self.theme_side_dim_slider.setToolTip('Dims the left sidebar column independently (saved in this theme).')
         self.theme_side_dim_lbl = QLabel(f"{self.theme_side_dim_slider.value()}%")
         self.theme_side_dim_lbl.setFixedWidth(36)
@@ -7708,7 +7727,10 @@ class ManageAIsDialog(QDialog):
 
         self._bg_washout_timer = QTimer(self)
         self._bg_washout_timer.setSingleShot(True)
-        self._bg_washout_timer.setInterval(120)
+        self._bg_washout_timer.setInterval(40)
+        self._dim_persist_timer = QTimer(self)
+        self._dim_persist_timer.setSingleShot(True)
+        self._dim_persist_timer.setInterval(400)
 
         def _sync_theme_controls_from_dict(tid_sync: str):
             td = load_theme_dict(tid_sync)
@@ -7725,11 +7747,11 @@ class ManageAIsDialog(QDialog):
                 _w.blockSignals(True)
             try:
                 self.theme_disable_pic_chk.setChecked(bool(td.get('disable_backdrop', False)))
-                self.theme_work_dim_slider.setValue(int(td.get('work_area_dim', 22)))
+                self.theme_work_dim_slider.setValue(int(td.get('work_area_dim', 85)))
                 self.theme_work_dim_lbl.setText(f"{self.theme_work_dim_slider.value()}%")
-                self.theme_info_dim_slider.setValue(int(td.get('info_area_dim', 42)))
+                self.theme_info_dim_slider.setValue(int(td.get('info_area_dim', 70)))
                 self.theme_info_dim_lbl.setText(f"{self.theme_info_dim_slider.value()}%")
-                self.theme_side_dim_slider.setValue(int(td.get('sidebar_dim', td.get('info_area_dim', 42))))
+                self.theme_side_dim_slider.setValue(int(td.get('sidebar_dim', td.get('info_area_dim', 75))))
                 self.theme_side_dim_lbl.setText(f"{self.theme_side_dim_slider.value()}%")
                 _ci = self.theme_comp_shape_combo.findData(str(td.get('composer_shape') or 'rounded'))
                 if _ci >= 0:
@@ -7756,6 +7778,7 @@ class ManageAIsDialog(QDialog):
 
         def _preview_backdrop_live(*_args):
             self._bg_washout_timer.stop()
+            self._dim_persist_timer.stop()
             self.theme_work_dim_lbl.setText(f"{self.theme_work_dim_slider.value()}%")
             self.theme_info_dim_lbl.setText(f"{self.theme_info_dim_slider.value()}%")
             self.theme_side_dim_lbl.setText(f"{self.theme_side_dim_slider.value()}%")
@@ -7790,6 +7813,19 @@ class ManageAIsDialog(QDialog):
             if parent is not None and hasattr(parent, 'apply_theme'):
                 parent.apply_theme(tid_now, render_chat=False)
 
+        def _preview_dim_fast():
+            if not getattr(self, '_init_complete', False):
+                return
+            tid_now = str(self.theme_combo.currentData() or 'dark').strip().lower()
+            parent = self.parent()
+            if parent is not None and hasattr(parent, 'preview_dimming_live'):
+                parent.preview_dimming_live(
+                    tid_now,
+                    int(self.theme_work_dim_slider.value()),
+                    int(self.theme_info_dim_slider.value()),
+                    int(self.theme_side_dim_slider.value()),
+                )
+
         def _browse_bg_picture():
             from palace_theme import get_generated_images_dir
             start_dir = str(get_generated_images_dir())
@@ -7820,12 +7856,16 @@ class ManageAIsDialog(QDialog):
             self.theme_side_dim_lbl.setText(f"{self.theme_side_dim_slider.value()}%")
             if getattr(self, '_init_complete', False):
                 self._bg_washout_timer.start()
+                self._dim_persist_timer.start()
 
         def _flush_washout_preview():
-            if self._bg_washout_timer.isActive():
+            self._bg_washout_timer.stop()
+            self._dim_persist_timer.stop()
+            if getattr(self, '_init_complete', False):
                 _preview_backdrop_live()
 
-        self._bg_washout_timer.timeout.connect(_preview_backdrop_live)
+        self._bg_washout_timer.timeout.connect(_preview_dim_fast)
+        self._dim_persist_timer.timeout.connect(_preview_backdrop_live)
         bg_browse_btn.clicked.connect(_browse_bg_picture)
         bg_clear_btn.clicked.connect(_clear_bg_picture)
         self.bg_source_combo.currentIndexChanged.connect(_preview_backdrop_live)
@@ -7849,7 +7889,11 @@ class ManageAIsDialog(QDialog):
         def _import_from_opts():
             parent = self.parent()
             if parent is not None and hasattr(parent, 'import_custom_theme_file'):
-                parent.import_custom_theme_file()
+                new_tid = parent.import_custom_theme_file()
+                if new_tid:
+                    self._repopulate_theme_combo(new_tid)
+                    self._sync_theme_controls_from_dict(new_tid)
+                    self._apply_libreoffice_dialog_theme(new_tid)
 
         import_skin_btn.clicked.connect(_import_from_opts)
         open_themes_btn = QPushButton('📂 Themes Folder…')
@@ -13588,6 +13632,7 @@ class PalaceWindow(QMainWindow):
             'QPushButton:checked { background: #0f2930; color: #06b6d4; border: 1px solid #06b6d4; }'
         )
         self.palace_code_btn.toggled.connect(self._on_palace_code_btn_toggled)
+        self.palace_code_btn.hide()
         controls.addWidget(self.palace_code_btn)
 
         self.propose_self_patch_btn = QPushButton('🛠')
@@ -13676,6 +13721,21 @@ class PalaceWindow(QMainWindow):
         )
         self.draft_mode_btn.clicked.connect(self._cycle_draft_mode_override)
         controls.addWidget(self.draft_mode_btn)
+
+        self.picture_studio_btn = QPushButton('🎨 Studio')
+        self.picture_studio_btn.setObjectName('pictureStudioButton')
+        self.picture_studio_btn.setFixedSize(76, 22)
+        self.picture_studio_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.picture_studio_btn.setToolTip(
+            'Open 🎨 Picture Studio — create, edit, retouch and upscale pictures with layered undo/redo history'
+        )
+        self.picture_studio_btn.setStyleSheet(
+            'QPushButton { background: #161b22; color: #c9d1d9; border: 1px solid #262c3a; '
+            'padding: 1px 4px; border-radius: 5px; font-size: 10.5px; font-weight: 600; } '
+            'QPushButton:hover { color: #38bdf8; border-color: #38bdf8; }'
+        )
+        self.picture_studio_btn.clicked.connect(lambda: self.open_picture_studio())
+        controls.addWidget(self.picture_studio_btn)
 
         # Purple 2-Round Peer Deliberation pill retired from the toolbar. The widget object is still
         # created (hidden) so internal references (tooltip, toggles, chip sync) never AttributeError.
@@ -14890,6 +14950,10 @@ class PalaceWindow(QMainWindow):
         snap_act.setToolTip('Take a local PNG snapshot of the Fairybread window')
         snap_act.triggered.connect(self.capture_and_insert_ui_snapshot)
         view_menu.addAction(snap_act)
+        view_studio_act = QAction('🎨 Picture Studio…', self)
+        view_studio_act.setToolTip('Open the floating Picture Studio workspace (Create & Edit modes)')
+        view_studio_act.triggered.connect(lambda: self.open_picture_studio())
+        view_menu.addAction(view_studio_act)
 
         # 4. Voice Modes menu
         self.audio_menu = menubar.addMenu('Voice Modes')
@@ -14921,6 +14985,10 @@ class PalaceWindow(QMainWindow):
         wizard_act.triggered.connect(lambda: self.open_setup_wizard(initial_page=0))
         tools_menu.addAction(wizard_act)
         tools_menu.addSeparator()
+        tools_studio_act = QAction('🎨 Picture Studio…', self)
+        tools_studio_act.setToolTip('Open the floating Picture Studio workspace (Create & Edit modes)')
+        tools_studio_act.triggered.connect(lambda: self.open_picture_studio())
+        tools_menu.addAction(tools_studio_act)
         open_options_act = QAction('Options…\tAlt+F12', self)
         open_options_act.setShortcut(QKeySequence('Alt+F12'))
         open_options_act.setToolTip('Open Options — Fairybread (Alt+F12)')
@@ -14955,9 +15023,9 @@ class PalaceWindow(QMainWindow):
         web_act.setToolTip('Visit fairybread.me in your web browser')
         web_act.triggered.connect(lambda: webbrowser.open('https://fairybread.me'))
         help_menu.addAction(web_act)
-        irc_act = QAction('💬 Live IRC Support (#Fairybread on Rizon) ↗', self)
-        irc_act.setToolTip('Join #Fairybread on Rizon IRC (irc.rizon.net:+6697 or Rizon Webchat) for live community & creator support')
-        irc_act.triggered.connect(lambda: webbrowser.open('https://qchat.rizon.net/?channels=Fairybread'))
+        irc_act = QAction('💬 Fairybread Live Support (#Fairybread IRC)', self)
+        irc_act.setToolTip('Open the built-in Fairybread Live Support portal (#Fairybread on Rizon TLS)')
+        irc_act.triggered.connect(self.open_live_support_irc_window)
         help_menu.addAction(irc_act)
         upd_label = 'Refresh Model Catalog & Rates…' if store_packaged else 'Check for Updates…'
         check_updates_act = QAction(upd_label, self)
@@ -15439,6 +15507,8 @@ class PalaceWindow(QMainWindow):
             self.show_notice(f'⚠ Could not install skin: {msg}')
             return False
         self._switch_theme_and_persist(skin_id)
+        self._rebuild_theme_menu()
+        self._last_imported_theme_id = skin_id
         prev_id = str(getattr(self, '_previous_theme_id', '') or '').strip()
         rev_hint = f' — use View → Theme → ↩ Revert to switch back' if prev_id else ''
         self.show_notice(f'🎨 {msg}{rev_hint}')
@@ -15482,7 +15552,7 @@ class PalaceWindow(QMainWindow):
         lay.addWidget(close_btn)
         dlg.exec()
 
-    def import_custom_theme_file(self):
+    def import_custom_theme_file(self) -> str:
         path_str, _ = QFileDialog.getOpenFileName(
             self,
             'Import Fairybread Skin or Theme (.fbskin, .json)',
@@ -15490,25 +15560,30 @@ class PalaceWindow(QMainWindow):
             'Fairybread Skins & Themes (*.fbskin *.json);;Fairybread Skin (*.fbskin);;Theme JSON (*.json)',
         )
         if not path_str:
-            return
+            return ''
         src = Path(path_str)
         if src.suffix.lower() == '.fbskin':
-            self.install_and_activate_fbskin(path_str)
-            return
+            if self.install_and_activate_fbskin(path_str):
+                return str(getattr(self, '_last_imported_theme_id', '') or '')
+            return ''
         try:
             data = json.loads(src.read_text(encoding='utf-8'))
             if not isinstance(data, dict) or 'bg_main' not in data:
                 self.show_notice('Invalid theme file: expected a JSON dictionary containing "bg_main".')
-                return
+                return ''
             slug = re.sub(r'[^a-z0-9_]+', '_', str(data.get('id') or src.stem).lower()).strip('_') or 'custom_theme'
             data['id'] = slug
             dest = get_themes_dir() / f'{slug}.json'
-            dest.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+            tmp = dest.with_suffix('.json.tmp')
+            tmp.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+            tmp.replace(dest)
             self._rebuild_theme_menu()
             self._switch_theme_and_persist(slug)
             self.show_notice(f'✓ Imported and activated theme: {data.get("name", slug)}')
+            return slug
         except Exception as exc:
             self.show_notice(f'Could not import theme: {exc}')
+            return ''
 
     def _forward_chat_paste_to_composer(self):
         if hasattr(self, 'composer') and self.composer is not None:
@@ -15643,6 +15718,32 @@ class PalaceWindow(QMainWindow):
         v.addLayout(bottom_row)
         dlg.exec()
 
+    def open_live_support_irc_window(self):
+        win = getattr(self, '_live_support_window', None)
+        if win is not None:
+            try:
+                if win.isMinimized():
+                    win.showNormal()
+                else:
+                    win.show()
+                win.raise_()
+                win.activateWindow()
+                return win
+            except RuntimeError:
+                self._live_support_window = None
+
+        try:
+            from service_connectors import LiveSupportWindow
+            win = LiveSupportWindow()
+            self._live_support_window = win
+            win.show()
+            win.raise_()
+            win.activateWindow()
+            return win
+        except Exception as err:
+            self.show_notice(f'Failed to open Live Support window: {err}')
+            return None
+
     def show_user_guide_dialog(self, parent_widget: QWidget | None = None):
         guide_path = get_resource_path('USER_GUIDE.md')
         md_text = (
@@ -15660,8 +15761,12 @@ class PalaceWindow(QMainWindow):
         browser = QTextBrowser(dlg)
         browser.setOpenExternalLinks(True)
         browser.setStyleSheet(
-            'background:#131720; color:#e6edf3; border:1px solid #262c3a; '
-            'border-radius:8px; padding:14px; font-size:13px;'
+            'QTextBrowser { background:#131720; color:#e6edf3; border:1px solid #262c3a; '
+            'border-radius:8px; padding:14px; font-size:13px; } '
+            'QScrollBar:vertical { background:#0d1117; width:12px; margin:2px; border-radius:6px; } '
+            'QScrollBar::handle:vertical { background:#3b4658; min-height:28px; border-radius:5px; } '
+            'QScrollBar::handle:vertical:hover { background:#58a6ff; } '
+            'QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0px; background:none; border:none; }'
         )
         browser.setMarkdown(md_text)
         v.addWidget(browser, 1)
@@ -15694,8 +15799,12 @@ class PalaceWindow(QMainWindow):
         browser = QTextBrowser(dlg)
         browser.setOpenExternalLinks(True)
         browser.setStyleSheet(
-            'background:#131720; color:#e6edf3; border:1px solid #262c3a; '
-            'border-radius:8px; padding:14px; font-size:13px;'
+            'QTextBrowser { background:#131720; color:#e6edf3; border:1px solid #262c3a; '
+            'border-radius:8px; padding:14px; font-size:13px; } '
+            'QScrollBar:vertical { background:#0d1117; width:12px; margin:2px; border-radius:6px; } '
+            'QScrollBar::handle:vertical { background:#3b4658; min-height:28px; border-radius:5px; } '
+            'QScrollBar::handle:vertical:hover { background:#58a6ff; } '
+            'QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0px; background:none; border:none; }'
         )
         browser.setMarkdown(md_text)
         v.addWidget(browser, 1)
@@ -15904,7 +16013,7 @@ class PalaceWindow(QMainWindow):
             'Free for personal use &amp; small teams (up to 2 seats); no redistribution, competing forks, or rebranding without written permission. '
             'For businesses/companies using more than 2 seats, a negotiable corporate license applies.</p>'
             '<p style="color:#8b949e; font-size:11.5px;">UI powered by Qt for Python (PySide6, dynamically linked under LGPL v3).</p>'
-            '<p><b>Live Community &amp; Support IRC:</b> <a href="https://qchat.rizon.net/?channels=Fairybread"><b>#Fairybread</b> on Rizon IRC</a> (<code>irc.rizon.net</code> / SSL <code>+6697</code>)</p>'
+            '<p><b>Live Community &amp; Support:</b> Built-in <b>Fairybread Live Support Portal</b> on <b>#Fairybread</b> (<code>irc.rizon.net:+6697</code> TLS)</p>'
             '<p>Contact &amp; Corporate Licensing: <a href="mailto:bm069au@gmail.com">bm069au@gmail.com</a></p>',
             dlg,
         )
@@ -15930,8 +16039,8 @@ class PalaceWindow(QMainWindow):
 
         irc_btn = QPushButton('💬 #Fairybread IRC', dlg)
         irc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        irc_btn.setToolTip('Join #Fairybread on Rizon IRC (irc.rizon.net:+6697) for live support')
-        irc_btn.clicked.connect(lambda: webbrowser.open('https://qchat.rizon.net/?channels=Fairybread'))
+        irc_btn.setToolTip('Open the built-in Fairybread Live Support portal (#Fairybread on Rizon TLS)')
+        irc_btn.clicked.connect(self.open_live_support_irc_window)
         btn_row.addWidget(irc_btn)
 
         contact_btn = QPushButton('Contact / Corporate License', dlg)
@@ -20462,11 +20571,11 @@ class PalaceWindow(QMainWindow):
                 root_canvas.set_washed_backdrop(src_img, base_hex=bg_main, border_hex=border, washout_pct=0)
                 raw_info_dim = t_dict.get('info_area_dim')
                 if raw_info_dim is None:
-                    raw_info_dim = t_dict.get('frame_washout', 42)
+                    raw_info_dim = t_dict.get('frame_washout', 70)
                 try:
                     info_dim = max(0, min(95, int(raw_info_dim)))
                 except (TypeError, ValueError):
-                    info_dim = 42
+                    info_dim = 70
                 try:
                     chat_rad = max(0, min(24, int(t_dict.get('chat_radius', 10))))
                 except (TypeError, ValueError):
@@ -20496,6 +20605,8 @@ class PalaceWindow(QMainWindow):
         if hasattr(self, 'chat') and isinstance(self.chat, ChatBrowser) and not full_canvas_on:
             self.chat.set_washed_backdrop(src_img if want_chat else None, base_hex=bg_main, washout_pct=washout)
 
+        if hasattr(self, 'chat') and isinstance(self.chat, ChatBrowser):
+            self.chat.setStyleSheet('')
         side_w = getattr(self, 'sidebar_widget', None)
         if isinstance(side_w, BackdropPanelWidget):
             side_w.set_washed_backdrop(
@@ -20533,6 +20644,30 @@ class PalaceWindow(QMainWindow):
                     lw.viewport().setAutoFillBackground(False)
             else:
                 mem_w.setStyleSheet('')
+
+    def preview_dimming_live(self, theme_id: str, work_dim: int, info_dim: int, side_dim: int) -> None:
+        """Preview dim sliders using only leaf-widget styles; do not rebuild or persist the theme."""
+        from palace_theme import build_live_dim_widget_rules, load_theme_dict
+
+        sidebar_qss, chat_qss, bg_main, chat_rad = build_live_dim_widget_rules(
+            theme_id, work_dim, side_dim
+        )
+        theme = load_theme_dict(theme_id)
+        chat_panel = getattr(self, 'chat_panel', None)
+        if not bool(theme.get('disable_backdrop', False)) and chat_panel is not None:
+            chat_panel.set_surround_dim(
+                True,
+                bg_main,
+                info_dim,
+                chat_widget=getattr(self, 'chat', None),
+                chat_radius=chat_rad,
+            )
+        sidebar_widget = getattr(self, 'sidebar_widget', None)
+        if sidebar_widget is not None:
+            sidebar_widget.setStyleSheet(sidebar_qss)
+        chat_widget = getattr(self, 'chat', None)
+        if chat_widget is not None:
+            chat_widget.setStyleSheet(chat_qss)
 
     def apply_theme(self, theme_id: str, render_chat: bool = True):
         self.active_theme = str(theme_id or 'dark')
@@ -25150,6 +25285,10 @@ class PalaceWindow(QMainWindow):
                 f'/fullrender I like "{draft_title}"! Please render the finished full-resolution master (size: 16:9 HD / Facebook Banner / Square HD).'
             )
             self.composer.setFocus()
+        elif raw.startswith('edit-studio-img:'):
+            img_path = urllib.parse.unquote(raw.split('edit-studio-img:', 1)[1])
+            if img_path:
+                self.open_picture_studio(image_path=img_path, mode='edit')
         elif raw.startswith('tweak-img:'):
             img_path = urllib.parse.unquote(raw.split('tweak-img:', 1)[1])
             if img_path and Path(img_path).is_file():
@@ -25332,11 +25471,94 @@ class PalaceWindow(QMainWindow):
         ext_btn = QPushButton('Open in Windows Photo Viewer ↗')
         ext_btn.clicked.connect(lambda: os.startfile(str(path_obj)) if hasattr(os, 'startfile') else None)
         btn_row.addWidget(ext_btn)
+        studio_btn = QPushButton('🎨 Edit in Picture Studio')
+
+        def _edit_in_studio(_dlg=dlg, _path=str(path_obj)):
+            try:
+                _dlg.accept()
+            except Exception:
+                pass
+            self.open_picture_studio(image_path=_path, mode='edit')
+
+        studio_btn.clicked.connect(_edit_in_studio)
+        btn_row.addWidget(studio_btn)
         close_btn = QPushButton('Close')
         close_btn.clicked.connect(dlg.accept)
         btn_row.addWidget(close_btn)
         lay.addLayout(btn_row)
         dlg.exec()
+
+    def open_picture_studio(self, image_path: str = '', mode: str = ''):
+        """Open the floating Picture Studio window, lazily creating it on first use."""
+        try:
+            from palace_theme import PictureStudioWindow
+        except Exception as exc:
+            self.show_notice(f'Picture Studio is unavailable: {exc}')
+            return None
+        win = getattr(self, '_picture_studio_window', None)
+        if win is None:
+            try:
+                win = PictureStudioWindow(
+                    main_window=self,
+                    on_send_to_chat=lambda p: (
+                        self.add_files([str(p)]),
+                        self.show_notice(f'Added {Path(str(p)).name} to chat attachments'),
+                    ),
+                )
+            except Exception as exc:
+                self.show_notice(f'Could not open Picture Studio: {exc}')
+                return None
+            self._picture_studio_window = win
+        explicit_path = str(image_path or '').strip()
+        target = explicit_path or str(getattr(self, '_last_studio_image_path', '') or '').strip()
+        mode_norm = str(mode or '').strip().lower()
+        want_edit = (mode_norm == 'edit') or (not explicit_path and mode_norm != 'create')
+        try:
+            win.show()
+            win.raise_()
+            win.activateWindow()
+        except Exception:
+            pass
+        if target and Path(target).is_file():
+            try:
+                win.load_image_path(target, auto_switch_edit=want_edit)
+            except TypeError:
+                try:
+                    win.load_image_path(target)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+            try:
+                if want_edit:
+                    win.set_mode('edit')
+            except Exception:
+                pass
+            self._last_studio_image_path = target
+        return win
+
+    def _notify_picture_studio_new_image(self, img_path: str):
+        """Remember a freshly generated image and silently feed it into Studio if it is open."""
+        p = str(img_path or '').strip()
+        if not p:
+            return
+        self._last_studio_image_path = p
+        win = getattr(self, '_picture_studio_window', None)
+        if win is None:
+            return
+        try:
+            win.load_image_path(p, auto_switch_edit=True)
+        except TypeError:
+            try:
+                win.load_image_path(p)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        try:
+            win.set_mode('edit')
+        except Exception:
+            pass
 
     def confirm_switch(self):
         if not self.composer.toPlainText().strip() and not self.attachments:
@@ -26036,7 +26258,7 @@ class PalaceWindow(QMainWindow):
             commands.extend([
                 ('/restore', '♻ /restore — Roll back to previous verified code edition & hot-reboot'),
                 ('/restore list', '🕰️ /restore list — View all saved code editions & golden pins'),
-                ('/code', '{} /code — Attach Fairybread source code reference for this turn'),
+                ('/code', '{} /code — Force Fairybread code & self-patch mode for this turn (fallback)'),
             ])
         commands.extend([
             ('/draw', '🎨 /draw — Generate a flagship high-res picture'),
@@ -28564,7 +28786,7 @@ class PalaceWindow(QMainWindow):
                         instructions = [
                             'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
                             'Verify that the latest patch is working cleanly.',
-                            'If there are remaining planned improvements in your sequence, proceed autonomously to apply the next planned patch directly using [IDLE_PATCH].',
+                            'If there are remaining planned improvements in your sequence, proceed autonomously WITHOUT pausing for user confirmation and apply the next planned patch directly through the Consensus Gate.',
                             'If all planned improvements are complete, or if you hit any blocker/ambiguity, confirm to the user and report completion.',
                         ]
                     else:
@@ -28931,6 +29153,56 @@ class PalaceWindow(QMainWindow):
                 contributors=turn_contributors,
                 speaker_messages=speaker_msgs if len(getattr(result, 'provider_results', {})) > 1 else [],
             )
+            if '[GENERATE_IMAGE' in (ans_text or '').upper():
+                try:
+                    _studio_paths: list = []
+                    _direct_img = getattr(result, 'image_path', '') or ''
+                    if _direct_img:
+                        _studio_paths.append(Path(str(_direct_img)))
+                    for _attr in ('media_receipts', 'generated_images', 'images'):
+                        _items = getattr(result, _attr, None) or []
+                        if isinstance(_items, dict):
+                            _items = list(_items.values())
+                        for _it in _items:
+                            _cand = ''
+                            if isinstance(_it, dict):
+                                _cand = str(_it.get('path') or _it.get('file_path') or _it.get('image_path') or '')
+                            elif isinstance(_it, (str, Path)):
+                                _cand = str(_it)
+                            if _cand:
+                                _studio_paths.append(Path(_cand))
+                    if not _studio_paths:
+                        import re as _re
+                        for _m in _re.finditer(r'path=["\']([^"\']+)["\']', ans_text or '', flags=_re.IGNORECASE):
+                            _studio_paths.append(Path(_m.group(1)))
+                    _studio_paths = [p for p in _studio_paths if str(p).strip() and p.is_file()]
+                    if _studio_paths:
+                        self._notify_picture_studio_new_image(str(_studio_paths[-1]))
+                    else:
+                        from palace_theme import prewarm_generated_images
+
+                        def _resolve_studio_paths(_txt=ans_text):
+                            try:
+                                _found = prewarm_generated_images(_txt) or []
+                            except Exception:
+                                _found = []
+                            _last = ''
+                            for _c in reversed(list(_found)):
+                                if str(_c).strip() and Path(str(_c)).is_file():
+                                    _last = str(_c)
+                                    break
+                            if _last:
+                                self._ui_call_signal.emit(
+                                    lambda p=_last: self._notify_picture_studio_new_image(p)
+                                )
+
+                        threading.Thread(
+                            target=_resolve_studio_paths,
+                            daemon=True,
+                            name='FairybreadStudioImageResolve',
+                        ).start()
+                except Exception:
+                    pass
             self.last_answer = ans_text
             self.copy_button.setEnabled(True)
             saved = 'Saved locally' if ctx.pending_history and not getattr(result, 'context_error', None) else 'Not saved (No-History)'
@@ -29023,7 +29295,7 @@ class PalaceWindow(QMainWindow):
                         instructions = [
                             'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
                             'Verify that the latest patch is working cleanly.',
-                            'If there are remaining planned improvements in your sequence, proceed autonomously to apply the next planned patch directly using [IDLE_PATCH].',
+                            'If there are remaining planned improvements in your sequence, proceed autonomously WITHOUT pausing for user confirmation and apply the next planned patch directly through the Consensus Gate.',
                             'If all planned improvements are complete, or if you hit any blocker/ambiguity, confirm to the user and report completion.',
                         ]
                     else:
@@ -29048,6 +29320,7 @@ class PalaceWindow(QMainWindow):
         self._sync_sidebar_working_indicator()
 
     def _on_turn_failed(self, ctx: TurnContext, error: str):
+        append_runtime_error_log('turn_failed', str(error or 'Request failed'))
         turns = getattr(self, '_session_turns', {})
         if turns.get(ctx.session_id) is ctx:
             turns.pop(ctx.session_id, None)
