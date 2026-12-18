@@ -5,6 +5,19 @@ Download official signed builds from **[GitHub Releases](https://github.com/bm06
 
 ---
 
+## [v0.97a](https://github.com/bm069au/fairybread/releases/tag/v0.97a) — 2026-12-18
+### Added
+- **Uncapped Living Architecture Atlas & Map-First Vibe Coding (`atlas_service.py`, `workspace_tools.py`)**: Incremental AST codebase indexer mapping modules, classes, functions, docstrings, and uncapped cross-file callers (`ARCHITECTURE_MAP.md`), exposed via `[TOOL: atlas_index]`, `[TOOL: atlas_flow]`, `[TOOL: atlas_symbol]`, and policy-gated read-only `[FILE_MAP]`. Automatically refreshes `ARCHITECTURE_MAP.md` on every patch and `[FILE_WRITE]` / `[FILE_PATCH]`.
+- **Credit Guard, Temp-Worker Borrowing & Waiting Jobs (`waiting_jobs.py`, `orchestrator.py`, `palace_gui.py`)**: Distinguishes `402` credit exhaustion from `429` rate limits, `413` chunk limits, and transient network errors; maps 17 provider keys to official billing/top-up pages (`get_provider_billing_url()`); borrows cross-company/same-company temp workers with a once-per-session non-modal **`Recharge <Provider> ↗`** popup when a direct key runs empty; and parks unfinished OpenRouter/all-empty jobs into **Memory Palace → Waiting Jobs** with SHA-256 staleness detection, duplicate cluster merging, **`▶ Approve & Continue`**, and **`✕ Decline`**.
+- **Soft-Coded Runtime Policy Adaptation (`runtime_policy.py`)**: Atomic `runtime_policies.json` store with immutable safety locks (`require_compile`, `require_diff_review`, `fail_closed_access` locked `True`), TTL auto-expiry, and bounded per-job error loop-breakers that dynamically halve `max_output_tokens` / `max_payload_chars` on `413` / length faults without recompiling.
+- **Picture Studio 1200 DPI & Auto-Linked Controls (`palace_theme.py`)**: Expanded print DPI options (`300`, `600`, `1200 DPI`) with visibly auto-linked resolution/preset button states so dependent options highlight automatically.
+- **Talk Stage 3-Pill Selector & Direct Audio Routing (`palace_gui.py`, `voice_visualizer.py`)**: Added context-driven **Voice Character** pill directly on the 3D Voice Avatar Stage alongside Thinking AI and Speaking Engine, and routed voice settings gears/shortcuts straight to **Voice Mode → Audio & Microphone**.
+
+### Fixed
+- **Closed-Loop Self-Patcher Hardening (`orchestrator.py`, `idle_service.py`, `palace_ouroboros.py`)**: Enabled full sandbox file creation via `__CREATE_FILE__`; closed fail-open 0-approval consensus promotion; enforced fail-closed `last_known_good` backups and atomic rollback; stopped false retries on completed `[POST-REBOOT CONTINUATION]` turns and read-only `.py` references; added `[NO_PATCH_NEEDED]` exit hatch; and deduplicated nested rejection banners.
+
+---
+
 ## [v0.97](https://github.com/bm069au/fairybread/releases/tag/v0.97) — 2026-12-17
 ### Added
 - **2026 Picture Studio (Create + Edit Modes)**: Modern charcoal & amber `PictureStudioWindow` with Create/Edit mode tabs, compact Nano Banana 3 tab (`Nano Banana 3 (2K/4K · Alpha)`), 8 visual style cards, natural-language prompt translator, `[Generate]` button that morphs into an animated left-to-right green progress bar, 12 Photoshop-style Edit tools (`pan`, `marquee`, `lasso`, `wand`, `crop`, `mask_brush`, `eraser`, `fill`, `spot_heal`, `text`, `eyedropper`, `blur`), and non-cumulative image adjustment sliders with full Undo/Redo history.

@@ -3435,6 +3435,7 @@ class VoiceAvatarStageWindow(QWidget):
     return_to_chat_requested = Signal()
     model_control_requested = Signal()
     profile_menu_requested = Signal()
+    voice_character_menu_requested = Signal()
 
     HOTZONE_PX = 48
 
@@ -3492,14 +3493,28 @@ class VoiceAvatarStageWindow(QWidget):
         )
         self.top_model_pill_btn.clicked.connect(self.model_control_requested.emit)
 
+        # Context-driven Voice Character Selector (between Engine and Settings)
+        self.top_voice_pill_btn = QPushButton("🗣 Voice: Puck ▾", self)
+        self.top_voice_pill_btn.setObjectName("avatarTopVoicePill")
+        self.top_voice_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.top_voice_pill_btn.setToolTip(
+            "Voice Character (🗣): Choose the speaking voice for the active Speech Engine (updates automatically when Engine changes)"
+        )
+        self.top_voice_pill_btn.setStyleSheet(
+            "QPushButton#avatarTopVoicePill { background: rgba(17, 23, 36, 0.90); color: #5eead4; "
+            "border: 1px solid rgba(45, 212, 191, 0.55); border-radius: 9px; padding: 5px 11px; "
+            "font-size: 11.5px; font-weight: 700; } "
+            "QPushButton#avatarTopVoicePill:hover { background: rgba(24, 38, 56, 0.98); color: #ffffff; border-color: #2dd4bf; }"
+        )
+        self.top_voice_pill_btn.clicked.connect(self.voice_character_menu_requested.emit)
+
         # Top-Left 3: Tiny Cog Shortcut Button (Opens Settings directly into the Voice section while keeping this Voice window open)
         self.top_cog_btn = QPushButton("⚙", self)
         self.top_cog_btn.setObjectName("avatarTopCogBtn")
         self.top_cog_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.top_cog_btn.setFixedSize(28, 28)
         self.top_cog_btn.setToolTip(
-            "Open Voice Settings (Shortcut to Voice Profiles, Min/Max Thinking Slider, Conversation Memory Depth, and Multi-Agent Squads).\n"
-            "Closing Settings returns you here with this Voice window still open."
+            "Open Voice Mode → Audio & Microphone Settings (Speaking Engine, Voice Character, Speed, Volume & Mic)"
         )
         self.top_cog_btn.setStyleSheet(
             "QPushButton#avatarTopCogBtn { background: rgba(17, 23, 36, 0.90); color: #cbd5e1; "
@@ -3637,6 +3652,9 @@ class VoiceAvatarStageWindow(QWidget):
 
         self.dock_settings_btn = QPushButton("⚙ Settings")
         self.dock_settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.dock_settings_btn.setToolTip(
+            "Open Voice Mode → Audio & Microphone Settings (Speaking Engine, Voice Character, Speed, Volume & Mic)"
+        )
         self.dock_settings_btn.clicked.connect(self.open_settings_requested.emit)
         dock_lay.addWidget(self.dock_settings_btn)
 
@@ -3683,6 +3701,7 @@ class VoiceAvatarStageWindow(QWidget):
         cartoon_config: dict[str, Any] | None = None,
         model_pill_text: str | None = None,
         profile_pill_text: str | None = None,
+        voice_pill_text: str | None = None,
         theme_dict: dict[str, Any] | None = None,
         provider_color_hex: str | None = None,
         always_on_top: bool | None = None,
@@ -3700,6 +3719,9 @@ class VoiceAvatarStageWindow(QWidget):
         if model_pill_text is not None and hasattr(self, "top_model_pill_btn"):
             self.top_model_pill_btn.setText(str(model_pill_text))
             self.top_model_pill_btn.adjustSize()
+        if voice_pill_text is not None and hasattr(self, "top_voice_pill_btn"):
+            self.top_voice_pill_btn.setText(str(voice_pill_text))
+            self.top_voice_pill_btn.adjustSize()
         if palette_id is not None or theme_dict is not None or provider_color_hex is not None:
             if palette_id is not None:
                 self._palette_id = palette_id
@@ -3801,7 +3823,7 @@ class VoiceAvatarStageWindow(QWidget):
             self.dock_screen_btn.setText("⛶ Full Screen")
             if self.isFullScreen():
                 self.showNormal()
-            w = max(560, min(680, self.width() if prev == "windowed" else 580))
+            w = max(620, min(720, self.width() if prev == "windowed" else 620))
             h = max(400, min(500, self.height() if prev == "windowed" else 440))
             self.resize(w, h)
             self._position_windowed_safe()
@@ -3997,6 +4019,11 @@ class VoiceAvatarStageWindow(QWidget):
             self.top_model_pill_btn.move(cur_x, 10)
             self.top_model_pill_btn.raise_()
             cur_x += self.top_model_pill_btn.width() + 6
+        if hasattr(self, "top_voice_pill_btn"):
+            self.top_voice_pill_btn.adjustSize()
+            self.top_voice_pill_btn.move(cur_x, 10)
+            self.top_voice_pill_btn.raise_()
+            cur_x += self.top_voice_pill_btn.width() + 6
         if hasattr(self, "top_cog_btn"):
             self.top_cog_btn.move(cur_x, 10)
             self.top_cog_btn.raise_()

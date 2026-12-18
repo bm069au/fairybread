@@ -12,6 +12,7 @@ from uuid import uuid4
 from context_service import ContextService
 from dispatcher import ProviderDispatcher
 from memory_service import MemoryService
+from runtime_policy import get_provider_policy, load_runtime_policies
 from palace_config import (
     FAIRYBREAD_EDITION,
     FAIRYBREAD_VERSION,
@@ -1028,7 +1029,7 @@ _REPO_OR_GIT_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 _INTERNAL_CODE_TOOL_RE = re.compile(
-    r"\[(?:TOOL:|FILE_LIST\b|FILE_READ\b)[^\]]*\]",
+    r"\[(?:TOOL:|FILE_LIST\b|FILE_READ\b|FILE_MAP\b)[^\]]*\]",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -1066,6 +1067,7 @@ def _has_readonly_chain_tool_tag(text: str) -> bool:
         "[TOOL:" in upper
         or "[FILE_LIST" in upper
         or "[FILE_READ" in upper
+        or "[FILE_MAP" in upper
         or "[REPO_LOOKUP" in upper
         or "[REPO_INSPECT" in upper
     )
@@ -1387,7 +1389,7 @@ def _execute_internal_agent_tools(
         except Exception:
             pass
     raw_up = raw.upper()
-    if "[FILE_LIST" in raw_up or "[FILE_READ" in raw_up:
+    if "[FILE_LIST" in raw_up or "[FILE_READ" in raw_up or "[FILE_MAP" in raw_up:
         try:
             from workspace_tools import execute_readonly_workspace_tools_in_text
             _ws_out = execute_readonly_workspace_tools_in_text(raw, project_folder=project_folder)
@@ -2104,28 +2106,116 @@ def _run_multi_ai_answer_critic_gate(
     return current_answer, last_tag
 
 
+def _is_post_reboot_continuation_prompt(text: str) -> bool:
+    """Return True when the prompt is an automatic post-reboot continuation turn."""
+    return "[POST-REBOOT CONTINUATION" in str(text or "").upper()
+
+
+def _is_post_reboot_verified_complete(
+    synthesis_text: str,
+    active_results: dict[str, ProviderResult] | None = None,
+) -> bool:
+    """Return True when post-reboot verification reports completion with no further edits needed."""
+    body = str(synthesis_text or "").strip()
+    if not body and active_results:
+        parts = [
+            str(pres.response.text or "").strip()
+            for pres in active_results.values()
+            if pres and pres.succeeded and pres.response is not None and (pres.response.text or "").strip()
+        ]
+        body = "\n\n".join(parts)
+    if not body:
+        return False
+    if re.search(
+        r"\b(?:needs?\s+(?:another|a\s+follow-?up)\s+patch|still\s+missing\b|remaining\s+blocker\s*:)",
+        body,
+        re.IGNORECASE,
+    ):
+        return False
+    if "[ALL TASKS COMPLETED SUCCESSFULLY]" in body.upper():
+        return True
+    return bool(
+        re.search(
+            r"(?:no\s+(?:further|additional|more|remaining)\s+(?:planned\s+)?(?:patches?|changes?|edits?|work)\b"
+            r"|no\s+blockers?\s+(?:came\s+up|found|remain)"
+            r"|nothing\s+else\s+in\s+this\b.{0,60}\bis\s+outstanding"
+            r"|already\s+(?:live|in\s+place|on\s+disk|applied)\b.{0,120}(?:no\s+further|nothing\s+else|working\s+cleanly|complete))",
+            body,
+            re.IGNORECASE | re.DOTALL,
+        )
+    )
+
+
+def _clean_autopatch_rejection_reason(rel_file: str, raw_text: str) -> str:
+    """Strip nested Autopatch Rejected/Error prefixes and deduplicate identical error lines."""
+    prefix_re = re.compile(
+        r"^(?:⚠\s*)?(?:\*\*)?Autopatch\s+(?:Rejected|Error)(?:\s*\([^)]*\))?\s*(?:\*\*)?\s*[:—-]\s*(?:`[^`\n]+`\s*[—:-]\s*|[A-Za-z0-9_./\\-]+\.[A-Za-z0-9_]+\s*[—:-]\s*)?",
+        re.IGNORECASE,
+    )
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for raw_line in str(raw_text or "").splitlines():
+        cleaned = raw_line.strip().strip("[]").strip()
+        while cleaned:
+            nxt = prefix_re.sub("", cleaned).strip()
+            if nxt == cleaned:
+                break
+            cleaned = nxt.strip("[]").strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            deduped.append(cleaned)
+    if not deduped:
+        return "all repair attempts failed"
+    return "; ".join(deduped)[:350]
+
+
+def _extract_no_patch_needed_tag(text: str, rel_file: str) -> str | None:
+    """Return verified reason if coder emitted `[NO_PATCH_NEEDED file=... reason=...]` for rel_file."""
+    target_name = Path(str(rel_file or "")).name.lower()
+    for m in re.finditer(r"\[NO_PATCH_NEEDED\b([^\]]*)\]", str(text or ""), re.IGNORECASE):
+        attrs = m.group(1) or ""
+        file_m = re.search(r'file\s*=\s*["\']([^"\']+)["\']', attrs, re.IGNORECASE)
+        reason_m = re.search(r'reason\s*=\s*["\']([^"\']*)["\']', attrs, re.IGNORECASE)
+        if file_m:
+            file_val = Path(file_m.group(1).strip()).name.lower()
+            if file_val and file_val != target_name:
+                continue
+        reason_val = reason_m.group(1).strip() if reason_m else ""
+        return reason_val or "already satisfied on disk"
+    return None
+
+
 def _collect_multi_ai_target_files(
     question: str,
     synthesis_text: str,
     active_results: dict[str, ProviderResult],
     rejection_notes: list[str],
     held_files: list[str],
+    *,
+    allow_prompt_scrape: bool = True,
 ) -> list[str]:
     """Gather deduplicated allowlisted target files from the prompt, patches, and diagnostics."""
     try:
         from idle_service import extract_patch_manifest_files, strip_unclosed_idle_patch_blocks
-        from palace_ouroboros import EDITABLE_PALACE_FILES, normalize_editable_relpath
+        from palace_ouroboros import get_editable_palace_files, is_safe_sandbox_relpath, normalize_editable_relpath
     except Exception:
         return []
 
-    allow_map = {Path(f).name.lower(): f for f in EDITABLE_PALACE_FILES}
+    allow_map: dict[str, str] = {}
+    for f in sorted(get_editable_palace_files(), key=lambda x: (x.count("/"), x)):
+        allow_map.setdefault(Path(f).name.lower(), f)
     ordered: list[str] = []
     seen: set[str] = set()
 
     def _add_raw(raw: str) -> None:
         norm = normalize_editable_relpath(raw) or Path(str(raw or "")).name
-        key = Path(norm).name.lower()
-        canonical = allow_map.get(key)
+        if not is_safe_sandbox_relpath(norm):
+            return
+        key = norm.lower()
+        canonical = allow_map.get(Path(norm).name.lower(), norm)
         if canonical and key not in seen:
             seen.add(key)
             ordered.append(canonical)
@@ -2136,8 +2226,9 @@ def _collect_multi_ai_target_files(
         maxsplit=1,
         flags=re.IGNORECASE,
     )[0]
-    for mf in extract_patch_manifest_files(user_q_only):
-        _add_raw(mf)
+    if allow_prompt_scrape and not _is_post_reboot_continuation_prompt(user_q_only):
+        for mf in extract_patch_manifest_files(user_q_only):
+            _add_raw(mf)
     for hf in held_files or []:
         _add_raw(hf)
     for blk in _extract_structured_patch_blocks(synthesis_text or ""):
@@ -2222,6 +2313,139 @@ def _format_locker_for_closed_loop(
     return out[:max_chars]
 
 
+def _handle_provider_runtime_exception(
+    provider_name: str,
+    error_text: str,
+    *,
+    dispatcher: Any = None,
+    active_providers: list[str] | None = None,
+    failed_providers: set[str] | None = None,
+    question: str = "",
+    target_files: list[str] | None = None,
+    job_id: str = "",
+    on_phase_status: Any = None,
+    allow_pause: bool = True,
+) -> dict[str, Any]:
+    """Classify provider runtime errors and adapt limits or handle credit exhaustion."""
+    import runtime_policy
+    import waiting_jobs
+
+    prov_obj = None
+    if dispatcher is not None and hasattr(dispatcher, "providers"):
+        try:
+            prov_obj = dispatcher.providers.get(provider_name)
+        except Exception:
+            pass
+    is_or = (
+        str(provider_name or "").strip().lower() == "openrouter"
+        or "openrouter.ai" in str(getattr(prov_obj, "base_url", "") or "").lower()
+    )
+
+    cls = waiting_jobs.classify_provider_error(
+        provider_name, error_text, is_openrouter=is_or
+    )
+    kind = str(cls.get("kind") or "CODE_ERROR")
+
+    if kind == "CHUNK_LIMIT":
+        allowed = runtime_policy.record_error_fingerprint(
+            job_id or "default", provider_name, "CHUNK_LIMIT"
+        )
+        if allowed:
+            cur_pol = runtime_policy.get_provider_policy(provider_name)
+            new_tokens = max(2048, int(cur_pol.get("max_output_tokens", 8192)) // 2)
+            new_chars = max(16000, int(cur_pol.get("max_payload_chars", 120000)) // 2)
+            runtime_policy.update_policy(
+                "providers",
+                provider_name,
+                {"max_output_tokens": new_tokens, "max_payload_chars": new_chars},
+                ttl_seconds=3600.0,
+                reason=str(error_text or "")[:160],
+            )
+        return {
+            "kind": "CHUNK_LIMIT",
+            "action": "ADAPT_CHUNK_LIMIT",
+            "policy_updated": bool(allowed),
+        }
+
+    if kind == "CREDIT_EXHAUSTED":
+        billing_url = waiting_jobs.get_provider_billing_url(
+            provider_name, is_openrouter=is_or
+        )
+        funded_pool = [
+            p
+            for p in (active_providers or [])
+            if p and p not in (failed_providers or set()) and p != provider_name
+        ]
+        sel = waiting_jobs.select_temp_worker(
+            provider_name,
+            list(active_providers or []),
+            funded_providers=funded_pool,
+            is_openrouter=is_or,
+            error_kind="CREDIT_EXHAUSTED",
+        )
+        action = str(sel.get("action") or "")
+
+        if action == "PAUSE_WALLET_EMPTY" and allow_pause:
+            parked = waiting_jobs.park_waiting_job(
+                prompt=question or "(resumable task)",
+                target_files=list(target_files or []),
+                blocker_kind="CREDIT_EXHAUSTED",
+                blocker_detail=str(sel.get("reason") or error_text)[:240],
+                provider=("openrouter" if is_or else provider_name),
+                billing_url=billing_url,
+            )
+            if callable(on_phase_status):
+                try:
+                    on_phase_status(
+                        {
+                            "event": "credit_paused",
+                            "provider": ("openrouter" if is_or else provider_name),
+                            "is_openrouter": is_or,
+                            "reason": str(sel.get("reason") or error_text)[:240],
+                            "billing_url": billing_url,
+                            "job_id": parked.get("job_id", ""),
+                        }
+                    )
+                except Exception:
+                    pass
+            return {
+                "kind": "CREDIT_EXHAUSTED",
+                "action": "PAUSE_WALLET_EMPTY",
+                "parked_job": parked,
+                "billing_url": billing_url,
+            }
+
+        if waiting_jobs.should_show_credit_popup(provider_name):
+            waiting_jobs.mark_credit_popup_shown(provider_name)
+            if callable(on_phase_status):
+                try:
+                    on_phase_status(
+                        {
+                            "event": "credit_warning",
+                            "provider": ("openrouter" if is_or else provider_name),
+                            "is_openrouter": is_or,
+                            "replacement": str(sel.get("replacement") or ""),
+                            "action": action,
+                            "reason": str(sel.get("reason") or error_text)[:240],
+                            "billing_url": billing_url,
+                        }
+                    )
+                except Exception:
+                    pass
+        return {
+            "kind": "CREDIT_EXHAUSTED",
+            "action": action or "CREDIT_WARNING",
+            "replacement": str(sel.get("replacement") or ""),
+            "billing_url": billing_url,
+        }
+
+    return {
+        "kind": kind,
+        "action": "FALLBACK",
+        "retryable": bool(cls.get("retryable", False)),
+    }
+
+
 def _run_multi_ai_closed_loop_patch_engine(
     *,
     effective_question: str,
@@ -2252,9 +2476,9 @@ def _run_multi_ai_closed_loop_patch_engine(
         promote_staged_files_to_live,
     )
     from palace_ouroboros import (
-        EDITABLE_PALACE_FILES,
         LIVE_DIR,
         STAGING_DIR,
+        get_editable_palace_files,
         normalize_editable_relpath,
         sync_live_to_staging,
     )
@@ -2275,6 +2499,8 @@ def _run_multi_ai_closed_loop_patch_engine(
         }
 
     applied_low = {Path(af).name.lower() for af in (already_applied_files or [])}
+    _is_pr_cont = _is_post_reboot_continuation_prompt(effective_question)
+    _allow_scrape = (not bool(already_applied_files)) and (not _is_pr_cont)
     target_files = [
         f
         for f in _collect_multi_ai_target_files(
@@ -2283,16 +2509,17 @@ def _run_multi_ai_closed_loop_patch_engine(
             active_results,
             rejection_notes,
             held_files,
+            allow_prompt_scrape=_allow_scrape,
         )
         if Path(f).name.lower() not in applied_low
     ][:6]
 
-    if not target_files and dispatcher is not None and succeeded_initial:
+    if not target_files and _allow_scrape and dispatcher is not None and succeeded_initial:
         planner = next(
             (c for c in _FLAGSHIP_MULTI_AI_ORDER if c in [s.lower() for s in succeeded_initial]),
             succeeded_initial[0].lower(),
         )
-        allow_list = ", ".join(sorted(EDITABLE_PALACE_FILES))
+        allow_list = ", ".join(sorted(get_editable_palace_files()))
         locker_hint = _format_locker_for_closed_loop(shared_evidence_locker, max_chars=8000) if shared_evidence_locker else ""
         plan_prompt = (
             f"Identify the exact allowlisted file(s) that must be edited for this request.\n"
@@ -2339,10 +2566,11 @@ def _run_multi_ai_closed_loop_patch_engine(
             diag_by_file[mf] = (diag_by_file.get(mf, "") + "\n" + rn).strip()
 
     staged_files: list[str] = []
+    no_patch_needed_files: dict[str, str] = {}
     staged_authors: dict[str, str] = {}
     review_feedback_by_file: dict[str, str] = {}
     repair_log: list[str] = []
-    allow_txt = ", ".join(sorted(EDITABLE_PALACE_FILES))
+    allow_txt = ", ".join(sorted(get_editable_palace_files()))
     last_hold_notes: list[str] = []
     last_rejs: list[str] = []
 
@@ -2373,16 +2601,18 @@ def _run_multi_ai_closed_loop_patch_engine(
             max_attempts = min(8, max(4, len(roster) * 2))
             file_staged = False
             staged_fp = STAGING_DIR / rel_file
-            if review_cycle > 0:
-                live_fp_reset = LIVE_DIR / rel_file
-                if live_fp_reset.exists():
-                    staged_fp.parent.mkdir(parents=True, exist_ok=True)
-                    staged_fp.write_bytes(live_fp_reset.read_bytes())
+            # On review_cycle > 0, keep already-compiled staged hunks intact so we only patch flagged issues.
+            borrowed_next: str | None = None
+            failed_loop_providers: set[str] = set()
 
             for attempt_idx in range(max_attempts):
                 if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
                     break
-                coder = roster[attempt_idx % len(roster)]
+                if borrowed_next:
+                    coder = borrowed_next
+                    borrowed_next = None
+                else:
+                    coder = roster[attempt_idx % len(roster)]
                 if attempt_idx == 0 and diag_by_file.get(rel_file):
                     role_lbl = "2nd-AI Healer"
                 elif original_author and coder == original_author.strip().lower():
@@ -2440,10 +2670,22 @@ def _run_multi_ai_closed_loop_patch_engine(
                         pass
                 prompt_parts.append(
                     "INSTRUCTIONS:\n"
-                    f"1. If you need exact lines from `{rel_file}`, call `[TOOL: read_source_file file=\"{rel_file}\" start=1 end=300]` or `[TOOL: read_symbol file=\"{rel_file}\" query=\"...\"]` first.\n"
+                    f"1. If you need exact lines from `{rel_file}`, call `[TOOL: read_source_file file=\"{rel_file}\" start=1 end=300]`, `[TOOL: read_symbol file=\"{rel_file}\" query=\"...\"]`, or `[TOOL: atlas_symbol query=\"...\"]` first.\n"
                     "2. Define every new helper function and import you call inside the SAME patch block so AST & py_compile pass cleanly.\n"
-                    f"3. Emit ONLY executable `[IDLE_PATCH file=\"{rel_file}\" summary=\"...\"]\\n<<<TARGET\\nexact lines\\n===REPLACE\\nnew lines\\n>>>\\n[/IDLE_PATCH]`."
+                    f"3. Emit ONLY executable `[IDLE_PATCH file=\"{rel_file}\" summary=\"...\"]\\n<<<TARGET\\nexact lines (or __CREATE_FILE__ for new files)\\n===REPLACE\\nnew lines\\n>>>\\n[/IDLE_PATCH]`.\n"
+                    f"4. If after inspecting live lines from `{rel_file}` you verify the requested change is ALREADY present on disk and no edit is needed, emit ONLY `[NO_PATCH_NEEDED file=\"{rel_file}\" reason=\"<brief line evidence>\"]`."
                 )
+                try:
+                    import runtime_policy
+                    policy_constraints = runtime_policy.format_policy_constraints_for_provider(
+                        coder, target_file=rel_file
+                    )
+                    if policy_constraints:
+                        prompt_parts.append(
+                            f"RUNTIME POLICY CONSTRAINTS:\n{policy_constraints}"
+                        )
+                except Exception:
+                    pass
                 coder_prompt = "\n\n".join(prompt_parts)
 
                 try:
@@ -2452,10 +2694,76 @@ def _run_multi_ai_closed_loop_patch_engine(
                     if emit_cost_fn is not None and cres is not None:
                         emit_cost_fn(cres, coder_prompt, source="autopatch")
                 except Exception as exc:
+                    err_txt = str(exc)
+                    failed_loop_providers.add(coder)
+                    h_res = _handle_provider_runtime_exception(
+                        coder,
+                        err_txt,
+                        dispatcher=dispatcher,
+                        active_providers=list(succeeded_initial),
+                        failed_providers=failed_loop_providers,
+                        question=effective_question,
+                        target_files=target_files,
+                        on_phase_status=on_phase_status,
+                        allow_pause=True,
+                    )
+                    if h_res.get("action") == "PAUSE_WALLET_EMPTY":
+                        return {
+                            "ran": True,
+                            "promoted": False,
+                            "paused_for_credit": True,
+                            "parked_job": h_res.get("parked_job"),
+                            "promoted_files": [],
+                            "summary": "",
+                            "held_files": list(target_files),
+                            "hold_notes": [
+                                f"⏸ **Paused for Credit (`{coder}`)**: Job safely parked in Memory Palace Waiting Jobs. Recharge at {h_res.get('billing_url') or 'provider billing'} and approve resume."
+                            ],
+                            "rejection_notes": [],
+                            "repair_log": repair_log,
+                        }
+                    if h_res.get("action") in (
+                        "BORROW_CROSS_COMPANY",
+                        "BORROW_SAME_COMPANY_INSTANCE",
+                    ) and h_res.get("replacement"):
+                        borrowed_next = str(h_res["replacement"])
                     diag_by_file[rel_file] = f"{coder} dispatch error: {exc}"
                     continue
 
                 if not (cres and cres.succeeded and cres.response and cres.response.text):
+                    err_txt = str(getattr(cres, "error", None) or "")
+                    failed_loop_providers.add(coder)
+                    h_res = _handle_provider_runtime_exception(
+                        coder,
+                        err_txt,
+                        dispatcher=dispatcher,
+                        active_providers=list(succeeded_initial),
+                        failed_providers=failed_loop_providers,
+                        question=effective_question,
+                        target_files=target_files,
+                        on_phase_status=on_phase_status,
+                        allow_pause=True,
+                    )
+                    if h_res.get("action") == "PAUSE_WALLET_EMPTY":
+                        return {
+                            "ran": True,
+                            "promoted": False,
+                            "paused_for_credit": True,
+                            "parked_job": h_res.get("parked_job"),
+                            "promoted_files": [],
+                            "summary": "",
+                            "held_files": list(target_files),
+                            "hold_notes": [
+                                f"⏸ **Paused for Credit (`{coder}`)**: Job safely parked in Memory Palace Waiting Jobs. Recharge at {h_res.get('billing_url') or 'provider billing'} and approve resume."
+                            ],
+                            "rejection_notes": [],
+                            "repair_log": repair_log,
+                        }
+                    if h_res.get("action") in (
+                        "BORROW_CROSS_COMPANY",
+                        "BORROW_SAME_COMPANY_INSTANCE",
+                    ) and h_res.get("replacement"):
+                        borrowed_next = str(h_res["replacement"])
                     diag_by_file[rel_file] = f"{coder} returned empty response for {rel_file}."
                     continue
 
@@ -2491,6 +2799,24 @@ def _run_multi_ai_closed_loop_patch_engine(
                     if Path(b.get("file_key", "")).name.lower() == Path(rel_file).name.lower()
                 ]
                 if not blocks:
+                    _npn_reason = _extract_no_patch_needed_tag(coder_txt, rel_file)
+                    if _npn_reason is not None:
+                        _has_live_evidence = (
+                            bool(accumulated_reads)
+                            or bool(locker_ctx)
+                            or bool(mismatch_ctx)
+                            or _is_pr_cont
+                            or (not staged_fp.exists())
+                        )
+                        if _has_live_evidence:
+                            no_patch_needed_files[rel_file] = _npn_reason
+                            diag_by_file.pop(rel_file, None)
+                            review_feedback_by_file.pop(rel_file, None)
+                            repair_log.append(f"{rel_file}: verified no patch needed by {coder} ({_npn_reason})")
+                            file_staged = True
+                            break
+                        diag_by_file[rel_file] = f"{coder} emitted [NO_PATCH_NEEDED] without inspecting live lines first; call [TOOL: read_source_file] first."
+                        continue
                     diag_by_file[rel_file] = f"{coder} emitted no valid `[IDLE_PATCH]` block for `{rel_file}`."
                     continue
 
@@ -2524,13 +2850,32 @@ def _run_multi_ai_closed_loop_patch_engine(
                         for ln in (cleaned_p or "").splitlines()
                         if "Autopatch Rejected" in ln or "Autopatch Error" in ln
                     ]
-                    diag_by_file[rel_file] = "\n".join(err_lines) if err_lines else (cleaned_p or "Staging rejected")[-1200:]
+                    raw_diag = "\n".join(err_lines) if err_lines else (cleaned_p or "Staging rejected")[-1200:]
+                    diag_by_file[rel_file] = _clean_autopatch_rejection_reason(rel_file, raw_diag)
                     repair_log.append(f"{rel_file}: {coder} rejected ({diag_by_file[rel_file][:140]})")
 
             if not file_staged:
-                last_rejs.append(f"⚠ **Autopatch Rejected (`{rel_file}`)**: {diag_by_file.get(rel_file, 'all repair attempts failed')[:350]}")
+                clean_reason = _clean_autopatch_rejection_reason(
+                    rel_file,
+                    diag_by_file.get(rel_file, "all repair attempts failed"),
+                )
+                last_rejs.append(f"⚠ **Autopatch Rejected (`{rel_file}`)**: {clean_reason}")
                 cycle_failed = True
                 break
+
+        if not cycle_failed and not staged_files and no_patch_needed_files:
+            return {
+                "ran": True,
+                "promoted": False,
+                "no_op_verified": True,
+                "no_patch_needed_files": dict(no_patch_needed_files),
+                "promoted_files": [],
+                "summary": "; ".join(f"{k}: {v}" for k, v in no_patch_needed_files.items()),
+                "held_files": [],
+                "hold_notes": [],
+                "rejection_notes": [],
+                "repair_log": repair_log,
+            }
 
         if cycle_failed or not staged_files:
             return {
@@ -2625,10 +2970,8 @@ def _run_multi_ai_closed_loop_patch_engine(
             rup = rtxt.upper()
             if "VERDICT: APPROVE" in rup or ("VERDICT=\"CONFIRMED\"" in rup and "REJECT" not in rup and "HOLD" not in rup):
                 approvals += 1
-            elif any(tok in rup for tok in ("VERDICT: FIX", "VERDICT: HOLD", "VERDICT: REJECT")) or "not verified" in rtxt.lower() or "unverified" in rtxt.lower():
+            elif any(tok in rup for tok in ("VERDICT: FIX", "VERDICT: HOLD", "VERDICT: REJECT")) or "not verified" in rtxt.lower():
                 critiques.append(f"{rev_name}: {rtxt[:400]}")
-                if "not verified" in rtxt.lower() or "unverified" in rtxt.lower():
-                    has_unverified_hold = True
                 for mf in extract_patch_manifest_files(rtxt) or staged_files:
                     review_feedback_by_file[mf] = (review_feedback_by_file.get(mf, "") + f"\n[{rev_name}]: {rtxt}").strip()
 
@@ -2651,25 +2994,19 @@ def _run_multi_ai_closed_loop_patch_engine(
 
         if critiques:
             repair_log.append("Review critiques sent back to repair loop: " + "; ".join(critiques))
-            if review_cycle < max_review_cycles - 1 and not has_unverified_hold:
+            if review_cycle < max_review_cycles - 1:
                 continue
             last_hold_notes = [f"⏸ **Multi-AI Diff Sign-Off Hold**: {'; '.join(critiques)}"]
             break
 
-        # Reviewers gave neither explicit APPROVE nor actionable critique — promote if no hold raised
-        prom_ok, prom_msg = promote_staged_files_to_live(staged_files)
-        if prom_ok:
-            return {
-                "ran": True,
-                "promoted": True,
-                "promoted_files": list(staged_files),
-                "summary": prom_msg,
-                "held_files": [],
-                "hold_notes": [],
-                "rejection_notes": [],
-                "repair_log": repair_log,
-            }
-        last_rejs = [f"⚠ **Autopatch Rejected (Promotion)**: {prom_msg}"]
+        # FAIL-CLOSED CONSENSUS: never blind-promote when reviewers timed out, errored, or gave 0 approvals.
+        repair_log.append("Diff reviewers returned 0 approvals (timeout/blank/quota) — retrying fail-closed")
+        if review_cycle < max_review_cycles - 1:
+            continue
+        last_hold_notes = [
+            "⏸ **Multi-AI Diff Sign-Off Hold**: No independent reviewer returned `VERDICT: APPROVE` "
+            "(fail-closed; unreviewed staged code NOT promoted)."
+        ]
         break
 
     return {
@@ -2873,10 +3210,11 @@ class PalaceOrchestrator:
         )
         workspace_tools_hint = (
             "\n- Project Workspace Tools (for reading, editing, patching & running commands on user projects):\n"
-            "  * Read-only: `[FILE_LIST path=\"<absolute-path>\"]`, `[FILE_READ path=\"<absolute-path>\" start=1 end=120]`\n"
+            "  * Read-only: `[FILE_MAP path=\"<project-folder>\"]`, `[FILE_LIST path=\"<absolute-path>\"]`, `[FILE_READ path=\"<absolute-path>\" start=1 end=120]`\n"
             "  * Write/Patch: `[FILE_WRITE path=\"<absolute-path>\" summary=\"...\"]<<<CONTENT\\n...\\n>>>[/FILE_WRITE]` or "
             "`[FILE_PATCH path=\"<absolute-path>\" summary=\"...\"]<<<TARGET\\nexact lines\\n===REPLACE\\nnew lines\\n>>>[/FILE_PATCH]`\n"
             "  * Command: `[RUN_CMD cwd=\"<absolute-path>\" summary=\"...\"]command here[/RUN_CMD]`\n"
+            "  * Vibe-coding / user projects: read `[FILE_MAP path=\"<project-folder>\"]` (or `ARCHITECTURE_MAP.md`) first, before full files; keep new or edited code in smaller, clean modular files/chunks with clear 1-line docstrings; `[FILE_WRITE]` / `[FILE_PATCH]` auto-refresh `ARCHITECTURE_MAP.md` on every update.\n"
             "  * All writes and commands are automatically checked against the user's Permission Mode & Write Exclusion List."
             if enable_ws_tools
             else ""
@@ -3458,16 +3796,16 @@ Instructions:
                     "and emit an executable `[IDLE_PATCH]` block."
                 )
             try:
-                from palace_ouroboros import EDITABLE_PALACE_FILES
-                allowlist_str = ", ".join(sorted(EDITABLE_PALACE_FILES))
+                from palace_ouroboros import get_editable_palace_files
+                allowlist_str = ", ".join(sorted(get_editable_palace_files()))
             except Exception:
                 allowlist_str = "palace_gui.py, palace_theme.py, palace_config.py, orchestrator.py, synthesizer.py, idle_service.py, search_service.py, attachment_service.py, memory_service.py, context_service.py, session_store.py, dispatcher.py"
             effective_question += (
                 "\n\n[OPERATOR SELF-PATCH DIRECTIVE ACTIVE]:\n"
-                f"1. ALLOWLISTED EDITABLE FILES ONLY: `{allowlist_str}`. "
-                "DO NOT invent new subdirectories or unallowlisted filenames (e.g. `services/image_pipeline.py` will be rejected). Put fixes inside the real allowlisted files above.\n"
+                f"1. FULL SANDBOX CODEBASE ACCESS: Existing Palace files include `{allowlist_str}`. "
+                "You may edit ANY safe file inside the Palace sandbox OR create brand-new modular `.py`/`.json` files/subdirectories using `<<<TARGET\\n__CREATE_FILE__\\n===REPLACE\\n<full file>\\n>>>` inside `[IDLE_PATCH file=\"<relpath>\" summary=\"...\"]`.\n"
                 "2. In Round 1, use `[TOOL: read_symbol file=\"palace_gui.py\" query=\"_on_job_done\"]`, `[TOOL: list_symbols file=\"palace_gui.py\" query=\"parallel\"]`, `[TOOL: search_source_code query=\"...\"]`, or `[TOOL: read_source_file file=\"...\" start=1 end=300]` (up to 450 lines per call) to inspect exact lines. NEVER fabricate `[TOOL_OUTPUT]` text inline.\n"
-                "3. Once you have the exact existing lines (non-empty `<<<TARGET`), emit an executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"<short description>\"]` block with `<<<TARGET`, `===REPLACE`, and `>>>` so Fairybread can verify, apply, and hot-reboot automatically.\n"
+                "3. Once you have exact existing lines (or `__CREATE_FILE__` for a new file), emit an executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"<short description>\"]` block with `<<<TARGET`, `===REPLACE`, `>>>`, and `[/IDLE_PATCH]` so Fairybread can verify, apply, and hot-reboot automatically.\n"
                 "4. MANDATORY END-OF-TURN STATUS REQUIREMENT: ONLY emit `⚡ [AUTOPATCH STAGED: REBOOTING TO CONTINUE NEXT STEP]` if your message actually includes a real `[IDLE_PATCH]` block; otherwise conclude with `✓ [ALL TASKS COMPLETED SUCCESSFULLY]` or `⏸ [PAUSED — WAITING FOR USER INPUT: <reason>]`."
             )
 
@@ -3559,7 +3897,8 @@ Instructions:
             )
             if _has_non_palace_repo:
                 try:
-                    from palace_ouroboros import EDITABLE_PALACE_FILES as _EPF
+                    from palace_ouroboros import get_editable_palace_files
+                    _EPF = get_editable_palace_files()
                     _palace_files_pat = "|".join(re.escape(f) for f in _EPF)
                     _explicit_palace_file = bool(
                         _palace_files_pat and re.search(rf"\b(?:{_palace_files_pat})\b", _q_guard, re.IGNORECASE)
@@ -3671,16 +4010,16 @@ Instructions:
         if is_autopatch and "[OPERATOR SELF-PATCH DIRECTIVE ACTIVE]" not in effective_question:
             max_rounds = max(2, max_rounds)
             try:
-                from palace_ouroboros import EDITABLE_PALACE_FILES
-                allowlist_str = ", ".join(sorted(EDITABLE_PALACE_FILES))
+                from palace_ouroboros import get_editable_palace_files
+                allowlist_str = ", ".join(sorted(get_editable_palace_files()))
             except Exception:
                 allowlist_str = "palace_gui.py, palace_theme.py, palace_config.py, orchestrator.py, synthesizer.py, idle_service.py, search_service.py, attachment_service.py, memory_service.py, context_service.py, session_store.py, dispatcher.py"
             effective_question += (
                 "\n\n[OPERATOR SELF-PATCH DIRECTIVE ACTIVE]:\n"
-                f"1. ALLOWLISTED EDITABLE FILES ONLY: `{allowlist_str}`. "
-                "DO NOT invent new subdirectories or unallowlisted filenames. Put fixes inside the real allowlisted files above.\n"
+                f"1. FULL SANDBOX CODEBASE ACCESS: Existing Palace files include `{allowlist_str}`. "
+                "You may edit ANY safe file inside the Palace sandbox OR create brand-new modular `.py`/`.json` files/subdirectories using `<<<TARGET\\n__CREATE_FILE__\\n===REPLACE\\n<full file>\\n>>>` inside `[IDLE_PATCH file=\"<relpath>\" summary=\"...\"]`.\n"
                 "2. In Round 1, use `[TOOL: read_symbol file=\"palace_gui.py\" query=\"_on_job_done\"]`, `[TOOL: list_symbols file=\"palace_gui.py\" query=\"parallel\"]`, `[TOOL: search_source_code query=\"...\"]`, or `[TOOL: read_source_file file=\"...\" start=1 end=300]` (up to 450 lines per call) to inspect exact lines. NEVER fabricate `[TOOL_OUTPUT]` text inline.\n"
-                "3. Once you have the exact existing lines (non-empty `<<<TARGET`), emit an executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"<short description>\"]` block with `<<<TARGET`, `===REPLACE`, and `>>>` so Fairybread verifies and applies it automatically.\n"
+                "3. Once you have exact existing lines (or `__CREATE_FILE__` for a new file), emit an executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"<short description>\"]` block with `<<<TARGET`, `===REPLACE`, `>>>`, and `[/IDLE_PATCH]` so Fairybread verifies and applies it automatically.\n"
                 "4. MANDATORY END-OF-TURN STATUS REQUIREMENT: ONLY emit `⚡ [AUTOPATCH STAGED: REBOOTING TO CONTINUE NEXT STEP]` if your message actually includes a real `[IDLE_PATCH]` block; otherwise conclude with `✓ [ALL TASKS COMPLETED SUCCESSFULLY]` or `⏸ [PAUSED — WAITING FOR USER INPUT: <reason>]`."
             )
 
@@ -5606,7 +5945,7 @@ Instructions:
 
                 def _collect_tool_sigs(text_block: str) -> set[str]:
                     sigs: set[str] = set()
-                    for m in re.finditer(r"\[(?:TOOL:|FILE_READ\b|FILE_LIST\b|REPO_LOOKUP\b|REPO_INSPECT\b)[^\]]+\]", text_block or "", re.IGNORECASE):
+                    for m in re.finditer(r"\[(?:TOOL:|FILE_READ\b|FILE_LIST\b|FILE_MAP\b|REPO_LOOKUP\b|REPO_INSPECT\b)[^\]]+\]", text_block or "", re.IGNORECASE):
                         sigs.add(" ".join(m.group(0).split()).lower())
                     return sigs
 
@@ -5619,7 +5958,7 @@ Instructions:
                             secs.append(f"[ON-DEMAND SOURCE CODE TOOL RESULT{label_suffix}]:\n{_t_out}")
                             adds.append(_t_out)
                     _s_up = src_txt.upper()
-                    if "[FILE_LIST" in _s_up or "[FILE_READ" in _s_up:
+                    if "[FILE_LIST" in _s_up or "[FILE_READ" in _s_up or "[FILE_MAP" in _s_up:
                         _ws_out = execute_readonly_workspace_tools_in_text(src_txt, project_folder=project_folder)
                         if _ws_out:
                             secs.append(f"[WORKSPACE READ TOOL RESULT{label_suffix}]:\n{_ws_out}")
@@ -5650,7 +5989,7 @@ Instructions:
                             extra_tool_sections.append(f"[ON-DEMAND SOURCE CODE TOOL RESULT]:\n{_t_out}")
                             locker_additions.append(_t_out)
                     _p_upper = _p_txt.upper()
-                    if "[FILE_LIST" in _p_upper or "[FILE_READ" in _p_upper:
+                    if "[FILE_LIST" in _p_upper or "[FILE_READ" in _p_upper or "[FILE_MAP" in _p_upper:
                         _ws_out = execute_readonly_workspace_tools_in_text(_p_txt, project_folder=project_folder)
                         if _ws_out:
                             extra_tool_sections.append(f"[WORKSPACE READ TOOL RESULT]:\n{_ws_out}")
@@ -5950,6 +6289,26 @@ Instructions:
             for name, r in provider_results.items()
             if r.succeeded and r.response is not None and (r.response.text or "").strip()
         ]
+        try:
+            _all_prov_names = list(provider_results.keys())
+            _failed_prov_names = {
+                k for k, v in provider_results.items() if not v.succeeded
+            }
+            for _fp_name, _fp_res in provider_results.items():
+                if (not _fp_res.succeeded) and getattr(_fp_res, "error", None):
+                    _handle_provider_runtime_exception(
+                        _fp_name,
+                        str(_fp_res.error),
+                        dispatcher=self.dispatcher,
+                        active_providers=_all_prov_names,
+                        failed_providers=_failed_prov_names,
+                        question=(cleaned_q or question),
+                        target_files=[],
+                        on_phase_status=on_phase_status,
+                        allow_pause=(not bool(succeeded_initial)),
+                    )
+        except Exception:
+            pass
         substantive_initial = [
             name
             for name in succeeded_initial
@@ -7103,10 +7462,10 @@ Instructions:
                             )
                             _r2_low = _r2_part.lower()
 
-                            # 1. Structured [PATCH_REVIEW] tags in peer response (never allow self-hold!)
+                            # 1. Structured [PATCH_REVIEW] tags in Round 2 deliberation ONLY (never bleed stale Round 1 tags or allow self-hold!)
                             _peer_tags = [
                                 tg
-                                for tg in _parse_patch_review_tags(_ptxt)
+                                for tg in _parse_patch_review_tags(_r2_part)
                                 if (not tg["file"] or tg["file"] == t_file)
                             ]
                             _explicit_hold = (
@@ -7785,6 +8144,20 @@ Instructions:
                         for note in _held_by_consensus_notes
                     )
                 )
+                _is_post_reboot_cont = (
+                    _is_post_reboot_continuation_prompt(effective_question)
+                    or _is_post_reboot_continuation_prompt(cleaned_q or question)
+                )
+                _post_reboot_done = bool(
+                    _is_post_reboot_cont
+                    and not _saw_structured_patch_blocks
+                    and not rejection_notes
+                    and not _final_held_files
+                    and _is_post_reboot_verified_complete(
+                        synthesis.text if (synthesis and synthesis.text) else "",
+                        active_results,
+                    )
+                )
                 _missing_manifest_targets = [
                     _tf
                     for _tf in _collect_multi_ai_target_files(
@@ -7793,12 +8166,15 @@ Instructions:
                         active_results,
                         rejection_notes,
                         _final_held_files,
+                        allow_prompt_scrape=(not bool(applied_files) and not _is_post_reboot_cont),
                     )
                     if Path(_tf).name.lower() not in {Path(af).name.lower() for af in applied_files}
                 ]
+                _closed_res: dict[str, Any] = {}
                 _closed_loop_handled = False
                 if (
-                    not approval_gated_request
+                    not _post_reboot_done
+                    and not approval_gated_request
                     and not _synthesis_paused_for_user
                     and succeeded_initial
                     and (is_autopatch or explicit_autopatch_requested or bool(rejection_notes))
@@ -7876,6 +8252,8 @@ Instructions:
                                     provider_name="palace",
                                     contributors=tuple(succeeded_initial),
                                 )
+                        elif _closed_res.get("no_op_verified"):
+                            rejection_notes.clear()
                         else:
                             for _rn in _closed_res.get("rejection_notes") or []:
                                 if _rn not in rejection_notes:
@@ -7890,10 +8268,15 @@ Instructions:
 
                 if (
                     not _closed_loop_handled
+                    and not _post_reboot_done
                     and not approval_gated_request
                     and not _synthesis_paused_for_user
                     and not _held_by_consensus_notes
-                    and (not applied_files or rejection_notes or has_unapplied_r2_tools)
+                    and (
+                        (not applied_files and not (_is_post_reboot_cont and not _saw_structured_patch_blocks and not rejection_notes))
+                        or rejection_notes
+                        or has_unapplied_r2_tools
+                    )
                     and (is_autopatch or explicit_autopatch_requested or rejection_notes)
                     and succeeded_initial
                 ):
@@ -7946,15 +8329,15 @@ Instructions:
                         gathered_ctx += "\n\n[PATCH REJECTION DIAGNOSTICS — FIX THESE]:\n" + "\n".join(rejection_notes)
 
                     try:
-                        from palace_ouroboros import EDITABLE_PALACE_FILES
-                        allow_txt = ", ".join(sorted(EDITABLE_PALACE_FILES))
+                        from palace_ouroboros import get_editable_palace_files
+                        allow_txt = ", ".join(sorted(get_editable_palace_files()))
                     except Exception:
                         allow_txt = "palace_gui.py, palace_theme.py, palace_config.py, orchestrator.py, synthesizer.py, idle_service.py, search_service.py"
 
                     heal_prompt = (
                         f"You are the Lead Coding Architect ({lead_coder.upper()}) executing an `/autopatch` work order in Fairybread.\n\n"
-                        f"ALLOWLISTED EDITABLE FILES ONLY: {allow_txt}\n"
-                        f"(Never target unallowlisted or non-existent paths like services/image_pipeline.py.)\n\n"
+                        f"EXISTING PALACE FILES: {allow_txt}\n"
+                        f"(You may edit existing files OR create new modular `.py`/`.json` files inside the Palace sandbox using `<<<TARGET __CREATE_FILE__`.)\n\n"
                         f"USER REQUEST:\n{effective_question}\n\n"
                         f"RETRIEVED SOURCE CODE & DIAGNOSTICS:\n{gathered_ctx[-_ctx_cap:]}\n\n"
                         f"INSTRUCTIONS:\n"
@@ -7962,9 +8345,9 @@ Instructions:
                         f"2. Otherwise, emit the exact executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"<short description>\"]` block now:\n"
                         f"[IDLE_PATCH file=\"palace_gui.py\" summary=\"Short summary\"]\n"
                         f"<<<TARGET\n"
-                        f"exact existing non-empty lines from the file (do NOT include line number prefixes like '123: ')\n"
+                        f"exact existing non-empty lines from the file (or __CREATE_FILE__ when creating a new file)\n"
                         f"===REPLACE\n"
-                        f"updated replacement lines\n"
+                        f"updated replacement lines (or full file contents for __CREATE_FILE__)\n"
                         f">>>\n"
                         f"[/IDLE_PATCH]"
                     )
@@ -8229,15 +8612,23 @@ Instructions:
                     except Exception as _mf_exc:
                         logger.debug("Multi-file staged transaction skipped: %s", _mf_exc)
 
+                _rejections_appended = False
                 if rejection_notes:
+                    _dedup_rejs: list[str] = []
+                    for _rn in rejection_notes:
+                        if _rn and _rn not in _dedup_rejs:
+                            _dedup_rejs.append(_rn)
+                    rejection_notes[:] = _dedup_rejs
                     if synthesis and synthesis.text:
                         synthesis.text = _sanitize_false_patch_narration(synthesis.text)
                     diag_tail = "\n".join(rejection_notes)
                     if synthesis and synthesis.text:
                         if rejection_notes[0] not in synthesis.text:
                             synthesis.text = f"{synthesis.text}\n\n---\n{diag_tail}"
+                        _rejections_appended = True
                     else:
                         synthesis = SynthesisResult(text=diag_tail, provider_name="palace", contributors=tuple(succeeded_initial))
+                        _rejections_appended = True
 
                 if synthesis and synthesis.text and "[IDLE_PATCH" in synthesis.text.upper():
                     if _extract_structured_patch_blocks(synthesis.text):
@@ -8275,13 +8666,23 @@ Instructions:
                     _had_fake_exec = bool(synthesis and synthesis.text and _contains_false_patch_execution_claim(synthesis.text))
                     if synthesis and synthesis.text:
                         synthesis.text = _sanitize_false_patch_narration(synthesis.text)
-                    if not approval_gated_request and not _synthesis_paused_for_user and not _held_by_consensus_notes and (is_autopatch or _had_fake_exec):
+                    if (
+                        not approval_gated_request
+                        and not _synthesis_paused_for_user
+                        and not _held_by_consensus_notes
+                        and not _post_reboot_done
+                        and not bool(_closed_res.get("no_op_verified"))
+                        and (is_autopatch or _had_fake_exec)
+                    ):
                         diag_block = (
                             "\n".join(rejection_notes)
                             if rejection_notes
                             else "⚠ **System Reality Check (0 Files Modified · No Reboot Executed)**: No executable `[IDLE_PATCH]` block was verified or applied to disk on this turn. No files were changed and no hot-reboot occurred."
                         )
-                        if synthesis and synthesis.text:
+                        if rejection_notes and _rejections_appended:
+                            if _had_fake_exec and synthesis and synthesis.text and not synthesis.text.lstrip().startswith(diag_block):
+                                synthesis.text = f"{diag_block}\n\n---\n{synthesis.text}"
+                        elif synthesis and synthesis.text:
                             synthesis.text = f"{diag_block}\n\n---\n{synthesis.text}" if _had_fake_exec else f"{synthesis.text}\n\n---\n{diag_block}"
                         elif synthesis is None:
                             synthesis = SynthesisResult(text=diag_block, provider_name="palace", contributors=tuple(succeeded_initial))

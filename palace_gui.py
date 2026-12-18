@@ -13438,6 +13438,19 @@ class PalaceWindow(QMainWindow):
         self.voice_tts_btn.hide()
         live_r1_lay.addWidget(self.voice_tts_btn)
 
+        self.voice_character_btn = QPushButton('🗣 Voice ▾')
+        self.voice_character_btn.setObjectName('voiceCharacterButton')
+        self.voice_character_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.voice_character_btn.setToolTip('Voice Character (🗣): Choose the speaking voice for the active Speech Engine (updates automatically when Engine changes)')
+        self.voice_character_btn.setStyleSheet(
+            'QPushButton { background: #161b22; color: #5eead4; border: 1px solid rgba(45, 212, 191, 0.55); '
+            'padding: 3px 7px; border-radius: 6px; font-size: 11px; font-weight: 600; } '
+            'QPushButton:hover { color: #ffffff; border-color: #2dd4bf; }'
+        )
+        self.voice_character_btn.clicked.connect(self._show_voice_character_menu)
+        self.voice_character_btn.hide()
+        live_r1_lay.addWidget(self.voice_character_btn)
+
         self.voice_mute_btn = QPushButton('🔇 Mute')
         self.voice_mute_btn.setObjectName('voiceMuteButton')
         self.voice_mute_btn.setCheckable(True)
@@ -14543,6 +14556,31 @@ class PalaceWindow(QMainWindow):
         self.durable_mem_count_label.setWordWrap(True)
         memory_layout.addWidget(self.durable_mem_count_label)
 
+        self.waiting_jobs_title = QLabel('⏳ Waiting Jobs (0)')
+        self.waiting_jobs_title.setObjectName('sectionTitle')
+        memory_layout.addWidget(self.waiting_jobs_title)
+
+        self.waiting_jobs_list = QListWidget()
+        self.waiting_jobs_list.setMaximumHeight(135)
+        self.waiting_jobs_list.setToolTip('Jobs parked while a provider was out of credit or unavailable.')
+        memory_layout.addWidget(self.waiting_jobs_list)
+
+        waiting_jobs_action_row = QHBoxLayout()
+        self.approve_waiting_job_btn = QPushButton('▶ Approve && Continue')
+        self.approve_waiting_job_btn.setToolTip('Approve selected waiting job and continue')
+        self.approve_waiting_job_btn.clicked.connect(self.approve_selected_waiting_job)
+        waiting_jobs_action_row.addWidget(self.approve_waiting_job_btn)
+        self.decline_waiting_job_btn = QPushButton('✕ Decline')
+        self.decline_waiting_job_btn.setToolTip('Decline selected waiting job')
+        self.decline_waiting_job_btn.clicked.connect(self.decline_selected_waiting_job)
+        waiting_jobs_action_row.addWidget(self.decline_waiting_job_btn)
+        self.merge_waiting_jobs_btn = QPushButton('🧹 Merge Dupes')
+        self.merge_waiting_jobs_btn.setToolTip('Merge identical waiting jobs')
+        self.merge_waiting_jobs_btn.clicked.connect(self.merge_duplicate_waiting_jobs_ui)
+        self.merge_waiting_jobs_btn.hide()
+        waiting_jobs_action_row.addWidget(self.merge_waiting_jobs_btn)
+        memory_layout.addLayout(waiting_jobs_action_row)
+
         memory_layout.addStretch()
         self.memory_panel.hide()
         splitter.addWidget(self.memory_panel)
@@ -15210,7 +15248,7 @@ class PalaceWindow(QMainWindow):
             sq_menu.addAction(s_act)
         sq_menu.addSeparator()
         cfg_sq_act = QAction('⚙ Configure Multi-Agent Squads in Settings…', sq_menu)
-        cfg_sq_act.triggered.connect(lambda: self.open_manage_ais('Voice & Audio'))
+        cfg_sq_act.triggered.connect(lambda: self.open_manage_ais('Audio & Microphone'))
         sq_menu.addAction(cfg_sq_act)
 
         self.audio_menu.addMenu(self.voice_avatar_menu)
@@ -15228,9 +15266,9 @@ class PalaceWindow(QMainWindow):
         self.audio_menu.addAction(mute_act)
         self.audio_menu.addSeparator()
 
-        audio_opts_act = QAction('⚙ Voice Settings && Vocal Commands…', self.audio_menu)
-        audio_opts_act.setToolTip('Open Settings directly on Voice & Audio (Audio hardware, Microphone filters & Vocal Commands)')
-        audio_opts_act.triggered.connect(lambda: self.open_manage_ais('Voice & Audio'))
+        audio_opts_act = QAction('⚙ Audio && Microphone Settings…', self.audio_menu)
+        audio_opts_act.setToolTip('Open Settings directly on Voice Mode → Audio & Microphone (speaking engine, voice character, speed, volume & microphone).')
+        audio_opts_act.triggered.connect(lambda: self.open_manage_ais('Audio & Microphone'))
         self.audio_menu.addAction(audio_opts_act)
 
     def _rebuild_mode_menu(self):
@@ -17035,6 +17073,8 @@ class PalaceWindow(QMainWindow):
                 self._refresh_chat_model_control_pill()
         if hasattr(self, 'voice_tts_btn'):
             self.voice_tts_btn.show()
+        if hasattr(self, 'voice_character_btn'):
+            self.voice_character_btn.show()
         if hasattr(self, 'voice_cost_badge'):
             self.voice_cost_badge.show()
         if hasattr(self, 'voice_avatar_btn'):
@@ -17066,7 +17106,7 @@ class PalaceWindow(QMainWindow):
         active_sess = getattr(self, '_active_voice_session', None)
         if active_sess is not None and hasattr(active_sess, '_progressive_chunk_sec'):
             active_sess._progressive_chunk_sec = 3.5
-        for btn_attr in ('voice_brain_btn', 'voice_tts_btn', 'voice_avatar_btn'):
+        for btn_attr in ('voice_brain_btn', 'voice_tts_btn', 'voice_character_btn', 'voice_avatar_btn'):
             if hasattr(self, btn_attr):
                 getattr(self, btn_attr).hide()
         self._update_ai_pill_text()
@@ -17105,6 +17145,8 @@ class PalaceWindow(QMainWindow):
                 self.voice_brain_btn.hide()
             if hasattr(self, 'voice_tts_btn'):
                 self.voice_tts_btn.hide()
+            if hasattr(self, 'voice_character_btn'):
+                self.voice_character_btn.hide()
         self._sync_composer_live_bar_visibility()
         self._sync_voice_footer_state()
         self._update_ai_pill_text()
@@ -21129,6 +21171,175 @@ class PalaceWindow(QMainWindow):
             self.proposal_detail.setMarkdown(sum_data.get('text', ''))
         except Exception:
             pass
+        self.refresh_waiting_jobs()
+
+    def show_credit_notice_popup(self, payload: dict):
+        import webbrowser
+        import waiting_jobs
+
+        old_dlg = getattr(self, '_credit_notice_dialog', None)
+        if old_dlg is not None:
+            try:
+                old_dlg.close()
+                old_dlg.deleteLater()
+            except Exception:
+                pass
+
+        ev_kind = str(payload.get('event') or 'credit_warning')
+        provider = str(payload.get('provider') or 'AI')
+        replacement = str(payload.get('replacement') or '').strip()
+        reason = str(payload.get('reason') or '').strip()
+        is_or = bool(payload.get('is_openrouter', False))
+        billing_url = str(payload.get('billing_url') or '').strip()
+        if not billing_url:
+            billing_url = waiting_jobs.get_provider_billing_url(
+                provider, is_openrouter=is_or
+            )
+
+        provider_name = provider_display_name(provider)
+        dlg = QDialog(self)
+        self._credit_notice_dialog = dlg
+        dlg._billing_url = billing_url
+        dlg.setModal(False)
+        dlg.setWindowTitle(
+            'Credit job paused' if ev_kind == 'credit_paused' else 'Credit notice'
+        )
+        dlg.setStyleSheet(
+            'QDialog { background: #20242b; color: #e7eaf0; }\n'
+            'QLabel { color: #e7eaf0; }\n'
+            'QPushButton { background: #343a46; color: #e7eaf0; '
+            'border: 1px solid #515968; border-radius: 5px; padding: 7px 12px; }\n'
+            'QPushButton:hover { background: #414958; }\n'
+        )
+
+        if ev_kind == 'credit_paused':
+            body = (
+                f'{provider_name} ran out of credit. The current job has been safely '
+                'paused and parked in Memory Palace → Waiting Jobs, so nothing is lost.'
+            )
+        else:
+            replacement_text = (
+                f' while {replacement} steps in as a temp worker'
+                if replacement else ''
+            )
+            body = (
+                f'{provider_name} ran out of credit. Performance or coverage may be '
+                f'temporarily reduced{replacement_text}. Recharge when convenient.'
+            )
+        if reason:
+            body += f'\n\nReason: {reason[:300]}'
+
+        layout = QVBoxLayout(dlg)
+        message = QLabel(body, dlg)
+        message.setWordWrap(True)
+        layout.addWidget(message)
+
+        button_row = QHBoxLayout()
+        dlg.recharge_btn = QPushButton(f'Recharge {provider_name} ↗', dlg)
+        dlg.recharge_btn.setEnabled(bool(billing_url))
+        if billing_url:
+            dlg.recharge_btn.clicked.connect(
+                lambda _checked=False, url=billing_url: webbrowser.open(url)
+            )
+        else:
+            dlg.recharge_btn.hide()
+        button_row.addWidget(dlg.recharge_btn)
+
+        dlg.view_waiting_jobs_btn = QPushButton('View Waiting Jobs', dlg)
+        dlg.view_waiting_jobs_btn.setVisible(ev_kind == 'credit_paused')
+
+        def _view_waiting_jobs():
+            if getattr(self, 'memory_button', None) is not None:
+                self.memory_button.setChecked(True)
+            self.refresh_waiting_jobs()
+            dlg.close()
+
+        dlg.view_waiting_jobs_btn.clicked.connect(_view_waiting_jobs)
+        button_row.addWidget(dlg.view_waiting_jobs_btn)
+
+        dismiss_btn = QPushButton('Dismiss', dlg)
+        dismiss_btn.clicked.connect(dlg.close)
+        button_row.addWidget(dismiss_btn)
+        layout.addLayout(button_row)
+        dlg.show()
+
+    def refresh_waiting_jobs(self):
+        import waiting_jobs
+
+        self.waiting_jobs_list.clear()
+        jobs = waiting_jobs.list_waiting_jobs(status='waiting')
+        for job in jobs:
+            stale = waiting_jobs.check_waiting_job_staleness(job.get('job_id'))
+            if isinstance(stale, dict):
+                stale = bool(stale.get('stale', False))
+            prompt = str(job.get('prompt') or job.get('job_id') or 'Waiting job').strip()
+            prefix = '[⚠ Files changed] ' if stale else ''
+            item = QListWidgetItem(f'{prefix}{prompt}')
+            item.setData(Qt.ItemDataRole.UserRole, job.get('job_id'))
+            self.waiting_jobs_list.addItem(item)
+
+        self.waiting_jobs_title.setText(f'⏳ Waiting Jobs ({len(jobs)})')
+        self.merge_waiting_jobs_btn.setVisible(
+            bool(waiting_jobs.find_duplicate_waiting_jobs())
+        )
+
+    def approve_selected_waiting_job(self):
+        item = self.waiting_jobs_list.currentItem()
+        if item is None:
+            self.show_notice('Select a waiting job first.')
+            return
+        job_id = item.data(Qt.ItemDataRole.UserRole)
+        import waiting_jobs
+        job = waiting_jobs.resolve_waiting_job(job_id, 'approved') or {}
+        self.refresh_waiting_jobs()
+        prompt = str(job.get('prompt') or '').strip()
+        if prompt and hasattr(self, 'composer'):
+            self.composer.setPlainText(prompt)
+        if getattr(self, 'worker', None) is None:
+            if prompt and hasattr(self, 'send_message'):
+                self.send_message()
+            elif hasattr(self, 'show_notice'):
+                self.show_notice('Waiting job approved, but it has no prompt to resume.')
+        else:
+            self.show_notice(
+                'Waiting job loaded into the composer; it will be ready when this turn finishes.'
+            )
+
+    def decline_selected_waiting_job(self):
+        item = self.waiting_jobs_list.currentItem()
+        if item is None:
+            self.show_notice('Select a waiting job first.')
+            return
+        job_id = item.data(Qt.ItemDataRole.UserRole)
+        import waiting_jobs
+        waiting_jobs.resolve_waiting_job(job_id, 'declined')
+        self.refresh_waiting_jobs()
+        self.show_notice('Waiting job declined.')
+
+    def merge_duplicate_waiting_jobs_ui(self):
+        import waiting_jobs
+
+        by_id = {j.get('job_id'): j for j in waiting_jobs.list_waiting_jobs(status='waiting') if j.get('job_id')}
+        merged_count = 0
+        for cluster in waiting_jobs.find_duplicate_waiting_jobs():
+            raw_ids = cluster.get('job_ids', []) if isinstance(cluster, dict) else []
+            ids = [str(jid) for jid in raw_ids if jid]
+            if len(ids) >= 2:
+                prompts = []
+                seen_prompts = set()
+                for jid in ids:
+                    prompt = str((by_id.get(jid) or {}).get('prompt') or '').strip()
+                    if prompt and prompt not in seen_prompts:
+                        prompts.append(prompt)
+                        seen_prompts.add(prompt)
+                merged_prompt = '\n\n---\n\n'.join(prompts)
+                if not merged_prompt:
+                    merged_prompt = f'Merged {len(ids)} duplicate waiting jobs'
+                waiting_jobs.merge_duplicate_waiting_jobs(ids, merged_prompt, cleaner_notes='Merged duplicate waiting jobs from Memory Palace UI')
+                merged_count += 1
+        self.refresh_waiting_jobs()
+        if merged_count > 0:
+            self.show_notice(f'Merged {merged_count} duplicate waiting job group(s).')
 
     @Slot(QListWidgetItem, QListWidgetItem)
     def show_memory_proposal(self, current, previous):
@@ -22120,26 +22331,29 @@ class PalaceWindow(QMainWindow):
                         _sp_short = _sp_short[:12] + '…'
             except Exception:
                 _sp_short = ''
-            _eng_and_sp = f'{short} · {_sp_short}' if (_sp_short and _sp_short.lower() not in short.lower()) else short
-            _speech_lbl = f'⚠ 🔊 {_eng_and_sp} ▾' if tts_fell_back else f'🔊 {_eng_and_sp} ▾'
+            _engine_lbl = f'⚠ 🔊 Engine: {short} ▾' if tts_fell_back else f'🔊 Engine: {short} ▾'
+            _voice_lbl = f'🗣 Voice: {_sp_short or "Default"} ▾'
             self.voice_tts_btn.setToolTip('Speaking Voice (🔊): switch engine, speaker, speed, mood, or test voice live.')
             if tts_fell_back:
-                self.voice_tts_btn.setText(_speech_lbl)
+                self.voice_tts_btn.setText(_engine_lbl)
                 self.voice_tts_btn.setStyleSheet(
                     'QPushButton { background: #29230f; color: #eab308; border: 1px solid #eab308; '
                     'padding: 3px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; }'
                 )
             else:
-                self.voice_tts_btn.setText(_speech_lbl)
+                self.voice_tts_btn.setText(_engine_lbl)
                 self.voice_tts_btn.setStyleSheet(
                     'QPushButton { background: #161b22; color: #c9d1d9; border: 1px solid #30363d; '
                     'padding: 3px 7px; border-radius: 6px; font-size: 11px; font-weight: 600; } '
                     'QPushButton:hover { color: #f0f6fc; border-color: #58a6ff; }'
                 )
+            if hasattr(self, 'voice_character_btn'):
+                self.voice_character_btn.setText(_voice_lbl)
+                self.voice_character_btn.setToolTip('Voice Character (🗣): Choose the speaking voice for the active Speech Engine (updates automatically when Engine changes)')
+                self.voice_character_btn.adjustSize()
             win_av_s = getattr(self, '_voice_avatar_window', None)
             if win_av_s is not None and hasattr(win_av_s, 'top_model_pill_btn'):
-                # Right pill = Speaking Engine + Active Speaker (fallback state mirrors main badge)
-                win_av_s.top_model_pill_btn.setText(_speech_lbl)
+                win_av_s.top_model_pill_btn.setText(_engine_lbl)
                 win_av_s.top_model_pill_btn.setToolTip(
                     'Speaking Voice (🔊): switch engine, speaker, speed, or test voice live.' + (' (fallback active)' if tts_fell_back else '')
                 )
@@ -22151,6 +22365,14 @@ class PalaceWindow(QMainWindow):
                 else:
                     win_av_s.top_model_pill_btn.setStyleSheet('')
                 win_av_s.top_model_pill_btn.adjustSize()
+            if win_av_s is not None and hasattr(win_av_s, 'top_voice_pill_btn'):
+                win_av_s.top_voice_pill_btn.setText(_voice_lbl)
+                win_av_s.top_voice_pill_btn.setToolTip(
+                    'Voice Character (🗣): Choose the speaking voice for the active Speech Engine (updates automatically when Engine changes)'
+                )
+                win_av_s.top_voice_pill_btn.adjustSize()
+            if win_av_s is not None and hasattr(win_av_s, '_layout_overlays'):
+                win_av_s._layout_overlays()
 
     def _sync_voice_footer_state(self):
         talk_only = bool(getattr(self, '_talk_only_mode', False))
@@ -22654,6 +22876,102 @@ class PalaceWindow(QMainWindow):
         dlg.exec()
 
     @Slot()
+    def _show_voice_character_menu(self, anchor_widget=None):
+        from palace_config import get_provider_attribution, save_provider_attribution
+        from voice_service import (
+            TTS_ENGINE_SHORT_LABELS,
+            get_cached_voice_match,
+            list_voices_for_engine,
+            load_voice_settings,
+            resolve_active_voice_for_ai_and_engine,
+            resolve_effective_tts_engine,
+            save_voice_settings,
+        )
+        anchor_widget = anchor_widget if isinstance(anchor_widget, QWidget) else None
+        v_cfg = load_voice_settings(self.config_path)
+        cur = resolve_effective_tts_engine(str(v_cfg.get('tts_engine') or 'auto'))
+        eff_eng = cur if cur != 'auto' else 'openai'
+        act_prov, _act_m, _ = self._active_brain_and_model_summary()
+        prov_attr = get_provider_attribution(act_prov, config_path=self.config_path) if act_prov else {}
+        eng_voices = list_voices_for_engine(eff_eng)
+        cur_vid, is_pinned = resolve_active_voice_for_ai_and_engine(
+            act_prov, eff_eng, config_path=self.config_path, voices=eng_voices
+        )
+        cached_match = get_cached_voice_match(
+            provider_id=act_prov, engine_id=eff_eng, config_path=self.config_path, voices=eng_voices
+        )
+
+        menu = QMenu(self)
+        menu.setToolTipsVisible(True)
+        menu.setStyleSheet(
+            'QMenu { background: #161922; color: #e6edf3; border: 1px solid #2b313e; padding: 6px; border-radius: 8px; } '
+            'QMenu::item { padding: 6px 14px; border-radius: 5px; font-size: 12.5px; } '
+            'QMenu::item:selected { background: #232938; }'
+        )
+        hdr = menu.addAction(
+            f'🗣 {TTS_ENGINE_SHORT_LABELS.get(eff_eng, eff_eng.title())} Voices — updates automatically when Engine changes'
+        )
+        hdr.setEnabled(False)
+        menu.addSeparator()
+
+        def _save_character_pick(vid: str, *, pin: bool = True):
+            vbe = dict(prov_attr.get('voice_by_engine') or {})
+            vpbe = dict(prov_attr.get('voice_pinned_by_engine') or {})
+            vbe[eff_eng] = vid
+            if pin:
+                vpbe[eff_eng] = True
+            else:
+                vpbe.pop(eff_eng, None)
+            if act_prov:
+                save_provider_attribution(
+                    act_prov,
+                    {'voice_by_engine': vbe, 'voice_pinned_by_engine': vpbe},
+                    config_path=self.config_path,
+                )
+            key_map = {
+                'openai': 'voice_name',
+                'gemini': 'gemini_voice_name',
+                'deepseek': 'deepseek_voice_name',
+                'deepgram': 'deepgram_voice_name',
+                'cartesia': 'cartesia_voice_id',
+                'elevenlabs': 'elevenlabs_voice_id',
+                'groq': 'groq_voice_name',
+                'system': 'sapi_voice_name',
+            }
+            if eff_eng in key_map:
+                save_voice_settings({key_map[eff_eng]: vid}, config_path=self.config_path)
+            self._refresh_voice_bar_pills()
+            self._apply_voice_avatar_settings()
+            self.show_notice(
+                f'🗣 Voice Character set to {vid} ({TTS_ENGINE_SHORT_LABELS.get(eff_eng, eff_eng)})'
+            )
+
+        if cached_match and cached_match.get('best_voice_id'):
+            best_v = str(cached_match['best_voice_id'])
+            auto_act = QAction(f'✨ Auto (AI Matched): {best_v}', menu)
+            auto_act.setToolTip('Let AI pick the best matching voice character and clear manual pin.')
+            auto_act.triggered.connect(lambda _c=False, bv=best_v: _save_character_pick(bv, pin=False))
+            menu.addAction(auto_act)
+            menu.addSeparator()
+
+        for vid, display_lbl in eng_voices:
+            va = QAction(display_lbl, menu)
+            va.setCheckable(True)
+            va.setChecked(vid == cur_vid)
+            va.triggered.connect(lambda _c=False, v=vid: _save_character_pick(v, pin=True))
+            menu.addAction(va)
+
+        target_w = anchor_widget if isinstance(anchor_widget, QWidget) else getattr(self, 'voice_character_btn', None)
+        if isinstance(target_w, QWidget):
+            pos = target_w.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 4))
+            if pos.y() < 40:
+                pos = target_w.mapToGlobal(QPoint(0, target_w.height() + 4))
+        else:
+            from PySide6.QtGui import QCursor
+            pos = QCursor.pos()
+        menu.exec(pos)
+
+    @Slot()
     def _show_voice_tts_menu(self, anchor_widget=None):
         from palace_config import get_provider_attribution, save_provider_attribution
         from voice_service import (
@@ -22782,7 +23100,7 @@ class PalaceWindow(QMainWindow):
                 sp_menu.addAction(va)
             if len(ids) > max_items:
                 more_v = QAction(f'… {len(ids) - max_items} more in Voice Settings', sp_menu)
-                more_v.triggered.connect(lambda: self.open_manage_ais('Voice & Audio'))
+                more_v.triggered.connect(lambda: self.open_manage_ais('Audio & Microphone'))
                 sp_menu.addAction(more_v)
 
         if cached_match and (cached_match.get('green_ids') or cached_match.get('red_ids')):
@@ -22891,6 +23209,7 @@ class PalaceWindow(QMainWindow):
             if norm_e != 'auto' and act_prov:
                 self._trigger_async_ai_voice_match(act_prov, norm_e, force_refresh=False)
             self._refresh_voice_bar_pills()
+            self._apply_voice_avatar_settings()
             self.show_notice(f'🔊 Switched Speaking Engine to {TTS_ENGINE_SHORT_LABELS.get(norm_e, norm_e)}')
 
         missing_any = False
@@ -22910,7 +23229,7 @@ class PalaceWindow(QMainWindow):
         footer_lbl = '⚙ All Voice Settings & Missing API Keys…' if missing_any else '⚙ All Voice Settings & API Keys…'
         more_act = QAction(footer_lbl, menu)
         more_act.setToolTip('Open full Voice & Audio settings panel.')
-        more_act.triggered.connect(lambda: self.open_manage_ais('Voice & Audio'))
+        more_act.triggered.connect(lambda: self.open_manage_ais('Audio & Microphone'))
         menu.addAction(more_act)
         target_w = anchor_widget if isinstance(anchor_widget, QWidget) else getattr(self, 'voice_tts_btn', None)
         if isinstance(target_w, QWidget):
@@ -23188,7 +23507,7 @@ class PalaceWindow(QMainWindow):
         win.mute_toggled.connect(_on_stage_mute)
         win.stop_speaking_requested.connect(self._stop_avatar_speech_only)
         win.end_talk_requested.connect(lambda: self.stop_all_voice_modes(notice='Talk Mode / Live Voice ended.'))
-        win.open_settings_requested.connect(lambda: self.open_manage_ais('Voice & Audio'))
+        win.open_settings_requested.connect(lambda: self.open_manage_ais('Audio & Microphone'))
         win.return_to_chat_requested.connect(self._return_from_voice_avatar_to_chat)
         if hasattr(win, 'profile_menu_requested'):
             win.profile_menu_requested.connect(
@@ -23197,6 +23516,10 @@ class PalaceWindow(QMainWindow):
         if hasattr(win, 'model_control_requested'):
             win.model_control_requested.connect(
                 lambda w=win: self._show_voice_tts_menu(getattr(w, 'top_model_pill_btn', None))
+            )
+        if hasattr(win, 'voice_character_menu_requested'):
+            win.voice_character_menu_requested.connect(
+                lambda w=win: self._show_voice_character_menu(getattr(w, 'top_voice_pill_btn', None))
             )
         self._voice_avatar_window = win
         return win
@@ -23446,6 +23769,8 @@ class PalaceWindow(QMainWindow):
                 self.voice_brain_btn.hide()
             if hasattr(self, 'voice_tts_btn'):
                 self.voice_tts_btn.hide()
+            if hasattr(self, 'voice_character_btn'):
+                self.voice_character_btn.hide()
         if exit_talk_only:
             if getattr(self, '_talk_only_mode', False):
                 self._exit_talk_only_mode(silent=bool(notice), stop_voice=False)
@@ -23580,7 +23905,7 @@ class PalaceWindow(QMainWindow):
                         is_silent = mode_slug in {'input_only', 'auto_send_silent'}
                         if hasattr(self, 'voice_brain_btn'):
                             self.voice_brain_btn.setVisible(not is_silent)
-                        for btn_attr in ('voice_tts_btn', 'voice_avatar_btn'):
+                        for btn_attr in ('voice_tts_btn', 'voice_character_btn', 'voice_avatar_btn'):
                             if hasattr(self, btn_attr):
                                 getattr(self, btn_attr).setVisible(not is_silent)
                         self._sync_composer_live_bar_visibility()
@@ -23709,6 +24034,8 @@ class PalaceWindow(QMainWindow):
                 self.voice_brain_btn.setVisible(not is_silent_mode)
             if hasattr(self, 'voice_tts_btn'):
                 self.voice_tts_btn.setVisible(not is_silent_mode)
+            if hasattr(self, 'voice_character_btn'):
+                self.voice_character_btn.setVisible(not is_silent_mode)
             if hasattr(self, 'voice_cost_badge'):
                 self.voice_cost_badge.show()
                 self._refresh_bottom_cost_label()
@@ -28556,6 +28883,10 @@ class PalaceWindow(QMainWindow):
                 self._primary_turn_pct = min(96, int(getattr(self, '_primary_turn_pct', 35)) + 15)
                 self._update_inline_status_banner()
                 self._rebuild_parallel_ops_bar()
+        elif kind in ('credit_warning', 'credit_paused'):
+            self.show_credit_notice_popup(ev)
+            if kind == 'credit_paused':
+                self.refresh_waiting_jobs()
 
     @Slot(object)
     def answer_ready(self, result):
@@ -28980,6 +29311,11 @@ class PalaceWindow(QMainWindow):
                     self._primary_turn_pct = ctx.pct
                     self._update_inline_status_banner()
                     self._rebuild_parallel_ops_bar()
+        elif kind in ('credit_warning', 'credit_paused'):
+            if kind == 'credit_paused':
+                self.refresh_waiting_jobs()
+            if is_fg:
+                self.show_credit_notice_popup(ev)
 
     def _finalize_automation_ctx(self, ctx: TurnContext, *, ok: bool, error: str = ''):
         if not ctx.automation_id:

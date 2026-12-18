@@ -25,6 +25,7 @@ _KV_ATTR_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(?:"([^"]*)"|(\d+))')
 
 _FILE_LIST_TAG_RE = re.compile(r"\[FILE_LIST\b([^\]]*)\]", re.IGNORECASE)
 _FILE_READ_TAG_RE = re.compile(r"\[FILE_READ\b([^\]]*)\]", re.IGNORECASE)
+_FILE_MAP_TAG_RE = re.compile(r"\[FILE_MAP\b([^\]]*)\]", re.IGNORECASE)
 
 _FILE_WRITE_BLOCK_RE = re.compile(
     r'\[FILE_WRITE\b([^\]]*)\]\s*\r?\n?<<<CONTENT\r?\n(?P<content>.*?)\r?\n?>>>\s*(?:\[/FILE_WRITE\])?',
@@ -73,6 +74,78 @@ def _resolve_target_path(raw_path: str, project_folder: str = "") -> Path:
         return p
 
 
+def _resolve_workspace_map_root(target_path: Path, project_folder: str = "") -> Path:
+    """Resolve the best workspace root directory for a given target path."""
+    try:
+        t_res = Path(target_path).resolve(strict=False)
+    except OSError:
+        t_res = Path(target_path)
+
+    if project_folder:
+        try:
+            pf = Path(project_folder).expanduser().resolve(strict=False)
+        except OSError:
+            pf = Path(project_folder).expanduser()
+        try:
+            if pf.is_dir() and (t_res == pf or pf in t_res.parents):
+                return pf
+        except OSError:
+            pass
+
+    base = t_res.parent
+    cur = base
+    for _ in range(5):
+        try:
+            if (
+                (cur / ".git").exists()
+                or (cur / ".fairybread").exists()
+                or (cur / "ARCHITECTURE_MAP.md").exists()
+            ):
+                return cur
+        except OSError:
+            break
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return base
+
+
+def _refresh_workspace_map_safe(
+    target_path: Path,
+    *,
+    project_folder: str = "",
+    config_path: Path = CONFIG_PATH,
+    permissions: dict[str, Any] | None = None,
+) -> str:
+    """Rebuild ARCHITECTURE_MAP.md for the target's workspace if path policy allows writing it."""
+    try:
+        root = _resolve_workspace_map_root(Path(target_path), project_folder)
+    except Exception:
+        return ""
+
+    map_file = root / "ARCHITECTURE_MAP.md"
+    try:
+        decision = evaluate_path_access(
+            map_file,
+            "write",
+            config_path=config_path,
+            permissions=permissions if isinstance(permissions, dict) else None,
+        )
+    except Exception:
+        return ""
+    if getattr(decision, "decision", "") != "allow":
+        return ""
+
+    try:
+        from atlas_service import rebuild_workspace_atlas
+
+        rebuild_workspace_atlas(root, write_markdown=True)
+        return str(map_file)
+    except Exception:
+        return ""
+
+
 def execute_readonly_workspace_tools_in_text(
     response_text: str,
     *,
@@ -80,8 +153,13 @@ def execute_readonly_workspace_tools_in_text(
     config_path: Path = CONFIG_PATH,
     permissions: dict[str, Any] | None = None,
 ) -> str:
-    """Execute read-only [FILE_LIST] and [FILE_READ] requests and return formatted results."""
-    if not response_text or ("[FILE_LIST" not in response_text.upper() and "[FILE_READ" not in response_text.upper()):
+    """Execute read-only [FILE_LIST], [FILE_READ], and [FILE_MAP] requests and return formatted results."""
+    _upper_resp = (response_text or "").upper()
+    if not response_text or (
+        "[FILE_LIST" not in _upper_resp
+        and "[FILE_READ" not in _upper_resp
+        and "[FILE_MAP" not in _upper_resp
+    ):
         return ""
 
     outputs: list[str] = []
@@ -151,13 +229,66 @@ def execute_readonly_workspace_tools_in_text(
         except OSError as exc:
             outputs.append(f"[📄 FILE_READ `{target}`]: Error: {exc}")
 
+    for m in _FILE_MAP_TAG_RE.finditer(response_text):
+        attrs = _parse_attrs(m.group(1))
+        raw_p = attrs.get("path") or project_folder or "."
+        if _is_placeholder_path(raw_p):
+            outputs.append(
+                f"[🗺 FILE_MAP]: Placeholder path '{raw_p}' is not a real path — supply an actual project path."
+            )
+            continue
+        target = _resolve_target_path(raw_p, project_folder)
+        dec = evaluate_path_access(target, "read", config_path=config_path, permissions=permissions)
+        if dec.decision != "allow":
+            outputs.append(f"[🛡 FILE_MAP Blocked `{target}`]: {dec.reason}")
+            continue
+        try:
+            root_dir = target.parent if target.is_file() else target
+        except OSError:
+            root_dir = target
+        arch_map_path = root_dir / "ARCHITECTURE_MAP.md"
+        if not arch_map_path.is_file():
+            w_dec = evaluate_path_access(
+                arch_map_path, "write", config_path=config_path, permissions=permissions
+            )
+            if w_dec.decision != "allow":
+                outputs.append(
+                    f"[🗺 FILE_MAP `{root_dir}`]: (write-protected by Access Policy; no ARCHITECTURE_MAP.md on disk yet)"
+                )
+                continue
+        try:
+            from atlas_service import read_workspace_map
+
+            map_txt = read_workspace_map(root_dir)
+        except Exception as exc:
+            outputs.append(f"[🗺 FILE_MAP `{root_dir}`]: Error: {exc}")
+            continue
+        outputs.append(f"[🗺 FILE_MAP `{root_dir}`]:\n{map_txt or '(no map generated yet)'}")
+
     return "\n\n".join(outputs)
 
 
-def execute_approved_action(action: dict[str, Any]) -> tuple[bool, str]:
+def execute_approved_action(
+    action: dict[str, Any],
+    *,
+    refresh_map: bool = True,
+) -> tuple[bool, str]:
     """Execute one approved workspace action dict (`file_write`, `file_patch`, or `run_cmd`)."""
     kind = str(action.get("kind") or "").strip().lower()
     payload = action.get("payload") or {}
+
+    def _maybe_refresh(path_obj: Path) -> None:
+        if not refresh_map:
+            return
+        try:
+            _refresh_workspace_map_safe(
+                path_obj,
+                project_folder=str(action.get("project_folder") or ""),
+                config_path=Path(action.get("config_path") or CONFIG_PATH),
+                permissions=action.get("permissions") if isinstance(action.get("permissions"), dict) else None,
+            )
+        except Exception:
+            pass
 
     if kind == "file_write":
         target = Path(str(action.get("path") or ""))
@@ -165,6 +296,7 @@ def execute_approved_action(action: dict[str, Any]) -> tuple[bool, str]:
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
+            _maybe_refresh(target)
             return True, f"Wrote {len(content)} chars to `{target}`."
         except OSError as exc:
             return False, f"Failed writing `{target}`: {exc}"
@@ -190,6 +322,7 @@ def execute_approved_action(action: dict[str, Any]) -> tuple[bool, str]:
             else:
                 updated = cur_txt.replace(old_txt, new_txt, 1)
             target.write_text(updated, encoding="utf-8")
+            _maybe_refresh(target)
             return True, f"Patched `{target}` cleanly."
         except OSError as exc:
             return False, f"Failed patching `{target}`: {exc}"
@@ -258,6 +391,9 @@ def process_workspace_actions_in_text(
                 "summary": summary,
                 "preview": f"Write `{target}` ({len(content)} chars)",
                 "payload": {"content": content},
+                "project_folder": project_folder,
+                "config_path": str(config_path),
+                "permissions": cfg,
             },
         ))
 
@@ -277,6 +413,9 @@ def process_workspace_actions_in_text(
                 "summary": summary,
                 "preview": f"Patch `{target}` (-{len(old_t.splitlines())} / +{len(new_t.splitlines())} lines)",
                 "payload": {"target": old_t, "replacement": new_t},
+                "project_folder": project_folder,
+                "config_path": str(config_path),
+                "permissions": cfg,
             },
         ))
 
@@ -333,7 +472,7 @@ def process_workspace_actions_in_text(
                 continue
 
         if dec.decision == "allow":
-            ok, res_msg = execute_approved_action(act)
+            ok, res_msg = execute_approved_action(act, refresh_map=False)
             act["succeeded"] = ok
             act["output"] = res_msg
             executed.append(act)
@@ -345,5 +484,28 @@ def process_workspace_actions_in_text(
             pending.append(act)
             tag = "🛡 Write Exclusion" if dec.excluded else "⏸ Approval Required"
             md_lines.append(f"**{tag} (`{act['preview']}`)**: {dec.reason}")
+
+    refreshed_roots: set[str] = set()
+    for act in executed:
+        if act.get("kind") not in {"file_write", "file_patch"} or not act.get("succeeded"):
+            continue
+        try:
+            tgt = Path(str(act.get("path") or ""))
+            act_proj = str(act.get("project_folder") or project_folder or "")
+            root = _resolve_workspace_map_root(tgt, act_proj)
+        except Exception:
+            continue
+        key = str(root)
+        if key in refreshed_roots:
+            continue
+        refreshed_roots.add(key)
+        refreshed = _refresh_workspace_map_safe(
+            tgt,
+            project_folder=act_proj,
+            config_path=config_path,
+            permissions=cfg,
+        )
+        if refreshed:
+            md_lines.append(f"🗺 **Workspace Map Refreshed**: `{refreshed}`")
 
     return executed, pending, "\n".join(md_lines)

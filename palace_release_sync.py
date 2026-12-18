@@ -256,23 +256,26 @@ def build_installers_and_sync_verify_html() -> list[Path]:
 def commit_and_push_git(ver: str, notes: str) -> None:
     print("[4/6] Staging, committing, and pushing source + website (docs/) to GitHub...")
     subprocess.run(["git", "add", "-u"], cwd=str(ROOT), check=True)
+    root_py_files = [
+        p.name
+        for p in sorted(ROOT.glob("*.py"))
+        if p.is_file() and p.name not in EXCLUDED_FILES
+    ]
+    extra_paths = [
+        "streaming/",
+        "docs/",
+        "assets/avatars/",
+        "theme_assets/",
+        "fairybread_setup.iss",
+        "CHANGELOG.md",
+        "README.md",
+        "USER_GUIDE.md",
+        "catalog_feed_template.json",
+    ]
+    if (ROOT / "ARCHITECTURE_MAP.md").is_file():
+        extra_paths.append("ARCHITECTURE_MAP.md")
     subprocess.run(
-        [
-            "git",
-            "add",
-            "streaming/",
-            "docs/",
-            "assets/avatars/",
-            "theme_assets/",
-            "fairybread_setup.iss",
-            "palace_release_sync.py",
-            "palace_promote.py",
-            "palace_ouroboros.py",
-            "CHANGELOG.md",
-            "README.md",
-            "USER_GUIDE.md",
-            "catalog_feed_template.json",
-        ],
+        ["git", "add", "--", *root_py_files, *extra_paths],
         cwd=str(ROOT),
         check=True,
     )

@@ -110,7 +110,7 @@ def _extract_tool_call_fields(match: re.Match, *, default_span: int = 220) -> tu
     raw_attrs_str = (match.group("attrs") or "").strip()
     attrs = _parse_idle_tag_attrs(raw_attrs_str)
     t_file = (attrs.get("file") or attrs.get("path") or attrs.get("key") or "").strip()
-    t_query = (attrs.get("query") or attrs.get("symbol") or attrs.get("version") or attrs.get("notes") or attrs.get("value") or "").strip()
+    t_query = (attrs.get("query") or attrs.get("symbol") or attrs.get("version") or attrs.get("notes") or attrs.get("value") or attrs.get("name") or attrs.get("flow") or "").strip()
     if not t_query and raw_attrs_str and ("{" in raw_attrs_str or "}" in raw_attrs_str):
         t_query = raw_attrs_str
     try:
@@ -645,6 +645,51 @@ def execute_sandbox_tool(
                 )
             except Exception as exc:
                 return f"Release sync error: {exc}"
+    if name in {"atlas_index", "architecture_atlas"}:
+        try:
+            from atlas_service import atlas_index
+            return atlas_index()
+        except Exception as exc:
+            return f"Atlas index error: {exc}"
+    if name in {"atlas_flow", "atlas_flows"}:
+        try:
+            from atlas_service import atlas_flow, load_atlas_flows
+            if query_arg:
+                return atlas_flow(query_arg)
+            return ", ".join(sorted(load_atlas_flows()))
+        except Exception as exc:
+            return f"Atlas flow error: {exc}"
+    if name in {"atlas_symbol", "atlas_callers"}:
+        try:
+            from atlas_service import atlas_symbol
+            return atlas_symbol(query_arg or file_arg)
+        except Exception as exc:
+            return f"Atlas symbol error: {exc}"
+    if name in {"runtime_policy", "get_policy", "policy_lookup"}:
+        try:
+            import json
+            import runtime_policy
+
+            requested = str(query_arg or file_arg or "").strip()
+            scope = "providers"
+            key = requested
+            if ":" in requested:
+                candidate_scope, candidate_key = requested.split(":", 1)
+                if candidate_scope.strip().lower() in {
+                    "global", "provider", "providers", "file", "files"
+                }:
+                    scope = candidate_scope.strip().lower()
+                    key = candidate_key.strip()
+
+            if scope in {"provider", "providers"}:
+                policy = runtime_policy.get_provider_policy(key or "default")
+            elif scope in {"file", "files"}:
+                policy = runtime_policy.get_file_policy(key or "default")
+            else:
+                policy = runtime_policy.load_runtime_policies().get("global", {})
+            return json.dumps(policy, indent=2, ensure_ascii=False)
+        except Exception as exc:
+            return f"Runtime policy error: {exc}"
     return f"Unknown tool '{name}'."
 
 
@@ -660,6 +705,12 @@ _READONLY_ON_DEMAND_TOOLS = {
     "read_symbol",
     "read_source_file",
     "inspect_palace_ui",
+    "atlas_index",
+    "atlas_flow",
+    "atlas_symbol",
+    "runtime_policy",
+    "get_policy",
+    "policy_lookup",
 }
 
 
@@ -721,7 +772,7 @@ def execute_all_code_tools_in_text(
 
 
 def _iter_idle_patch_blocks(text: str) -> list[dict[str, Any]]:
-    """Structurally find real `[IDLE_PATCH]` spans, matching closed or unclosed hunk blocks."""
+    """Structurally find real `[IDLE_PATCH]` spans; mark unclosed blocks truncated instead of scavenging them."""
     src = text or ""
     if "[IDLE_PATCH" not in src.upper():
         return []
@@ -733,48 +784,67 @@ def _iter_idle_patch_blocks(text: str) -> list[dict[str, Any]]:
         # Ignore inline single-backticked prose mentions like `[IDLE_PATCH file="x.py"]`
         if hm.start() > 0 and src[hm.start() - 1] == "`" and hm.end() < len(src) and src[hm.end()] == "`":
             continue
+        header_raw = hm.group(0) or ""
+        mode_m = re.search(r'\bmode\s*=\s*["\']?([A-Za-z0-9_-]+)', header_raw, re.IGNORECASE)
+        mode_val = mode_m.group(1).strip().lower() if mode_m else ""
         next_start = headers[idx + 1].start() if idx + 1 < len(headers) else len(src)
         slice_txt = src[hm.end() : next_start]
         close_m = _IDLE_PATCH_CLOSE_ONLY_RE.search(slice_txt)
         if close_m is not None:
             body = slice_txt[: close_m.start()]
             block_end = hm.end() + close_m.end()
+            truncated = False
         else:
-            hunk_ms = list(_IDLE_HUNK_PATTERN.finditer(slice_txt))
-            if not hunk_ms:
-                continue
-            last_h = hunk_ms[-1]
-            body = slice_txt[: last_h.end()]
-            block_end = hm.end() + last_h.end()
+            # Never silently execute unclosed/truncated blocks as if complete.
+            body = ""
+            block_end = next_start
+            truncated = True
         blocks.append(
             {
                 "file": (hm.group("file") or "").strip(),
                 "summary": (hm.group("summary") or "").strip(),
+                "mode": mode_val,
                 "body": body,
                 "start": hm.start(),
                 "end": block_end,
+                "truncated": truncated,
             }
         )
     return blocks
 
 
 def extract_patch_manifest_files(prompt_text: str) -> list[str]:
-    """Return ordered, deduplicated allowlisted .py files explicitly named in a patch request."""
+    """Return ordered, deduplicated target .py files explicitly requested (respecting negative exclusions)."""
     text = str(prompt_text or "")
     if not text:
         return []
     try:
-        from palace_ouroboros import EDITABLE_PALACE_FILES, normalize_editable_relpath
-        allow_map = {Path(f).name.lower(): f for f in EDITABLE_PALACE_FILES}
+        from palace_ouroboros import get_editable_palace_files, is_safe_sandbox_relpath, normalize_editable_relpath
+        known_map: dict[str, str] = {}
+        for f in sorted(get_editable_palace_files(), key=lambda x: (x.count("/"), x)):
+            known_map.setdefault(Path(f).name.lower(), f)
     except Exception:
         return []
+    neg_re = re.compile(
+        r"(?:\bdo\s+not\s+(?:touch|edit|modify|change|patch)\b"
+        r"|\bdon'?t\s+(?:touch|edit|modify|change|patch)\b"
+        r"|\bleave\b.{0,30}\b(?:untouched|alone|as[- ]is)\b"
+        r"|\bwithout\s+(?:editing|modifying|touching|changing)\b"
+        r"|\bexclud(?:e|ing)\b|\bexcept\s+for?\b)",
+        re.IGNORECASE,
+    )
     found: list[str] = []
     seen: set[str] = set()
     for m in re.finditer(r'\b([A-Za-z0-9_./\\-]+\.py)\b', text):
+        prefix_ctx = text[max(0, m.start() - 90) : m.start()]
+        if neg_re.search(prefix_ctx):
+            continue
         raw = m.group(1)
         norm = normalize_editable_relpath(raw) or Path(raw).name
-        key = Path(norm).name.lower()
-        canonical = allow_map.get(key)
+        if not is_safe_sandbox_relpath(norm):
+            continue
+        canonical = known_map.get(Path(norm).name.lower(), norm)
+        key = canonical.lower()
         if canonical and key not in seen:
             seen.add(key)
             found.append(canonical)
@@ -782,7 +852,7 @@ def extract_patch_manifest_files(prompt_text: str) -> list[str]:
 
 
 def extract_mismatch_context_snippet(file_path: Path, target_text: str, radius: int = 30) -> str:
-    """Locate the closest matching region in file_path for a mismatched <<<TARGET block and return exact lines."""
+    """Locate the closest multi-line matching region in file_path for a mismatched <<<TARGET block."""
     if not file_path or not file_path.exists():
         return ""
     try:
@@ -790,25 +860,31 @@ def extract_mismatch_context_snippet(file_path: Path, target_text: str, radius: 
         src_lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
         if not src_lines:
             return ""
-        tgt_lines = [ln.strip() for ln in (target_text or "").splitlines() if ln.strip()]
+        tgt_lines = [ln.strip() for ln in (target_text or "").splitlines() if ln.strip()][:4]
         anchor = tgt_lines[0] if tgt_lines else ""
         if not anchor:
             return ""
         best_idx = 0
-        best_ratio = 0.0
+        best_score = -1.0
+        n_tgt = len(tgt_lines)
         for idx, line in enumerate(src_lines):
             stripped = line.strip()
             if not stripped:
                 continue
-            if anchor in stripped or stripped in anchor:
+            r0 = 1.0 if (anchor in stripped or stripped in anchor) else _difflib.SequenceMatcher(None, anchor, stripped).ratio()
+            if r0 < 0.45:
+                continue
+            win_score = r0
+            if n_tgt > 1:
+                src_win = [src_lines[k].strip() for k in range(idx, min(len(src_lines), idx + n_tgt + 4)) if src_lines[k].strip()]
+                sub_hits = 0.0
+                for tl in tgt_lines[1:]:
+                    sub_hits += max((_difflib.SequenceMatcher(None, tl, sw).ratio() for sw in src_win), default=0.0)
+                win_score += sub_hits
+            if win_score > best_score:
+                best_score = win_score
                 best_idx = idx
-                best_ratio = 1.0
-                break
-            ratio = _difflib.SequenceMatcher(None, anchor, stripped).ratio()
-            if ratio > best_ratio:
-                best_ratio = ratio
-                best_idx = idx
-        if best_ratio < 0.45:
+        if best_score < 0.45:
             return ""
         lo = max(0, best_idx - max(5, int(radius)))
         hi = min(len(src_lines), best_idx + max(10, int(radius)))
@@ -819,7 +895,7 @@ def extract_mismatch_context_snippet(file_path: Path, target_text: str, radius: 
 
 
 def promote_staged_files_to_live(rel_files: list[str]) -> tuple[bool, str]:
-    """Verify py_compile across all staged files and atomically promote them to LIVE_DIR + source_mirror."""
+    """Verify staged files, fail-closed backup to last_known_good, and swap atomically with rollback."""
     import os as _os
     import py_compile as _py_compile
     import tempfile as _tempfile
@@ -831,58 +907,98 @@ def promote_staged_files_to_live(rel_files: list[str]) -> tuple[bool, str]:
         SOURCE_REPO_DIR,
         STAGING_DIR,
         backup_live_to_last_known_good,
+        is_safe_sandbox_relpath,
         normalize_editable_relpath,
     )
-    resolved: list[tuple[str, Path]] = []
+    resolved: list[tuple[str, Path, bytes]] = []
     for raw in rel_files:
         rel = normalize_editable_relpath(raw) or Path(raw).name
+        if not is_safe_sandbox_relpath(rel):
+            return False, f"Unsafe target path refused: '{raw}'"
         fp = STAGING_DIR / rel
         if not fp.exists():
             return False, f"Missing staged file: {fp}"
-        try:
-            _py_compile.compile(str(fp), doraise=True)
-        except Exception as exc:
-            return False, f"py_compile failed for staged {rel}: {exc}"
-        resolved.append((rel, fp))
+        if rel.lower().endswith(".py"):
+            try:
+                _py_compile.compile(str(fp), doraise=True)
+            except Exception as exc:
+                return False, f"py_compile failed for staged {rel}: {exc}"
+        resolved.append((rel, fp, fp.read_bytes()))
     live_dir = LIVE_DIR.resolve(strict=True)
     if live_dir == SOURCE_REPO_DIR.resolve():
         return True, "Staged files verified (live runtime equals source repo; live copy skipped)."
     try:
         backup_live_to_last_known_good()
-    except Exception:
-        pass
+    except Exception as bk_exc:
+        return False, f"Fail-closed promotion aborted: backup_live_to_last_known_good failed ({bk_exc})."
+
     mirror_dir = SANDBOX_ROOT / "source_mirror"
-    promoted: list[str] = []
-    for rel, staged_fp in resolved:
-        live_dst = live_dir / rel
-        live_dst.parent.mkdir(parents=True, exist_ok=True)
-        tmp_live: Path | None = None
+    pre_live_bytes: dict[Path, bytes | None] = {}
+    pre_mirror_bytes: dict[Path, bytes | None] = {}
+    for rel, _staged_fp, _b in resolved:
+        ldst = live_dir / rel
+        pre_live_bytes[ldst] = ldst.read_bytes() if ldst.exists() else None
+        if mirror_dir.exists():
+            mdst = mirror_dir / rel
+            pre_mirror_bytes[mdst] = mdst.read_bytes() if mdst.exists() else None
+
+    def _atomic_swap_bytes(dst: Path, payload: bytes) -> None:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp_p: Path | None = None
         try:
             with _tempfile.NamedTemporaryFile(
                 mode="wb",
-                dir=str(live_dst.parent),
-                prefix=f".{live_dst.name}.",
+                dir=str(dst.parent),
+                prefix=f".{dst.name}.",
                 suffix=".tmp",
                 delete=False,
             ) as tmp_fh:
-                tmp_fh.write(staged_fp.read_bytes())
-                tmp_live = Path(tmp_fh.name)
-            _os.replace(tmp_live, live_dst)
-            tmp_live = None
-            if mirror_dir.exists():
-                m_dst = mirror_dir / rel
-                m_dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(staged_fp, m_dst)
-            promoted.append(rel)
+                tmp_fh.write(payload)
+                tmp_p = Path(tmp_fh.name)
+            _os.replace(tmp_p, dst)
+            tmp_p = None
         finally:
-            if tmp_live is not None and tmp_live.exists():
+            if tmp_p is not None and tmp_p.exists():
                 try:
-                    tmp_live.unlink()
+                    tmp_p.unlink()
                 except OSError:
                     pass
+
+    swapped_live: list[Path] = []
+    swapped_mirror: list[Path] = []
+    promoted: list[str] = []
+    try:
+        for rel, _staged_fp, data in resolved:
+            live_dst = live_dir / rel
+            _atomic_swap_bytes(live_dst, data)
+            swapped_live.append(live_dst)
+            if mirror_dir.exists():
+                m_dst = mirror_dir / rel
+                _atomic_swap_bytes(m_dst, data)
+                swapped_mirror.append(m_dst)
+            promoted.append(rel)
+    except Exception as swap_exc:
+        for dst_map, swapped_list in ((pre_live_bytes, swapped_live), (pre_mirror_bytes, swapped_mirror)):
+            for dst in reversed(swapped_list):
+                orig = dst_map.get(dst)
+                try:
+                    if orig is None:
+                        if dst.exists():
+                            dst.unlink()
+                    else:
+                        _atomic_swap_bytes(dst, orig)
+                except Exception:
+                    pass
+        return False, f"Atomic multi-file promotion rolled back cleanly after swap error: {swap_exc}"
+
     try:
         from memory_service import resolve_unapplied_patches_for_files as _res_up
         _res_up(promoted)
+    except Exception:
+        pass
+    try:
+        from atlas_service import rebuild_atlas_graph as _rebuild_atlas
+        _rebuild_atlas(live_dir)
     except Exception:
         pass
     return True, f"Atomically promoted {len(promoted)} staged file(s) to live runtime: {', '.join(promoted)}"
@@ -899,11 +1015,16 @@ def execute_live_autopatches_in_text(
     """Parse any [IDLE_PATCH file="..."] blocks in response_text, stage & preflight-verify them via palace_ouroboros,
     and return (cleaned_text, applied_files, status_or_reboot_summary).
     """
-    from palace_config import IS_DEVELOPER_EDITION
-    if not IS_DEVELOPER_EDITION:
+    try:
+        from access_policy import load_access_permissions
+        _perms = load_access_permissions()
+        _allow_self_patch = bool(_perms.get("allow_self_patch", True))
+    except Exception:
+        _allow_self_patch = False
+    if is_frozen_app() or not IS_DEVELOPER_EDITION or not _allow_self_patch:
         if response_text and "[IDLE_PATCH" in response_text.upper():
             cleaned_pub = _IDLE_PATCH_PATTERN.sub(
-                "[ℹ Live self-patching is disabled in the Public Edition to keep installations verified and consistent. "
+                "[ℹ Live self-patching is disabled in this runtime (frozen release or Access Policy Self-Patch OFF). "
                 "Please share proposed patches on https://fairybread.me/forum.html or email bm069au@gmail.com.]",
                 response_text,
             ).strip()
@@ -921,13 +1042,17 @@ def execute_live_autopatches_in_text(
     pending_sync: dict[str, dict[str, Any]] = {}
     marker_counter = 0
 
-    def _run_patch_block(p_file_raw: str, p_sum_raw: str, body: str) -> str:
+    def _run_patch_block(p_file_raw: str, p_sum_raw: str, body: str, *, mode: str = "", truncated: bool = False) -> str:
         nonlocal staging_synced, marker_counter
         p_file = (p_file_raw or "").strip()
         p_sum = (p_sum_raw or f"Autopatch to {p_file} by {author}").strip()
         body = body or ""
+        if truncated:
+            trunc_msg = "Truncated `[IDLE_PATCH]` block (missing `[/IDLE_PATCH]`) — retry with smaller chunks."
+            status_notes.append(f"⚠ **Autopatch Rejected (`{p_file}`)**: {trunc_msg}")
+            return f"[⚠ Autopatch Rejected: `{p_file}` — {trunc_msg}]"
         hunks = list(_IDLE_HUNK_PATTERN.finditer(body))
-        if not hunks:
+        if not hunks and mode != "create":
             no_hunk_msg = "Patch block contained no valid <<<TARGET / ===REPLACE / >>> hunks."
             status_notes.append(f"⚠ **Autopatch Rejected (`{p_file}`)**: {no_hunk_msg}")
             return f"[⚠ Autopatch Rejected: `{p_file}` — {no_hunk_msg}]"
@@ -937,11 +1062,18 @@ def execute_live_autopatches_in_text(
                 SANDBOX_ROOT,
                 SOURCE_REPO_DIR,
                 STAGING_DIR,
+                get_editable_palace_files,
+                is_safe_sandbox_relpath,
                 normalize_editable_relpath,
                 stage_palace_replace,
+                stage_palace_write_file,
                 sync_live_to_staging,
             )
             rel_file = normalize_editable_relpath(p_file) or Path(p_file).name
+            if not is_safe_sandbox_relpath(rel_file):
+                unsafe_msg = f"Unsafe path or unsupported extension: '{p_file}'."
+                status_notes.append(f"⚠ **Autopatch Rejected (`{p_file}`)**: {unsafe_msg}")
+                return f"[⚠ Autopatch Rejected: `{p_file}` — {unsafe_msg}]"
             try:
                 from access_policy import evaluate_path_access
                 live_target = LIVE_DIR / rel_file
@@ -950,8 +1082,10 @@ def execute_live_autopatches_in_text(
                     excl_msg = f"🛡 Write Exclusion (`{live_target}`): {acc_dec.reason}"
                     status_notes.append(f"⏸ **Approval Required (`{rel_file}`)**: {excl_msg}")
                     return f"[⏸ Approval Required: `{rel_file}` — {excl_msg}]"
-            except Exception:
-                pass
+            except Exception as pol_exc:
+                pol_msg = f"🛡 Access policy check failed (fail-closed): {pol_exc}"
+                status_notes.append(f"⏸ **Approval Required (`{rel_file}`)**: {pol_msg}")
+                return f"[⏸ Approval Required: `{rel_file}` — {pol_msg}]"
             if sync_before_apply and not staging_synced:
                 sync_live_to_staging()
                 staging_synced = True
@@ -960,7 +1094,7 @@ def execute_live_autopatches_in_text(
                 pre_call_snapshots[rel_file] = (
                     staged_fp.read_text(encoding="utf-8", errors="replace") if staged_fp.exists() else None
                 )
-            if rel_file in failed_files:
+            if rel_file in failed_files and not stage_only:
                 rb_msg = f"Atomic Turn Gate: '{rel_file}' rolled back because an earlier block in this turn failed validation."
                 status_notes.append(f"⚠ **Autopatch Rejected (`{p_file}`)**: {rb_msg}")
                 return f"[⚠ Autopatch Rejected: `{p_file}` — {rb_msg}]"
@@ -968,24 +1102,35 @@ def execute_live_autopatches_in_text(
             applied_hunk_count = 0
             last_msg = ""
             hunk_errors: list[str] = []
+            if mode == "create" and not hunks:
+                ok_c, msg_c = stage_palace_write_file(rel_file, body, author=author)
+                if ok_c:
+                    applied_hunk_count = 1
+                    last_msg = msg_c
+                else:
+                    hunk_errors.append(msg_c)
             for h_idx, h_match in enumerate(hunks, 1):
                 p_target = h_match.group("target") or ""
                 p_repl = h_match.group("replacement") or ""
-                if not p_target.strip() or p_target.strip() in {"exact existing lines", "# No existing file to replace"}:
-                    try:
-                        from palace_ouroboros import EDITABLE_PALACE_FILES
-                        allow_str = ", ".join(sorted(EDITABLE_PALACE_FILES))
-                    except Exception:
-                        allow_str = "allowlisted Palace .py files"
+                if p_target.strip() in {"__CREATE_FILE__", "# NEW FILE"}:
+                    ok, msg = stage_palace_write_file(rel_file, p_repl, author=author)
+                    if ok:
+                        applied_hunk_count += 1
+                        last_msg = msg
+                    else:
+                        hunk_errors.append(f"Hunk #{h_idx}: {msg}")
+                    continue
+                if (not p_target.strip() and staged_fp.exists()) or p_target.strip() in {"exact existing lines", "# No existing file to replace"}:
+                    allow_str = ", ".join(sorted(get_editable_palace_files()))
                     rej_msg = (
-                        f"Hunk #{h_idx}: <<<TARGET cannot be empty or placeholder; [IDLE_PATCH] only modifies existing lines "
-                        f"in allowlisted files ({allow_str})."
+                        f"Hunk #{h_idx}: <<<TARGET cannot be empty or placeholder on existing files "
+                        f"(use <<<TARGET __CREATE_FILE__ for new files; live files include: {allow_str[:240]})."
                     )
                     hunk_errors.append(rej_msg)
                     continue
                 is_last_hunk = (h_idx == len(hunks))
                 ok, msg = stage_palace_replace(
-                    p_file,
+                    rel_file,
                     p_target,
                     p_repl,
                     author=author,
@@ -1010,15 +1155,25 @@ def execute_live_autopatches_in_text(
                             ctx_hint = extract_mismatch_context_snippet(staged_fp, p_target, radius=30)
                         hunk_errors.append(f"Hunk #{h_idx}: {msg}{ctx_hint}")
 
-            # Atomic multi-hunk gate: if ANY hunk failed, or if the combined post-block AST method check fails,
-            # roll back staged_fp to pre_patch_snapshot so a half-patched file never leaks to LIVE_DIR!
-            if hunk_errors and pre_patch_snapshot is not None:
-                try:
-                    staged_fp.write_text(pre_patch_snapshot, encoding="utf-8")
-                except OSError:
-                    pass
-                applied_hunk_count = 0
-            elif applied_hunk_count > 0 and pre_patch_snapshot is not None and staged_fp.exists():
+            # In live mode (stage_only=False), roll back partial blocks so half-patched edits never go live.
+            # In transaction staging mode (stage_only=True), retain valid staged hunks if syntax still parses!
+            if hunk_errors:
+                keep_partial = False
+                if stage_only and applied_hunk_count > 0 and staged_fp.exists():
+                    try:
+                        import ast as _ast_part
+                        if staged_fp.name.lower().endswith(".py"):
+                            _ast_part.parse(staged_fp.read_text(encoding="utf-8", errors="replace"), filename=staged_fp.name)
+                        keep_partial = True
+                    except Exception:
+                        keep_partial = False
+                if not keep_partial and pre_patch_snapshot is not None:
+                    try:
+                        staged_fp.write_text(pre_patch_snapshot, encoding="utf-8")
+                    except OSError:
+                        pass
+                    applied_hunk_count = 0
+            elif applied_hunk_count > 0 and staged_fp.exists() and staged_fp.name.lower().endswith(".py"):
                 try:
                     import ast as _ast
                     import builtins as _builtins
@@ -1027,7 +1182,7 @@ def execute_live_autopatches_in_text(
                     tree = _ast.parse(post_txt, filename=staged_fp.name)
                     compile(tree, str(staged_fp), "exec", dont_inherit=True)
                     try:
-                        before_tree = _ast.parse(pre_patch_snapshot, filename=staged_fp.name)
+                        before_tree = _ast.parse(pre_patch_snapshot, filename=staged_fp.name) if pre_patch_snapshot is not None else None
                     except SyntaxError:
                         before_tree = None
 
@@ -1089,7 +1244,10 @@ def execute_live_autopatches_in_text(
                     missing_m = sorted(m for m in (self_now - self_before) if m not in defined_attrs)
                     missing_mod = sorted(m for m in (bare_now - bare_before) if m not in defined_names)
                     if missing_m or missing_mod:
-                        staged_fp.write_text(pre_patch_snapshot, encoding="utf-8")
+                        if pre_patch_snapshot is not None:
+                            staged_fp.write_text(pre_patch_snapshot, encoding="utf-8")
+                        elif staged_fp.exists():
+                            staged_fp.unlink()
                         applied_hunk_count = 0
                         missing_parts = [f"self.{m}()" for m in missing_m] + [f"{m}()" for m in missing_mod]
                         hunk_errors.append(
@@ -1097,7 +1255,10 @@ def execute_live_autopatches_in_text(
                             f"{', '.join(missing_parts)}."
                         )
                 except Exception as ast_exc:
-                    staged_fp.write_text(pre_patch_snapshot, encoding="utf-8")
+                    if pre_patch_snapshot is not None:
+                        staged_fp.write_text(pre_patch_snapshot, encoding="utf-8")
+                    elif staged_fp.exists():
+                        staged_fp.unlink()
                     applied_hunk_count = 0
                     hunk_errors.append(f"Atomic Multi-Hunk Syntax/AST Error (rolled back): {ast_exc}")
 
@@ -1144,7 +1305,13 @@ def execute_live_autopatches_in_text(
     if _patch_blocks:
         _repls: list[tuple[int, int, str]] = []
         for _blk in _patch_blocks:
-            _rep_txt = _run_patch_block(_blk["file"], _blk["summary"], _blk["body"])
+            _rep_txt = _run_patch_block(
+                _blk["file"],
+                _blk["summary"],
+                _blk["body"],
+                mode=_blk.get("mode", ""),
+                truncated=bool(_blk.get("truncated")),
+            )
             _repls.append((_blk["start"], _blk["end"], _rep_txt))
         _buf = response_text
         for _st, _en, _rt in reversed(_repls):
@@ -1165,23 +1332,24 @@ def execute_live_autopatches_in_text(
 
     _pre_patch_lkg_saved = False
 
-    for rel_f in sorted(failed_files):
-        prior_rec = pending_sync.pop(rel_f, None)
-        snap = pre_call_snapshots.get(rel_f)
-        if snap is not None and prior_rec is not None:
-            try:
-                prior_rec["staged_fp"].write_text(snap, encoding="utf-8")
-            except OSError:
-                pass
-        if prior_rec is not None:
-            status_notes.append(
-                f"⚠ **Atomic File Rollback (`{rel_f}`)**: Earlier staged block(s) for `{rel_f}` were rolled back because another block in the same turn failed validation."
-            )
-            for tok, m_pfile, _msum, _mh, _mtot in prior_rec["markers"]:
-                cleaned = cleaned.replace(
-                    tok,
-                    f"[⚠ Autopatch Rolled Back: `{m_pfile}` — sibling block on `{rel_f}` failed validation]",
+    if not stage_only:
+        for rel_f in sorted(failed_files):
+            prior_rec = pending_sync.pop(rel_f, None)
+            snap = pre_call_snapshots.get(rel_f)
+            if snap is not None and prior_rec is not None:
+                try:
+                    prior_rec["staged_fp"].write_text(snap, encoding="utf-8")
+                except OSError:
+                    pass
+            if prior_rec is not None:
+                status_notes.append(
+                    f"⚠ **Atomic File Rollback (`{rel_f}`)**: Earlier staged block(s) for `{rel_f}` were rolled back because another block in the same turn failed validation."
                 )
+                for tok, m_pfile, _msum, _mh, _mtot in prior_rec["markers"]:
+                    cleaned = cleaned.replace(
+                        tok,
+                        f"[⚠ Autopatch Rolled Back: `{m_pfile}` — sibling block on `{rel_f}` failed validation]",
+                    )
 
     for rel_file, rec in pending_sync.items():
         staged_fp = rec["staged_fp"]
@@ -1317,6 +1485,15 @@ def execute_live_autopatches_in_text(
                 )
             except Exception:
                 pass
+
+    if not stage_only and applied_files:
+        try:
+            from palace_ouroboros import LIVE_DIR
+            from atlas_service import rebuild_atlas_graph
+
+            rebuild_atlas_graph(LIVE_DIR)
+        except Exception:
+            pass
 
     _fence_lines = cleaned.splitlines(keepends=True)
     _unwrapped_lines: list[str] = []

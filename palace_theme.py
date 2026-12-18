@@ -1152,18 +1152,18 @@ def resolve_target_image_size(size_spec: str = "", prompt: str = "") -> tuple[in
         return IMAGE_SIZE_PRESETS[spec]
 
     # Check explicit pixel dimensions like '2560x1440' or '1640×856'
-    px_m = re.match(r"^(\d{2,4})\s*[x×]\s*(\d{2,4})(?:_?px)?$", spec)
+    px_m = re.match(r"^(\d{2,5})\s*[x×]\s*(\d{2,5})(?:_?px)?$", spec)
     if px_m:
-        w = max(128, min(4096, int(px_m.group(1))))
-        h = max(128, min(4096, int(px_m.group(2))))
+        w = max(128, min(12000, int(px_m.group(1))))
+        h = max(128, min(12000, int(px_m.group(2))))
         return w, h, f"{w}×{h} px"
 
     # Check physical print inches like '8x10in' or '8x10_inches' at 300 DPI
     in_m = re.match(r"^(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)_?(?:in|inch|inches)$", spec)
     if in_m:
         in_w, in_h = float(in_m.group(1)), float(in_m.group(2))
-        w = max(256, min(4096, int(round(in_w * 300))))
-        h = max(256, min(4096, int(round(in_h * 300))))
+        w = max(256, min(12000, int(round(in_w * 300))))
+        h = max(256, min(12000, int(round(in_h * 300))))
         return w, h, f"{w}×{h} px ({in_w:g}×{in_h:g} in @ 300 DPI)"
 
     # Inspect natural-language prompt for platform/print hints when size_spec is omitted or generic
@@ -1209,10 +1209,14 @@ def _fit_and_save_target_png(
     *,
     crop_offset_x: float = 0.0,
     crop_offset_y: float = 0.0,
+    dpi: int = 300,
+    upscale: int = 1,
 ) -> bool:
     """Decode generated image bytes, perform aspect-preserving crop + smooth Lanczos/bilinear scale
-    to exact (target_w, target_h), stamp 300 DPI print metadata (11811 dots/meter), and save PNG.
+    to final (target_w*upscale, target_h*upscale), stamp eff_dpi print metadata, and save PNG.
     """
+    eff_dpi = max(72, min(2400, int(dpi or 300)))
+    eff_up = int(upscale) if int(upscale or 1) in (1, 2, 4) else 1
     qimg = QImage()
     if not qimg.loadFromData(raw_bytes):
         return False
@@ -1220,8 +1224,19 @@ def _fit_and_save_target_png(
     if src_w <= 0 or src_h <= 0:
         return False
 
-    if (src_w, src_h) != (target_w, target_h):
-        target_ratio = target_w / float(target_h)
+    requested_w = max(1, int(target_w)) * eff_up
+    requested_h = max(1, int(target_h)) * eff_up
+    max_requested_edge = max(requested_w, requested_h)
+    if max_requested_edge > 12000:
+        cap_scale = 12000.0 / float(max_requested_edge)
+        final_w = max(1, min(12000, int(round(requested_w * cap_scale))))
+        final_h = max(1, min(12000, int(round(requested_h * cap_scale))))
+    else:
+        final_w = requested_w
+        final_h = requested_h
+
+    if (src_w, src_h) != (final_w, final_h):
+        target_ratio = final_w / float(final_h)
         src_ratio = src_w / float(src_h)
         ox = max(-1.0, min(1.0, float(crop_offset_x or 0.0)))
         oy = max(-1.0, min(1.0, float(crop_offset_y or 0.0)))
@@ -1237,15 +1252,16 @@ def _fit_and_save_target_png(
                 crop_y = max(0, min(max_y, int(round((max_y / 2.0) * (1.0 + oy)))))
                 qimg = qimg.copy(0, crop_y, src_w, crop_h)
         qimg = qimg.scaled(
-            target_w,
-            target_h,
+            final_w,
+            final_h,
             Qt.AspectRatioMode.IgnoreAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
 
-    # Stamp 300 DPI (11811 pixels per meter) so print apps respect exact physical dimensions
-    qimg.setDotsPerMeterX(11811)
-    qimg.setDotsPerMeterY(11811)
+    # Stamp eff_dpi print metadata so print apps respect exact physical dimensions
+    dpm = int(round(eff_dpi * 39.3700787))
+    qimg.setDotsPerMeterX(dpm)
+    qimg.setDotsPerMeterY(dpm)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.with_name(f"{out_path.name}.{uuid4().hex[:6]}.tmp.png")
     try:
@@ -2287,6 +2303,9 @@ def generate_ai_image_to_png(
     error_out: list[str] | None = None,
     background: str = "",
     task_type: str = "",
+    variation_index: int = 0,
+    dpi: int = 300,
+    upscale: int = 1,
 ) -> Path | None:
     """Return cached image or generate using configurable primary graphic AI + explicit fallback chain
     with optional native reference-image byte threading and 300 DPI atomic PNG save.
@@ -2300,6 +2319,12 @@ def generate_ai_image_to_png(
         return None
 
     target_w, target_h, _size_label = resolve_target_image_size(size, clean_prompt)
+    try:
+        variation_index = max(0, int(variation_index or 0))
+    except (TypeError, ValueError):
+        variation_index = 0
+    eff_dpi = max(72, min(2400, int(dpi or 300)))
+    eff_up = int(upscale) if int(upscale or 1) in (1, 2, 4) else 1
     q_norm = (quality or "high").strip().lower()
     is_low_quality = q_norm in {"low", "draft", "fast", "standard", "medium"}
 
@@ -2349,7 +2374,10 @@ def generate_ai_image_to_png(
     base_key = (
         f"{clean_prompt}|{target_w}x{target_h}|{'std' if is_low_quality else 'hd'}"
         f"|eng:{_engine_tag}|mdl:{_model_tag}|ckpt:{_local_ckpt_tag}|bg:{bg_norm}|task:{eff_task}"
+        f"|variation:{variation_index}"
     )
+    if eff_dpi != 300 or eff_up != 1:
+        base_key += f"|dpi:{eff_dpi}|up:{eff_up}"
     if not allow_network and not valid_refs:
         recent = _lookup_recent_render(base_key)
         if recent is not None:
@@ -2358,7 +2386,8 @@ def generate_ai_image_to_png(
     cache_key = f"{base_key}|{ref_hash}|v5"
     digest = hashlib.sha1(cache_key.encode("utf-8", errors="replace")).hexdigest()[:10]
     safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", (title or "image").strip())[:24] or "image"
-    out_path = get_generated_images_dir() / f"{safe_slug}_{target_w}x{target_h}_{digest}.png"
+    variation_suffix = f"_v{variation_index}" if variation_index > 0 else ""
+    out_path = get_generated_images_dir() / f"{safe_slug}{variation_suffix}_{target_w}x{target_h}_{digest}.png"
     if out_path.exists() and out_path.stat().st_size > 100:
         return out_path
     if not allow_network:
@@ -2413,7 +2442,7 @@ def generate_ai_image_to_png(
         else:
             last_raw_capture["bytes"] = None
             last_raw_capture["src_ratio"] = None
-        saved = _fit_and_save_target_png(raw_bytes, out_path, target_w, target_h)
+        saved = _fit_and_save_target_png(raw_bytes, out_path, target_w, target_h, dpi=eff_dpi, upscale=eff_up)
         if saved and want_transparent and (q_probe.isNull() or not q_probe.hasAlphaChannel()):
             attempted_errors.append("note: returned opaque image without alpha channel")
         return saved
@@ -3278,6 +3307,8 @@ def generate_ai_image_to_png(
                                     target_h,
                                     crop_offset_x=sx,
                                     crop_offset_y=sy,
+                                    dpi=eff_dpi,
+                                    upscale=eff_up,
                                 ):
                                     qc_crop = _inspect_rendered_image_framing(
                                         out_path,
@@ -6520,11 +6551,13 @@ class _PictureStudioWorker(QThread):
 
     finished_ok = Signal(dict)
     failed = Signal(str)
+    status_updated = Signal(str)
 
     def __init__(self, mode="generate", options=None, parent=None):
         super().__init__(parent)
         self.mode = str(mode or "generate").strip().lower()
         self.options = dict(options or {})
+        self.cancel_event = threading.Event()
 
     def run(self):
         try:
@@ -6548,33 +6581,66 @@ class _PictureStudioWorker(QThread):
             if compare_both
             else [str(self.options.get("engine_id") or "")]
         )
+        try:
+            variations = max(1, min(4, int(self.options.get("variations") or 1)))
+        except (TypeError, ValueError):
+            variations = 1
+        base_title = str(self.options.get("title") or "Picture Studio")
 
         paths = []
         errors = []
-        for engine_id in engines:
-            try:
-                out = generate_ai_image_to_png(
-                    prompt=prompt,
-                    title=str(self.options.get("title") or "Picture Studio"),
-                    size=str(self.options.get("size") or ""),
-                    quality=str(self.options.get("quality") or "high"),
-                    model="",
-                    primary_engine=engine_id,
-                    allow_network=True,
-                    reference_image_paths=self.options.get("reference_image_paths") or [],
-                    background=str(self.options.get("background") or ""),
-                    task_type=str(self.options.get("task_type") or "image_generation"),
-                )
-                if out:
-                    path = Path(out)
-                    if path.exists():
-                        paths.append(str(path))
+        for variation_idx in range(1, variations + 1):
+            if self.cancel_event.is_set():
+                self.status_updated.emit("Cancelling…")
+                break
+            if variations > 1:
+                self.status_updated.emit(f"Variation {variation_idx}/{variations}…")
+            variation_title = base_title if variations == 1 else f"{base_title} — Variation {variation_idx}/{variations}"
+            for engine_id in engines:
+                if self.cancel_event.is_set():
+                    self.status_updated.emit("Cancelling…")
+                    break
+                try:
+                    engine_display = (
+                        "Nano Banana 3" if "banana" in engine_id.lower()
+                        else "Sunburst" if "sunburst" in engine_id.lower()
+                        else (engine_id or "AI Engine")
+                    )
+                    resolution = str(self.options.get("resolution") or "").strip()
+                    stage_resolution = f" ({resolution})" if resolution else ""
+                    self.status_updated.emit(
+                        f"Sending to {engine_display}{stage_resolution}…"
+                    )
+                    out = generate_ai_image_to_png(
+                        prompt=prompt,
+                        title=variation_title,
+                        size=str(self.options.get("size") or ""),
+                        quality=str(self.options.get("quality") or "high"),
+                        model="",
+                        primary_engine=engine_id,
+                        allow_network=True,
+                        reference_image_paths=self.options.get("reference_image_paths") or [],
+                        background=str(self.options.get("background") or ""),
+                        task_type=str(self.options.get("task_type") or "image_generation"),
+                        variation_index=variation_idx if variations > 1 else 0,
+                        dpi=int(self.options.get("dpi") or 300),
+                        upscale=int(self.options.get("upscale") or 1),
+                        cancel_event=self.cancel_event,
+                        on_status=self.status_updated.emit,
+                    )
+                    if self.cancel_event.is_set():
+                        self.status_updated.emit("Cancelling…")
+                        break
+                    if out:
+                        path = Path(out)
+                        if path.exists():
+                            paths.append(str(path))
+                        else:
+                            errors.append(f"{engine_id}: output file not found at {path}")
                     else:
-                        errors.append(f"{engine_id}: output file not found at {path}")
-                else:
-                    errors.append(f"{engine_id}: no image returned")
-            except Exception as exc:
-                errors.append(f"{engine_id}: {exc}")
+                        errors.append(f"{engine_id}: no image returned")
+                except Exception as exc:
+                    errors.append(f"{engine_id}: {exc}")
 
         if paths:
             self.finished_ok.emit({
@@ -6583,6 +6649,8 @@ class _PictureStudioWorker(QThread):
                 "paths": paths,
                 "action": "compare_both" if compare_both else "generate",
             })
+        elif self.cancel_event.is_set():
+            self.finished_ok.emit({"mode": "generate", "cancelled": True, "paths": []})
         else:
             self.failed.emit("; ".join(errors) if errors else "Image generation produced no output")
 
@@ -7388,6 +7456,8 @@ class PictureStudioWindow(QWidget):
         self.aspect = "16:9"
         self.resolution = "2K"
         self.variations = "1x"
+        self.dpi = 300
+        self.upscale = "1x"
         self.auto_load_editor = True
         self.refs = {"style": "", "subject": "", "mask": ""}
 
@@ -7509,10 +7579,11 @@ class PictureStudioWindow(QWidget):
             eng_name = eng or "Engine"
         lbl.setText(
             f"Engine: {eng_name} · {getattr(self, 'aspect', '16:9')} · "
-            f"{getattr(self, 'resolution', '2K')} · High Thinking · "
+            f"{getattr(self, 'resolution', '2K')} @ {getattr(self, 'dpi', 300)} DPI ({getattr(self, 'upscale', '1x')}) · High Thinking · "
             f"{getattr(self, 'density', 'Balanced')} · Auto-Load into Editor: "
             f"{'On' if getattr(self, 'auto_load_editor', True) else 'Off'} · Est. $0.04"
         )
+        self._update_print_readout()
 
     def _toggle_before_after(self, checked=False):
         if hasattr(self, "canvas") and self.canvas is not None:
@@ -7714,7 +7785,7 @@ class PictureStudioWindow(QWidget):
             btn.setToolTip(label)
             btn.clicked.connect(lambda checked=False, n=label, b=btn: (
                 [other.setChecked(other is b) for other in self.style_btns],
-                setattr(self, "style_card", n)
+                self._on_style_card_changed(n)
             ))
             style_grid.addWidget(btn, i // 2, i % 2)
             self.style_btns.append(btn)
@@ -7722,7 +7793,7 @@ class PictureStudioWindow(QWidget):
             self.style_btns[0].setChecked(True)
         self._card("Visual Style", c1).addLayout(style_grid)
 
-        lighting_w, _ = self._pill_grid(
+        lighting_w, self.lighting_btns = self._pill_grid(
             ["Dawn Mist", "Golden Hour", "Soft Studio", "Dramatic Rim", "Neon Night", "Overcast"],
             lambda v: (setattr(self, "lighting", v), self._update_summary()),
             cols=2,
@@ -7730,7 +7801,7 @@ class PictureStudioWindow(QWidget):
         )
         self._card("Lighting & Time", c1).addWidget(lighting_w)
 
-        camera_w, _ = self._pill_grid(
+        camera_w, self.camera_btns = self._pill_grid(
             ["Macro", "Medium", "Wide", "Shallow Bokeh", "Deep"],
             lambda v: (setattr(self, "camera_dof", v), self._update_summary()),
             cols=3,
@@ -7739,7 +7810,7 @@ class PictureStudioWindow(QWidget):
         self._card("Camera & Depth of Field", c1).addWidget(camera_w)
 
         tone_card = self._card("Color Tone & HEX", c1)
-        tone_w, _ = self._pill_grid(
+        tone_w, self.tone_btns = self._pill_grid(
             ["Warm Film", "Cool Moody", "Vivid", "Muted"],
             lambda v: (setattr(self, "color_tone", v), self._update_summary()),
             cols=2,
@@ -7787,6 +7858,10 @@ class PictureStudioWindow(QWidget):
             b = QPushButton(lbl)
             b.setObjectName("secondary")
             b.clicked.connect(lambda checked=False, f=fn: f())
+            if lbl == "Compare":
+                self.btn_preview_compare = b
+            elif lbl == "Try Another":
+                self.btn_try_another = b
             prev_actions.addWidget(b)
         prev_actions.addStretch(1)
         prev_card.addLayout(prev_actions)
@@ -7814,7 +7889,7 @@ class PictureStudioWindow(QWidget):
         frame_card.addWidget(QLabel("Aspect & Print Presets"))
         aspect_w, self.aspect_btns = self._pill_grid(
             ["1:1", "16:9", "9:16", "4:3", "4:5 Print", "21:9", "YT Banner", "FB Cover"],
-            lambda v: (setattr(self, "aspect", v), self._update_summary()),
+            lambda v: self._on_aspect_changed(v),
             cols=4,
             active=self.aspect,
         )
@@ -7825,15 +7900,49 @@ class PictureStudioWindow(QWidget):
         res_row.addWidget(QLabel("Resolution"))
         res_w, self.resolution_btns = self._pill_grid(
             ["2K", "4K"],
-            lambda v: (setattr(self, "resolution", v), self._update_summary()),
+            lambda v: self._on_resolution_changed(v),
             cols=2,
             active=self.resolution,
         )
         res_row.addWidget(res_w, 1)
         frame_card.addLayout(res_row)
 
+        dpi_row = QHBoxLayout()
+        dpi_row.setSpacing(6)
+        dpi_row.addWidget(QLabel("DPI"))
+        dpi_w, self.dpi_btns = self._pill_grid(
+            ["72", "150", "300", "600", "1200"],
+            lambda v: self._on_dpi_changed(v),
+            cols=5,
+            active=str(getattr(self, "dpi", 300)),
+        )
+        dpi_row.addWidget(dpi_w, 1)
+        frame_card.addLayout(dpi_row)
+
+        up_row = QHBoxLayout()
+        up_row.setSpacing(6)
+        up_row.addWidget(QLabel("Upscale"))
+        up_w, self.upscale_btns = self._pill_grid(
+            ["1x", "2x", "4x"],
+            lambda v: self._on_upscale_changed(v),
+            cols=3,
+            active=str(getattr(self, "upscale", "1x")),
+        )
+        up_row.addWidget(up_w, 1)
+        frame_card.addLayout(up_row)
+
+        self.lbl_print_readout = QLabel("")
+        self.lbl_print_readout.setStyleSheet("color: #6EE7B7; font-size: 11px; font-weight: 600; padding: 2px 0;")
+        frame_card.addWidget(self.lbl_print_readout)
+
+        self.lbl_auto_sync_notice = QLabel("")
+        self.lbl_auto_sync_notice.setStyleSheet("color: #38BDF8; font-size: 11px; font-style: italic; padding: 2px 0;")
+        self.lbl_auto_sync_notice.setWordWrap(True)
+        self.lbl_auto_sync_notice.hide()
+        frame_card.addWidget(self.lbl_auto_sync_notice)
+
         frame_card.addWidget(QLabel("Background Density"))
-        density_w, _ = self._pill_grid(
+        density_w, self.density_btns = self._pill_grid(
             ["Clean", "Balanced", "Rich"],
             lambda v: (setattr(self, "density", v), self._update_summary()),
             cols=3,
@@ -7842,7 +7951,7 @@ class PictureStudioWindow(QWidget):
         frame_card.addWidget(density_w)
 
         frame_card.addWidget(QLabel("Composition"))
-        comp_w, _ = self._pill_grid(
+        comp_w, self.composition_btns = self._pill_grid(
             ["Auto", "Rule of Thirds", "Left Clear", "Top Clear"],
             lambda v: (setattr(self, "composition", v), self._update_summary()),
             cols=4,
@@ -7851,6 +7960,7 @@ class PictureStudioWindow(QWidget):
         frame_card.addWidget(comp_w)
 
         self.chk_alpha = QCheckBox("Transparent PNG (Native Alpha)")
+        self.chk_alpha.toggled.connect(self._on_alpha_toggled)
         frame_card.addWidget(self.chk_alpha)
 
         frame_card.addWidget(QLabel("Negative Guards"))
@@ -7947,6 +8057,11 @@ class PictureStudioWindow(QWidget):
         self.btn_generate.setObjectName("primaryAmber")
         self.btn_generate.clicked.connect(lambda: self._generate(compare=False))
 
+        self.btn_cancel = QPushButton("Cancel")
+        self.btn_cancel.setObjectName("secondary")
+        self.btn_cancel.setEnabled(False)
+        self.btn_cancel.clicked.connect(self._cancel_generation)
+
         self.prg_generate = QProgressBar()
         self.prg_generate.setRange(0, 100)
         self.prg_generate.setTextVisible(True)
@@ -7960,6 +8075,7 @@ class PictureStudioWindow(QWidget):
         self.generate_stack.addWidget(self.prg_generate)
         self.generate_stack.setCurrentIndex(0)
         fl.addWidget(self.btn_compare_both)
+        fl.addWidget(self.btn_cancel)
         fl.addWidget(self.generate_stack)
         outer.addWidget(footer, 0)
         self._update_summary()
@@ -8143,6 +8259,7 @@ class PictureStudioWindow(QWidget):
         ail.addWidget(self.txt_ai_edit)
         ai_row = QHBoxLayout()
         ai_row.setSpacing(4)
+        self.ai_edit_buttons = []
         for label, action in (
             ("AI Inpaint Selection", "inpaint"),
             ("AI Smart Erase", "smart_erase"),
@@ -8152,6 +8269,7 @@ class PictureStudioWindow(QWidget):
         ):
             b = QPushButton(label)
             b.clicked.connect(lambda checked=False, a=action, l=label: self._start_ai_edit(a, l))
+            self.ai_edit_buttons.append(b)
             ai_row.addWidget(b)
         ail.addLayout(ai_row)
         cl.addWidget(ai_card)
@@ -8230,6 +8348,7 @@ class PictureStudioWindow(QWidget):
         c_export = self._card("Smart Export", r_layout)
         self.cmb_export_fmt = QComboBox()
         self.cmb_export_fmt.addItems(["PNG", "JPG", "WEBP"])
+        self.cmb_export_fmt.currentTextChanged.connect(self._on_export_fmt_changed)
         c_export.addWidget(self.cmb_export_fmt)
 
         b_chat = QPushButton("Send to Chat")
@@ -8401,7 +8520,157 @@ class PictureStudioWindow(QWidget):
         )
         self.txt_prompt.setPlainText(prompt)
 
+    def _select_pill(self, attr: str, value: str):
+        for b in getattr(self, attr, []):
+            match = b.text().strip().lower() == str(value).strip().lower()
+            b.setChecked(match)
+            if match:
+                b.setStyleSheet("border: 2px solid #38BDF8; font-weight: bold;")
+                QTimer.singleShot(2500, lambda btn=b: btn.setStyleSheet(""))
+
+    def _flash_notice(self, msg: str):
+        lbl = getattr(self, "lbl_auto_sync_notice", None)
+        if lbl is not None:
+            lbl.setText(f"⚡ Auto-selected: {msg}")
+            lbl.show()
+            QTimer.singleShot(4000, lbl.hide)
+
+    def _set_negative_guard(self, text: str, checked: bool):
+        for b in getattr(self, "negative_guard_btns", []):
+            if b.text() == text:
+                b.setChecked(checked)
+                break
+
+    def _on_style_card_changed(self, name: str):
+        self.style_card = name
+        if name == "Logo / Cutout":
+            self.density = "Clean"
+            self._select_pill("density_btns", "Clean")
+            if getattr(self, "chk_alpha", None) is not None:
+                self.chk_alpha.setChecked(True)
+            fmt_widget = getattr(self, "cmb_export_fmt", None)
+            if fmt_widget is not None:
+                idx = fmt_widget.findText("PNG")
+                if idx >= 0:
+                    fmt_widget.setCurrentIndex(idx)
+            self._flash_notice("Logo / Cutout → Transparent PNG, Clean density, PNG export")
+        elif name == "Poster && Text":
+            self._set_negative_guard("No Text", False)
+            self._flash_notice("Poster & Text → No Text unchecked")
+        self._update_summary()
+
+    def _on_aspect_changed(self, v: str):
+        self.aspect = v
+        if v == "4:5 Print":
+            if self.resolution != "4K" or int(getattr(self, "dpi", 300) or 300) < 300:
+                self.resolution = "4K"
+                if int(getattr(self, "dpi", 300) or 300) < 300:
+                    self.dpi = 300
+                    self._select_pill("dpi_btns", "300")
+                self._select_pill("resolution_btns", "4K")
+                self._flash_notice("4K + 300 DPI minimum for 4:5 Print")
+        self._update_summary()
+
+    def _on_resolution_changed(self, v: str):
+        self.resolution = v
+        self._update_summary()
+
+    def _on_dpi_changed(self, v: str):
+        try:
+            dpi = int(str(v).strip())
+        except (TypeError, ValueError):
+            dpi = 300
+        self.dpi = dpi
+        if dpi == 600:
+            self.resolution = "4K"
+            self.upscale = "2x"
+            self._select_pill("resolution_btns", "4K")
+            self._select_pill("upscale_btns", "2x")
+            self._flash_notice("4K + 2× Upscale for 600 DPI print")
+        elif dpi == 1200:
+            self.resolution = "4K"
+            self.upscale = "4x"
+            self._select_pill("resolution_btns", "4K")
+            self._select_pill("upscale_btns", "4x")
+            self._flash_notice("4K + 4× Upscale for 1200 DPI print")
+        elif dpi in (72, 150, 300):
+            raw_up = str(getattr(self, "upscale", "1x")).replace("x", "").strip()
+            if raw_up not in ("", "1"):
+                self.upscale = "1x"
+                self._select_pill("upscale_btns", "1x")
+                self._flash_notice(f"Reset Upscale to 1× for {dpi} DPI")
+        self._update_summary()
+
+    def _on_upscale_changed(self, v: str):
+        self.upscale = v
+        self._update_summary()
+
+    def _on_alpha_toggled(self, checked: bool):
+        if checked:
+            fmt_widget = getattr(self, "cmb_export_fmt", None)
+            if fmt_widget is not None:
+                idx = fmt_widget.findText("PNG")
+                if idx >= 0:
+                    fmt_widget.setCurrentIndex(idx)
+            if "banana" not in str(getattr(self, "engine_id", "")).lower():
+                try:
+                    self.set_engine("gemini-nano-banana-3")
+                except Exception:
+                    pass
+            self._flash_notice("Transparent PNG → Smart Export PNG + Nano Banana 3")
+        self._update_summary()
+
+    def _on_export_fmt_changed(self, fmt_text: str):
+        if (
+            getattr(self, "chk_alpha", None) is not None
+            and self.chk_alpha.isChecked()
+            and str(fmt_text).upper() == "JPG"
+        ):
+            fmt_widget = getattr(self, "cmb_export_fmt", None)
+            if fmt_widget is not None:
+                idx = fmt_widget.findText("PNG")
+                if idx >= 0:
+                    fmt_widget.setCurrentIndex(idx)
+            self._flash_notice("Transparent PNG is enabled — Smart Export stays PNG")
+
+    def _update_print_readout(self):
+        lbl = getattr(self, "lbl_print_readout", None)
+        if lbl is None:
+            return
+        target = self._studio_size_for_aspect_resolution(
+            getattr(self, "aspect", "16:9"),
+            getattr(self, "resolution", "2K"),
+        )
+        try:
+            w_str, h_str = target.lower().split("x")
+            base_w, base_h = int(w_str), int(h_str)
+        except Exception:
+            base_w, base_h = 2560, 1440
+        up = int(str(getattr(self, "upscale", "1x")).replace("x", "").strip() or 1)
+        dpi = int(getattr(self, "dpi", 300) or 300)
+        out_w, out_h = base_w * up, base_h * up
+        lbl.setText(f"Output: {out_w}×{out_h} px · {out_w / max(1, dpi):.1f}\" × {out_h / max(1, dpi):.1f}\" @ {dpi} DPI")
+
+    @staticmethod
+    def _studio_size_for_aspect_resolution(aspect: str, resolution: str) -> str:
+        aspect_key = (aspect or "16:9").strip().lower().replace(" ", "_")
+        res_key = (resolution or "2K").strip().upper()
+        matrix = {
+            "1:1": {"2K": "2048x2048", "4K": "3072x3072"},
+            "16:9": {"2K": "2560x1440", "4K": "3840x2160"},
+            "9:16": {"2K": "1440x2560", "4K": "2160x3840"},
+            "4:3": {"2K": "2048x1536", "4K": "3200x2400"},
+            "4:5_print": {"2K": "1638x2048", "4K": "3072x3840"},
+            "21:9": {"2K": "2560x1097", "4K": "3840x1646"},
+            "yt_banner": {"2K": "2560x1440", "4K": "3840x2160"},
+            "fb_cover": {"2K": "1920x1080", "4K": "3840x2160"},
+        }
+        row = matrix.get(aspect_key, matrix["16:9"])
+        return row.get(res_key, row["2K"])
+
     def _generate(self, compare: bool = False):
+        if getattr(self, "_gen_active", False):
+            return
         prompt = self.txt_prompt.toPlainText().strip()
         if not prompt:
             self._set_generating_state(True, "Translating brief… %p%")
@@ -8413,16 +8682,28 @@ class PictureStudioWindow(QWidget):
             return
 
         ref_paths = [p for p in self.refs.values() if p]
+        target_size = self._studio_size_for_aspect_resolution(
+            getattr(self, "aspect", "16:9"),
+            getattr(self, "resolution", "2K"),
+        )
+        try:
+            variations = max(1, min(4, int(str(getattr(self, "variations", "1x")).replace("x", ""))))
+        except (TypeError, ValueError):
+            variations = 1
         options = {
             "prompt": prompt,
             "title": self.txt_headline.text().strip() or "Picture Studio",
             "engine_id": self.engine_id,
             "compare_both": bool(compare or self.engine_id == "compare-both"),
-            "size": self.resolution,
+            "size": target_size,
+            "resolution": str(getattr(self, "resolution", "2K")),
             "quality": "high",
             "reference_image_paths": ref_paths,
             "background": "transparent" if self.chk_alpha.isChecked() else "",
             "task_type": "image_generation",
+            "variations": variations,
+            "dpi": int(getattr(self, "dpi", 300) or 300),
+            "upscale": int(str(getattr(self, "upscale", "1x")).replace("x", "").strip() or 1),
         }
         self._set_generating_state(True, "Generating image… %p%")
         self._run_worker("generate", options)
@@ -8446,7 +8727,10 @@ class PictureStudioWindow(QWidget):
             "instruction": full_instruction,
             "mask_image_path": mask_path,
             "engine_id": self.engine_id,
-            "size": getattr(self, "resolution", "2K"),
+            "size": self._studio_size_for_aspect_resolution(
+                getattr(self, "aspect", "16:9"),
+                getattr(self, "resolution", "2K"),
+            ),
             "title": label,
         }
         self._run_worker("ai_edit", options)
@@ -8454,38 +8738,57 @@ class PictureStudioWindow(QWidget):
     def _set_generating_state(self, active: bool, stage_text: str = ""):
         if active:
             if not self._gen_active:
-                self._gen_progress_val = 6
-                self.prg_generate.setValue(6)
+                self._gen_progress_val = 0
+                self.prg_generate.setValue(0)
+                self._gen_started_at = time.monotonic()
+                self._gen_stage_text = stage_text or "Preparing…"
             self._gen_active = True
-            stage = stage_text or "Translating brief…"
+            stage = stage_text or self._gen_stage_text
             if "%p%" not in stage:
                 stage = f"{stage} %p%"
             self.prg_generate.setFormat(stage)
             self.generate_stack.setCurrentIndex(1)
-            self.btn_generate.setEnabled(False)
-            self.btn_compare_both.setEnabled(False)
+            self._update_generation_controls(False)
             if not self._gen_timer.isActive():
                 self._gen_timer.start()
             return
 
         self._gen_active = False
         self._gen_timer.stop()
-        self.btn_generate.setEnabled(True)
-        self.btn_compare_both.setEnabled(True)
+        self.prg_generate.setFormat("Ready")
         self.generate_stack.setCurrentIndex(0)
+        self._update_generation_controls(True)
+
+    def _update_generation_controls(self, enabled: bool):
+        for btn_key in ("btn_generate", "btn_compare_both", "btn_preview_compare", "btn_try_another"):
+            btn = getattr(self, btn_key, None)
+            if btn is not None:
+                btn.setEnabled(enabled)
+        cancel_btn = getattr(self, "btn_cancel", None)
+        if cancel_btn is not None:
+            cancel_btn.setEnabled(not enabled)
+        for btn in getattr(self, "ai_edit_buttons", []):
+            btn.setEnabled(enabled)
+
+    def _cancel_generation(self):
+        if not self._gen_active:
+            return
+        self.prg_generate.setFormat("Cancelling…")
+        for worker in list(self.workers):
+            if worker.isRunning():
+                try:
+                    worker.cancel_event.set()
+                except Exception:
+                    pass
 
     def _advance_generate_progress(self):
         if not self._gen_active:
             return
-        self._gen_progress_val = min(92, self._gen_progress_val + 3)
+        elapsed = max(0, int(time.monotonic() - getattr(self, "_gen_started_at", time.monotonic())))
+        self._gen_progress_val = min(45, 8 + max(0, elapsed // 5))
         self.prg_generate.setValue(self._gen_progress_val)
-        if self._gen_progress_val < 30:
-            stage = "Translating brief… %p%"
-        elif self._gen_progress_val <= 70:
-            stage = "Generating image… %p%"
-        else:
-            stage = "Finalizing 300 DPI… %p%"
-        self.prg_generate.setFormat(stage)
+        stage = getattr(self, "_gen_stage_text", "Generating image…")
+        self.prg_generate.setFormat(f"{stage} · {elapsed}s")
 
     def _run_worker(self, mode: str, options: dict):
         stage = "Generating image…" if mode == "generate" else "Applying AI edit…"
@@ -8493,15 +8796,47 @@ class PictureStudioWindow(QWidget):
         worker = _PictureStudioWorker(mode, options, self)
         worker.finished_ok.connect(self._on_worker_done)
         worker.failed.connect(self._on_worker_failed)
+        worker.status_updated.connect(self._on_worker_status)
         self.workers.append(worker)
-        worker.finished.connect(lambda w=worker: self.workers.remove(w) if w in self.workers else None)
+        worker.finished.connect(lambda w=worker: self._on_worker_finished(w))
         worker.start()
+
+    def _on_worker_status(self, status: str):
+        if not self._gen_active:
+            return
+        self._gen_stage_text = str(status or "Working…")
+        elapsed = max(0, int(time.monotonic() - getattr(self, "_gen_started_at", time.monotonic())))
+        self.prg_generate.setFormat(f"{self._gen_stage_text} · {elapsed}s")
+
+    def _on_worker_finished(self, worker):
+        if worker in self.workers:
+            self.workers.remove(worker)
+        worker.deleteLater()
+        if not self.isVisible() and not any(w.isRunning() for w in self.workers):
+            self.close()
+
+    def closeEvent(self, event):
+        if any(w.isRunning() for w in self.workers):
+            for worker in list(self.workers):
+                if worker.isRunning():
+                    try:
+                        worker.cancel_event.set()
+                    except Exception:
+                        pass
+            self.hide()
+            event.ignore()
+            return
+        event.accept()
 
     def _on_worker_failed(self, err):
         self._set_generating_state(False)
         QMessageBox.warning(self, "Picture Studio Error", str(err))
 
     def _on_worker_done(self, result: dict):
+        if result.get("cancelled"):
+            self._set_generating_state(False)
+            self.prg_generate.setFormat("Cancelled")
+            return
         self._set_generating_state(False)
         paths = result.get("paths") or ([result.get("path")] if result.get("path") else [])
         if not paths:
@@ -8679,10 +9014,11 @@ class PictureStudioWindow(QWidget):
         img = self.canvas.current_image()
         if img.isNull():
             return
-        fmt = self.cmb_export_fmt.currentText().lower()
+        _fmt_widget = getattr(self, "cmb_export_fmt", None)
+        fmt = (_fmt_widget.currentText().lower() if _fmt_widget is not None else "png") or "png"
         path, _ = QFileDialog.getSaveFileName(self, "Save Picture", f"studio_export.{fmt}", f"Images (*.{fmt})")
         if path:
-            img.save(path)
+            export_studio_image(img, path, fmt=fmt.upper(), dpi=int(getattr(self, "dpi", 300) or 300))
 
     def _send_to_chat(self):
         if self.on_send_to_chat and self.current_path:

@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import py_compile
+import re
 import shutil
 import subprocess
 import sys
@@ -123,7 +124,7 @@ EDITABLE_PALACE_FILES: frozenset[str] = frozenset({
 
 
 def normalize_editable_relpath(raw: str) -> str:
-    """Normalize a user/AI-supplied filename or path to a safe relative path (e.g. 'streaming/health.py')."""
+    """Normalize a user/AI-supplied filename or path to a safe relative path inside Palace."""
     txt = str(raw or "").strip().replace("\\", "/")
     if not txt:
         return ""
@@ -137,12 +138,48 @@ def normalize_editable_relpath(raw: str) -> str:
         if txt.lower().startswith(prefix):
             txt = txt[len(prefix):]
             break
+    if re.match(r"^[A-Za-z]:", txt) or txt.startswith("/"):
+        return ""
     parts = [p for p in txt.split("/") if p and p != "."]
     if not parts or any(p == ".." for p in parts):
         return ""
-    if len(parts) >= 2 and parts[-2].lower() == "streaming":
-        return f"streaming/{parts[-1]}"
-    return parts[-1]
+    blocked_dirs = {
+        ".git", ".venv", "venv", "__pycache__", "mempalace", "exp_mempalace",
+        "archive", "backups", "backup", "build", "dist", "editions",
+        "last_known_good", "node_modules", "quarantine", "staging",
+    }
+    if any(seg.lower() in blocked_dirs for seg in parts[:-1]):
+        return ""
+    return "/".join(parts)
+
+
+_SAFE_SANDBOX_SUFFIXES = frozenset({
+    ".py", ".json", ".qss", ".html", ".css", ".js", ".md", ".txt", ".toml", ".yaml", ".yml",
+})
+
+
+def is_safe_sandbox_relpath(raw: str) -> bool:
+    """Return True if raw normalizes to a safe code/config path contained inside STAGING_DIR."""
+    rel = normalize_editable_relpath(raw)
+    if not rel:
+        return False
+    p_rel = Path(rel)
+    if p_rel.suffix.lower() not in _SAFE_SANDBOX_SUFFIXES:
+        return False
+    try:
+        staging_root = STAGING_DIR.resolve()
+        candidate = (staging_root / rel).resolve()
+        candidate.relative_to(staging_root)
+    except Exception:
+        return False
+    return True
+
+
+def get_editable_palace_files() -> frozenset[str]:
+    """Dynamically enumerate all editable Palace files inside LIVE_DIR (or EDITABLE_PALACE_FILES fallback)."""
+    src_dir = LIVE_DIR if LIVE_DIR.exists() else SOURCE_REPO_DIR
+    found = {rel for _, rel in _iter_editable_py_files(src_dir)}
+    return frozenset(found | set(EDITABLE_PALACE_FILES))
 
 MAX_REBOOTS_IN_WINDOW = 3
 REBOOT_WINDOW_SECONDS = 120.0
@@ -287,18 +324,24 @@ def capture_offscreen_palace_snapshot(tag: str = "palace_offscreen_check") -> tu
 
 
 def _iter_editable_py_files(base_dir: Path) -> list[tuple[Path, str]]:
-    """Return `(abs_path, rel_posix)` for top-level `*.py` and `streaming/*.py` inside `base_dir`."""
+    """Return `(abs_path, rel_posix)` for all Python source files inside `base_dir` (excluding caches/envs/data)."""
     out: list[tuple[Path, str]] = []
     if not base_dir.exists():
         return out
-    for item in sorted(base_dir.glob("*.py")):
-        if item.is_file():
-            out.append((item, item.name))
-    s_dir = base_dir / "streaming"
-    if s_dir.is_dir():
-        for item in sorted(s_dir.glob("*.py")):
-            if item.is_file():
-                out.append((item, f"streaming/{item.name}"))
+    skip_dirs = {
+        ".git", ".venv", "venv", "__pycache__", "mempalace", "exp_mempalace",
+        "archive", "backups", "backup", "build", "dist", "editions",
+        "last_known_good", "node_modules", "quarantine", "staging",
+    }
+    for root, dirs, files in os.walk(base_dir):
+        dirs[:] = sorted(d for d in dirs if d.lower() not in skip_dirs and not d.startswith("."))
+        rel_root = Path(root).relative_to(base_dir)
+        for fname in sorted(files):
+            if not fname.endswith(".py"):
+                continue
+            fpath = Path(root) / fname
+            rel_posix = (rel_root / fname).as_posix() if str(rel_root) != "." else fname
+            out.append((fpath, rel_posix))
     return out
 
 
@@ -369,6 +412,71 @@ def _reindent_snippet(snippet: str, delta: int) -> str:
     return "\n".join(out_lines) + trailing_nl
 
 
+def stage_palace_write_file(
+    filename: str,
+    content: str,
+    *,
+    author: str = "council",
+) -> tuple[bool, str]:
+    """Create or replace an entire safe codebase file inside `staging/` and verify syntax for Python modules."""
+    clean_name = normalize_editable_relpath(filename)
+    if not is_safe_sandbox_relpath(clean_name):
+        return (
+            False,
+            f"Denied: '{clean_name or filename}' is outside the safe Palace sandbox or uses an unsupported file extension.",
+        )
+    import ast as _ast
+    import re as _re
+
+    if clean_name.lower().endswith(".py"):
+        for bad_tok in _FORBIDDEN_STAGE_TOKENS:
+            if bad_tok in ("eval(", "exec("):
+                if _re.search(rf"(?<![.\w]){_re.escape(bad_tok)}", content or ""):
+                    return (
+                        False,
+                        f"Security Gate Denied: Staged file contains forbidden credential/execution token '{bad_tok}'.",
+                    )
+            elif bad_tok in (content or ""):
+                return (
+                    False,
+                    f"Security Gate Denied: Staged file contains forbidden credential/execution token '{bad_tok}'.",
+                )
+    ensure_staging_initialized()
+    staged_file = STAGING_DIR / clean_name
+    existed_before = staged_file.exists()
+    prev_text = staged_file.read_text(encoding="utf-8") if existed_before else None
+    staged_file.parent.mkdir(parents=True, exist_ok=True)
+    norm_content = (content or "").replace("\r\n", "\n")
+    staged_file.write_text(norm_content, encoding="utf-8")
+    if clean_name.lower().endswith(".py"):
+        try:
+            py_compile.compile(str(staged_file), doraise=True)
+            _ast.parse(norm_content, filename=clean_name)
+        except Exception as exc:
+            if existed_before and prev_text is not None:
+                staged_file.write_text(prev_text, encoding="utf-8")
+            else:
+                try:
+                    staged_file.unlink()
+                except OSError:
+                    pass
+            return False, f"Syntax/AST error in staged '{clean_name}' (reverted automatically): {exc}"
+    elif clean_name.lower().endswith(".json"):
+        try:
+            json.loads(norm_content)
+        except Exception as exc:
+            if existed_before and prev_text is not None:
+                staged_file.write_text(prev_text, encoding="utf-8")
+            else:
+                try:
+                    staged_file.unlink()
+                except OSError:
+                    pass
+            return False, f"JSON syntax error in staged '{clean_name}' (reverted automatically): {exc}"
+    action_word = "updated" if existed_before else "created"
+    return True, f"Staged new/full file '{clean_name}' ({action_word}) by {author} cleanly."
+
+
 def stage_palace_replace(
     filename: str,
     target_snippet: str,
@@ -377,12 +485,12 @@ def stage_palace_replace(
     author: str = "council",
     verify_ast_methods: bool = True,
 ) -> tuple[bool, str]:
-    """Safely apply a snippet replacement to an allowlisted Palace file inside `staging/`."""
+    """Safely apply a snippet replacement (or create a new file) inside `staging/`."""
     clean_name = normalize_editable_relpath(filename)
-    if clean_name not in EDITABLE_PALACE_FILES:
+    if not is_safe_sandbox_relpath(clean_name):
         return (
             False,
-            f"Denied: '{clean_name or filename}' is not in EDITABLE_PALACE_FILES allowlist ({sorted(EDITABLE_PALACE_FILES)}).",
+            f"Denied: '{clean_name or filename}' is outside the safe Palace sandbox or uses an unsupported file extension.",
         )
     import re as _re
     for bad_tok in _FORBIDDEN_STAGE_TOKENS:
@@ -399,12 +507,14 @@ def stage_palace_replace(
             )
     ensure_staging_initialized()
     staged_file = STAGING_DIR / clean_name
-    if not staged_file.exists():
-        return False, f"Staged file '{clean_name}' not found."
-
-    content = staged_file.read_text(encoding="utf-8").replace("\r\n", "\n")
     norm_target = (target_snippet or "").replace("\r\n", "\n")
     norm_repl = (replacement_snippet or "").replace("\r\n", "\n")
+    if norm_target.strip() in {"__CREATE_FILE__", "# NEW FILE"} or (not staged_file.exists() and not norm_target.strip()):
+        return stage_palace_write_file(clean_name, norm_repl, author=author)
+    if not staged_file.exists():
+        return False, f"Staged file '{clean_name}' not found (use <<<TARGET __CREATE_FILE__ to create new files)."
+
+    content = staged_file.read_text(encoding="utf-8").replace("\r\n", "\n")
 
     if norm_target not in content:
         # Try stripping accidental '1234: ' line-number prefixes
@@ -756,7 +866,7 @@ def rollback_to_last_known_good() -> bool:
         return False
     restored = 0
     for py_file, rel_name in _iter_editable_py_files(LAST_KNOWN_GOOD_DIR):
-        if rel_name in EDITABLE_PALACE_FILES:
+        if is_safe_sandbox_relpath(rel_name):
             if LIVE_DIR.exists():
                 dst_live = LIVE_DIR / rel_name
                 dst_live.parent.mkdir(parents=True, exist_ok=True)
