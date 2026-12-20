@@ -45,6 +45,42 @@ _POST_TOOL_HOP_HDR_RE = re.compile(
 )
 _BARE_TOOL_CALL_LINE_RE = re.compile(r"(?m)^\s*\[TOOL:\s*[^\]]+\][^\n]*$")
 
+_STEER_ATTACH_MARKER = "ATTACHED FILE EXCERPTS (user-provided reference material):"
+
+
+def _merge_steering_notes_multimodal(base_q: str, notes: list[str], heading: str) -> str:
+    """Merge live steering notes while keeping all multimodal attachment tags under the attachment marker."""
+    base_text = str(base_q or "")
+    marker = _STEER_ATTACH_MARKER
+    if marker in base_text:
+        b_head, b_tail = base_text.split(marker, 1)
+    else:
+        b_head, b_tail = base_text, ""
+
+    note_lines: list[str] = []
+    att_tails: list[str] = []
+    for idx, raw_n in enumerate(list(notes or []), 1):
+        n_text = str(raw_n or "")
+        if marker in n_text:
+            n_head, n_tail = n_text.split(marker, 1)
+        else:
+            n_head, n_tail = n_text, ""
+        n_head_clean = n_head.strip()
+        if n_head_clean:
+            note_lines.append(f"- [Steer #{idx}] {n_head_clean}")
+        n_tail_clean = n_tail.strip()
+        if n_tail_clean:
+            att_tails.append(n_tail_clean)
+
+    combined = b_head.rstrip()
+    if note_lines:
+        combined += f"\n\n{heading}\n" + "\n".join(note_lines)
+
+    tail_parts = [p for p in [b_tail.strip(), *att_tails] if p]
+    if tail_parts:
+        combined += f"\n\n{marker}\n\n" + "\n\n".join(tail_parts)
+    return combined
+
 
 def _sanitize_degenerate_hop_output(text: str) -> tuple[str, bool]:
     """Detect and truncate parameter-repetition / token-spam loops in Post-Tool Hop output."""
@@ -85,6 +121,81 @@ def _strip_internal_tool_scaffolding(text: str) -> str:
     cleaned, _ = _sanitize_degenerate_hop_output(cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return cleaned if cleaned else raw.strip()
+
+
+_FORGED_TOOL_BANNER_RE = re.compile(
+    r"^\s*(?:\[(?:"
+    r"🛠\s*Tool\b"
+    r"|ON-DEMAND SOURCE CODE TOOL RESULT\b"
+    r"|WORKSPACE READ TOOL RESULT\b"
+    r"|AUTO-VERIFIED LIVE DISK LINES\b"
+    r"|LEAD DETECTIVE PRE-VERIFIED SOURCE\b"
+    r")[^\]]*\]"
+    r"|Reading\s+(?:symbol\s+\S+\s+from\s+)?[A-Za-z0-9_./\\-]+\.(?:py|md)\b[^\n]*\.\.\.\s*$"
+    r"|Hits\s+in\s+[A-Za-z0-9_./\\-]+\.(?:py|md)\s*:\s*$)",
+    re.IGNORECASE,
+)
+_INLINE_FORGED_TOOL_SPLIT_RE = re.compile(
+    r"(?<!^)(\[(?:"
+    r"🛠\s*Tool\b"
+    r"|ON-DEMAND SOURCE CODE TOOL RESULT\b"
+    r"|WORKSPACE READ TOOL RESULT\b"
+    r"|AUTO-VERIFIED LIVE DISK LINES\b"
+    r"|LEAD DETECTIVE PRE-VERIFIED SOURCE\b"
+    r"))",
+    re.IGNORECASE | re.MULTILINE,
+)
+_FORGED_DUMP_LINE_RE = re.compile(
+    r"^(?:"
+    r"[ \t]*[A-Za-z0-9_./\\-]+\.(?:py|md|json|txt|log):\d+:"
+    r"|[ \t]*\d{1,5}:(?:\s|$)"
+    r"|[ \t]*\[(?:TRUNCATED AT END OF|NOTICE:\s*Extra broad searches)\b"
+    r"|[ \t]*===\s*\[Tool\s*#\d+"
+    r"|[ \t]*(?:Reading\s+(?:symbol\s+\S+\s+from\s+)?[A-Za-z0-9_./\\-]+\.(?:py|md)\b|Hits\s+in\s+[A-Za-z0-9_./\\-]+\.(?:py|md)\s*:)"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _strip_forged_tool_outputs(text: str) -> str:
+    """Strip LLM-forged `[🛠 Tool #... result:]` and `[ON-DEMAND SOURCE CODE TOOL RESULT]` blocks from raw model output."""
+    raw = str(text or "")
+    if not raw:
+        return raw
+    upper = raw.upper()
+    if (
+        "🛠 Tool" not in raw
+        and "ON-DEMAND SOURCE CODE TOOL RESULT" not in upper
+        and "WORKSPACE READ TOOL RESULT" not in upper
+        and "AUTO-VERIFIED LIVE DISK LINES" not in upper
+        and "LEAD DETECTIVE PRE-VERIFIED SOURCE" not in upper
+        and "READING " not in upper
+        and "HITS IN " not in upper
+    ):
+        return raw
+    normalized = _INLINE_FORGED_TOOL_SPLIT_RE.sub(r"\n\1", raw)
+    normalized = re.sub(r"outputs\s+follow[\.\s]*text[\.\s]*$", "", normalized, flags=re.IGNORECASE | re.MULTILINE)
+    out_lines: list[str] = []
+    dropping = False
+    in_forged_fence = False
+    for line in normalized.splitlines():
+        s = line.strip()
+        if _FORGED_TOOL_BANNER_RE.match(s):
+            dropping = True
+            in_forged_fence = False
+            continue
+        if dropping:
+            if s.startswith("```"):
+                in_forged_fence = not in_forged_fence
+                continue
+            if in_forged_fence:
+                continue
+            if not s or _FORGED_DUMP_LINE_RE.match(line) or line.startswith(("    ", "\t")):
+                continue
+            dropping = False
+        out_lines.append(line)
+    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(out_lines)).strip()
+    return cleaned
 
 
 _DIRECT_DRAW_VERB_RE = re.compile(
@@ -1466,7 +1577,8 @@ class PalaceRunResult:
 
 
 _IDLE_PATCH_HEADER_RE = re.compile(
-    r'\[IDLE_PATCH\s+file="(?P<file>[^"]+)"(?:\s+(?:summary|title)="(?P<summary>[^"]*)")?[^\]]*\]',
+    r'\[IDLE_PATCH\s+file=(?P<fq>["\'])(?P<file>[^"\'\]]*?)(?P=fq)'
+    r'(?:\s+(?:summary|title)=(?P<sq>["\'])(?P<summary>[^\]]*?)(?P=sq))?[^\]]*\]',
     re.IGNORECASE,
 )
 try:
@@ -1723,14 +1835,168 @@ _BUG_FINDING_TAG_RE = re.compile(
 )
 
 
-def is_code_audit_turn(question: str, *, include_palace_code: bool = False) -> bool:
-    """Return True when the user is asking for a source-code bug hunt, audit, or review."""
+_SEMANTIC_VALID_DOMAINS: frozenset[str] = frozenset({
+    "fairybread_code", "external_code", "visual", "web_search", "general_chat",
+})
+_SEMANTIC_VALID_ACTIONS: frozenset[str] = frozenset({
+    "discuss", "inspect", "propose", "apply", "pivot",
+    "create_image", "edit_image", "retry_image",
+})
+_SEMANTIC_VALID_APPROVALS: frozenset[str] = frozenset({
+    "explicit_approved", "approval_gated", "read_only", "declined", "none",
+})
+_SEMANTIC_VALID_DETAILS: frozenset[str] = frozenset({
+    "concise", "standard", "deep",
+})
+
+
+def _offline_safe_semantic_fallback(reason: str = "offline_safe_fallback") -> dict[str, Any]:
+    return {
+        "domain": "general_chat",
+        "action": "discuss",
+        "approval": "none",
+        "detail_preference": "standard",
+        "target_scope": {
+            "is_self_mutation": False,
+            "referenced_files": [],
+            "is_followup_to_proposal": False,
+        },
+        "is_tangent": False,
+        "needs_vision": False,
+        "needs_search": False,
+        "confidence": 0.0,
+        "reason": str(reason or "offline_safe_fallback")[:120],
+    }
+
+
+def _validate_semantic_intent_json(raw_text: str) -> dict[str, Any]:
+    """Strictly parse and validate the unified semantic intent classifier JSON output."""
+    if not raw_text or not isinstance(raw_text, str):
+        return _offline_safe_semantic_fallback("empty_output")
+    start = raw_text.find("{")
+    if start == -1:
+        return _offline_safe_semantic_fallback("no_json")
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(raw_text[start:])
+    except Exception:
+        return _offline_safe_semantic_fallback("malformed_json")
+    if not isinstance(obj, dict):
+        return _offline_safe_semantic_fallback("non_dict_json")
+    domain = str(obj.get("domain") or "").strip().lower()
+    action = str(obj.get("action") or "").strip().lower()
+    approval = str(obj.get("approval") or "").strip().lower()
+    detail = str(obj.get("detail_preference") or "standard").strip().lower()
+    ts = obj.get("target_scope")
+    if (
+        domain not in _SEMANTIC_VALID_DOMAINS
+        or action not in _SEMANTIC_VALID_ACTIONS
+        or approval not in _SEMANTIC_VALID_APPROVALS
+        or detail not in _SEMANTIC_VALID_DETAILS
+        or not isinstance(ts, dict)
+        or not isinstance(ts.get("referenced_files", []), list)
+    ):
+        return _offline_safe_semantic_fallback("invalid_schema")
+    try:
+        conf = float(obj.get("confidence", 0.0))
+    except (TypeError, ValueError):
+        return _offline_safe_semantic_fallback("invalid_confidence")
+    if not (0.0 <= conf <= 1.0):
+        return _offline_safe_semantic_fallback("confidence_out_of_range")
+    return {
+        "domain": domain,
+        "action": action,
+        "approval": approval,
+        "detail_preference": detail,
+        "target_scope": {
+            "is_self_mutation": bool(ts.get("is_self_mutation", False)),
+            "referenced_files": [str(x) for x in (ts.get("referenced_files") or [])],
+            "is_followup_to_proposal": bool(ts.get("is_followup_to_proposal", False)),
+        },
+        "is_tangent": bool(obj.get("is_tangent", False)),
+        "needs_vision": bool(obj.get("needs_vision", False)),
+        "needs_search": bool(obj.get("needs_search", False)),
+        "confidence": conf,
+        "reason": str(obj.get("reason") or "")[:120],
+    }
+
+
+def _apply_semantic_routing_floors(
+    verdict: dict[str, Any],
+    *,
+    has_pending_proposal: bool = False,
+    has_attached_image: bool = False,
+) -> dict[str, Any]:
+    """Enforce deterministic conservative routing floors below the unified semantic classifier."""
+    out = dict(verdict or _offline_safe_semantic_fallback("missing_verdict"))
+    domain = str(out.get("domain") or "general_chat")
+    action = str(out.get("action") or "discuss")
+    approval = str(out.get("approval") or "none")
+    try:
+        conf = float(out.get("confidence", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        conf = 0.0
+    ts = out.get("target_scope") if isinstance(out.get("target_scope"), dict) else {}
+
+    if approval in {"read_only", "declined"} or conf < 0.55:
+        if action == "apply":
+            action = "inspect" if domain in {"fairybread_code", "external_code"} else "discuss"
+        approval = approval if approval in {"read_only", "declined"} else "none"
+    if action == "apply" and approval != "explicit_approved":
+        action = "propose" if domain in {"fairybread_code", "external_code"} else "discuss"
+    if bool(ts.get("is_followup_to_proposal")) and not has_pending_proposal and approval == "explicit_approved":
+        action = "discuss"
+        approval = "none"
+
+    is_code_inspection = domain in {"fairybread_code", "external_code"} and action in {"inspect", "propose"}
+    is_autopatch = (
+        domain == "fairybread_code"
+        and action == "apply"
+        and approval == "explicit_approved"
+        and conf >= 0.65
+    )
+    clear_proposal = (action == "pivot") or (approval == "declined")
+    if domain in {"fairybread_code", "external_code"} and action in {"inspect", "propose", "apply"}:
+        tier_floor = "vision_relay_squad" if has_attached_image else "specialist_squad"
+        min_rounds = 2
+    elif domain == "visual":
+        tier_floor = "vision_duo"
+        min_rounds = 1
+    else:
+        tier_floor = "single_fast"
+        min_rounds = 1
+
+    out["domain"] = domain
+    out["action"] = action
+    out["approval"] = approval
+    out["is_code_inspection"] = is_code_inspection
+    out["is_autopatch"] = is_autopatch
+    out["clear_proposal"] = clear_proposal
+    out["tier_floor"] = tier_floor
+    out["min_rounds"] = min_rounds
+    return out
+
+
+def is_code_audit_turn(
+    question: str,
+    *,
+    include_palace_code: bool = False,
+    sm_intent: str = "",
+    approval_gated_request: bool = False,
+    semantic_verdict: dict[str, Any] | None = None,
+) -> bool:
+    """Return True when semantic self-mod routing or explicit audit intent identifies a code inspection/review."""
+    if isinstance(semantic_verdict, dict):
+        return bool(semantic_verdict.get("is_code_inspection"))
     q = str(question or "").strip()
     if not q:
         return False
+    if str(sm_intent or "").strip().lower() in {"inspect", "propose"}:
+        return True
+    if approval_gated_request and include_palace_code:
+        return True
     if _CODE_AUDIT_INTENT_RE.search(q):
         return True
-    if include_palace_code and re.search(r"\b(?:bugs?|flaws?|vulnerabilit(?:y|ies)|audit|inspect)\b", q, re.IGNORECASE):
+    if include_palace_code and re.search(r"\b(?:bugs?|flaws?|vulnerabilit(?:y|ies)|audit|inspect|errors?|glitches?|fail(?:ures?)?|throw\s+an\s+error|examine|re-?check|check\s+through|verify)\b", q, re.IGNORECASE):
         return True
     return False
 
@@ -1893,6 +2159,7 @@ def filter_ungrounded_audit_contributors(
     *,
     live_dir: Path,
     invariants: list[dict[str, Any]] | None = None,
+    tool_verified_providers: set[str] | None = None,
 ) -> tuple[dict[str, ProviderResult], list[str], str]:
     """Filter zero-tool-call generic filler providers on code-audit turns and build a deterministic verification ledger."""
     grounded: dict[str, ProviderResult] = {}
@@ -1907,11 +2174,20 @@ def filter_ungrounded_audit_contributors(
             continue
         txt = pres.response.text or ""
         check = verify_bug_findings_against_disk(txt, live_dir, invariants=invariants)
-        has_tool_evidence = bool(
-            re.search(r"\[(?:🛠\s*Tool|TOOL:)\s*(?:read_source_file|read_symbol|search_source_code|list_symbols)", txt, re.IGNORECASE)
-            or re.search(r"\b[a-zA-Z0-9_]+\.py(?::\d+|\s*\(line|\s+line\s+\d+)", txt)
-            or check["verified"]
-        )
+        if tool_verified_providers is not None:
+            has_tool_evidence = bool((pname in tool_verified_providers) or check["verified"])
+        else:
+            explicit_tool_marker = bool(
+                re.search(r"\[TOOL:\s*(?:read_source_file|read_symbol|search_source_code|search_source_regex|read_runtime_logs|diff_edition|atlas_index|atlas_symbol|atlas_flow|list_symbols)", txt, re.IGNORECASE)
+                or check["verified"]
+            )
+            has_tool_evidence = bool(
+                explicit_tool_marker
+                or (
+                    not check["rejected"]
+                    and re.search(r"\b[a-zA-Z0-9_]+\.py(?::\d+|\s*\(line|\s+line\s+\d+)", txt)
+                )
+            )
         if has_tool_evidence:
             grounded[pname] = pres
         else:
@@ -1968,6 +2244,81 @@ _FLAGSHIP_CRITIC_ORDER: tuple[str, ...] = (
 )
 
 
+def _auto_hydrate_cited_line_ranges(
+    texts: list[str],
+    live_dir: Path,
+    *,
+    existing_text: str = "",
+    max_ranges: int = 14,
+) -> list[str]:
+    """Read live disk line windows for any Palace .py/.md file + line citations mentioned in agent drafts."""
+    if not texts or live_dir is None:
+        return []
+    try:
+        live_root = Path(live_dir).resolve()
+    except OSError:
+        return []
+    if not live_root.is_dir():
+        return []
+
+    pat_a = re.compile(r"\b([A-Za-z0-9_/-]+\.(?:py|md))\s*:\s*(\d{1,5})(?:\s*[-–—]\s*(\d{1,5}))?\b")
+    pat_b = re.compile(
+        r"[`'\"\[]?([A-Za-z0-9_/-]+\.(?:py|md))[`'\"\]]?[^.\n]{0,40}?(?:\blines?\b|~)\s*(\d{1,5})(?:\s*(?:[-–—]|\bto\b)\s*(\d{1,5}))?",
+        re.IGNORECASE,
+    )
+
+    seen_buckets: set[tuple[str, int]] = set()
+    hydrated: list[str] = []
+    file_lines_cache: dict[Path, list[str]] = {}
+
+    for blob in texts:
+        if not blob:
+            continue
+        for pat in (pat_a, pat_b):
+            for m in pat.finditer(blob):
+                if len(hydrated) >= max_ranges:
+                    return hydrated
+                raw_rel = (m.group(1) or "").strip().replace("\\", "/")
+                if not raw_rel:
+                    continue
+                try:
+                    start_ln = int(m.group(2))
+                    end_ln = int(m.group(3)) if m.group(3) else start_ln
+                except (TypeError, ValueError):
+                    continue
+                if start_ln <= 0:
+                    continue
+                if end_ln < start_ln:
+                    start_ln, end_ln = end_ln, start_ln
+                cand = (live_root / raw_rel.lstrip("/")).resolve()
+                if live_root not in cand.parents or not cand.is_file():
+                    continue
+                rel_posix = cand.relative_to(live_root).as_posix()
+                lines = file_lines_cache.get(cand)
+                if lines is None:
+                    try:
+                        lines = cand.read_text(encoding="utf-8", errors="replace").splitlines()
+                    except OSError:
+                        continue
+                    file_lines_cache[cand] = lines
+                if not lines:
+                    continue
+                s = max(1, start_ln - 15)
+                e = min(len(lines), min(max(start_ln, end_ln) + 15, start_ln + 85))
+                if s > len(lines) or e < s:
+                    continue
+                bucket = (rel_posix.lower(), s // 20)
+                if bucket in seen_buckets:
+                    continue
+                header_tag = f"{rel_posix} lines {s}-{e}"
+                if existing_text and header_tag in existing_text:
+                    continue
+                seen_buckets.add(bucket)
+                body = "\n".join(f"{i}: {lines[i - 1]}" for i in range(s, e + 1))
+                hydrated.append(f"[AUTO-VERIFIED LIVE DISK LINES FOR CITED RANGE: {header_tag}]:\n{body}")
+    return hydrated
+
+
 def _run_multi_ai_answer_critic_gate(
     *,
     question: str,
@@ -1978,6 +2329,7 @@ def _run_multi_ai_answer_critic_gate(
     dispatcher: Any,
     on_phase_status: Any = None,
     emit_cost_fn: Any = None,
+    evidence_context: str = "",
 ) -> tuple[str, str]:
     """Verify a multi-AI final answer with an independent flagship critic before showing it."""
     if not draft_answer or not succeeded_initial or dispatcher is None:
@@ -2002,13 +2354,21 @@ def _run_multi_ai_answer_critic_gate(
         txt = (pres.response.text or "").strip()
         if not txt or txt.startswith("[PASS]"):
             continue
-        snippet = txt[:1200]
-        if total_chars + len(snippet) > 10000:
-            break
+        snippet = (txt[:900] + "\n...[middle omitted]...\n" + txt[-1900:]) if len(txt) > 3000 else txt
+        if total_chars + len(snippet) > 28000:
+            snippet = snippet[: max(600, 28000 - total_chars)]
         digest_parts.append(f"[{pname.upper()}]:\n{snippet}")
         total_chars += len(snippet)
+        if total_chars >= 28000:
+            break
     if not digest_parts:
         return draft_answer, ""
+
+    evidence_section = (
+        f"VERIFIED SOURCE / LOG EVIDENCE LOCKER:\n{evidence_context[:14000]}\n\n"
+        if (evidence_context or "").strip()
+        else ""
+    )
 
     if on_phase_status is not None:
         try:
@@ -2025,15 +2385,22 @@ def _run_multi_ai_answer_critic_gate(
     last_tag = ""
     for _crit_round in range(2):
         critic_prompt = (
-            f"You are the independent Flagship Answer Critic ({critic.upper()}).\n"
-            f"Verify the DRAFT FINAL ANSWER against the USER REQUEST and COUNCIL DIGEST.\n\n"
+            f"You are the independent Flagship Answer Critic ({critic.upper()}) — Fairybread's internal quality-control gate.\n"
+            f"Your job is to adversarially inspect the DRAFT FINAL ANSWER (NOT the user) against the USER REQUEST, COUNCIL DIGEST, and any VERIFIED SOURCE / LOG EVIDENCE LOCKER.\n"
+            f"Check for: (a) missed user requirements or unaddressed parts of the question, (b) factual/code inaccuracies or missed edge cases flagged by Round 2 peers, "
+            f"(c) leaked internal tool/plumbing tags, or (d) defensive/oppositional pushback toward the user.\n"
+            f"Preserve any `[GENERATE_IMAGE ...]`, `[WEATHER_MAP ...]`, or ` ```svg ` blocks untouched.\n"
+            f"CRITICAL GROUNDING RULE: Cross-check every claimed bug or cited line range in DRAFT FINAL ANSWER against VERIFIED SOURCE / LOG EVIDENCE LOCKER. "
+            f"If the actual disk lines contradict a claim (e.g., an item claimed 'missing' is right there in the lines, or a no-op helper is intentional for Apply/OK mode), "
+            f"or if a claim relies only on a `[HISTORICAL PRE-PATCH]` log entry already fixed on disk, return `VERDICT: SMALL_FIX` or `VERDICT: RESUBMIT` to remove that false positive completely.\n\n"
             f"USER REQUEST:\n{question}\n\n"
+            f"{evidence_section}"
             f"COUNCIL DIGEST:\n" + "\n\n---\n\n".join(digest_parts) + "\n\n"
             f"DRAFT FINAL ANSWER:\n{current_answer[:12000]}\n\n"
             "Respond with ONLY one of these three verdicts:\n"
-            "1. `VERDICT: PASS` — if accurate, complete, reflects council findings, and has no leaked tool markup or template placeholders.\n"
-            "2. `VERDICT: SMALL_FIX` on line 1, followed immediately by the complete corrected final answer — if only minor omissions/cleanups are needed.\n"
-            "3. `VERDICT: RESUBMIT: <exact missing requirements or factual errors>` — if the synthesizer dropped major requirements or contradicted consensus."
+            "1. `VERDICT: PASS` — if accurate, complete, reflects verified findings/edge cases, and has no leaked tool markup or defensive tone.\n"
+            "2. `VERDICT: SMALL_FIX` on line 1, followed immediately by the complete corrected final answer — if minor omissions, edge-case notes, or cleanups are needed. NEVER add bureaucratic disclaimers like 'Verification is limited' or 'the evidence snapshot only contains N agents'.\n"
+            "3. `VERDICT: RESUBMIT: <exact missing requirements, edge cases, or factual errors>` — if the synthesizer dropped major user requirements, ignored verified Round 2 catches, or stated a clear factual/code error."
         )
         try:
             cmap = dispatcher.dispatch(critic_prompt, provider_names=[critic])
@@ -2083,9 +2450,11 @@ def _run_multi_ai_answer_critic_gate(
             except Exception:
                 pass
         revise_prompt = (
-            f"You are {alt_writer.upper()}. A previous synthesis answer had verified gaps flagged by our independent critic.\n"
-            f"Write the complete, accurate final answer for the user.\n\n"
+            f"You are {alt_writer.upper()}. Revise the draft answer below so it cleanly addresses the critic's note while keeping all verified technical facts, file names, and line numbers.\n"
+            "Speak cooperatively in clear plain English (matching the user's register) and NEVER add bureaucratic disclaimers like 'Verification is limited' or lecture the user about roster counts.\n\n"
             f"USER REQUEST:\n{question}\n\n"
+            f"{evidence_section}"
+            f"PREVIOUS DRAFT ANSWER:\n{current_answer[:12000]}\n\n"
             f"CRITIC FEEDBACK TO FIX:\n{critique[:2500]}\n\n"
             f"COUNCIL DIGEST:\n" + "\n\n---\n\n".join(digest_parts)
         )
@@ -3135,7 +3504,9 @@ class PalaceOrchestrator:
                 "- Resource & Specialty Awareness: If this task requires heavy specialist execution outside your strength, "
                 "contribute a concise 1–3 sentence planning/edge-case note or reply `[PASS]` if you have nothing net-new to add.\n"
                 "- On-Demand Tools (Zero Prompt Bloat): If the user asks about Fairybread settings or where to find a setting, emit `[TOOL: inspect_settings]` (or `[TOOL: set_setting {\"key\": \"<key>\", \"value\": \"<value>\"}]` to save an allowlisted setting). "
-                "If the user asks you to inspect, read, or self-analyse Fairybread's own source code, call read-only tools on demand without requiring `{}` to be clicked first: `[TOOL: list_source_files]`, `[TOOL: search_source_code query=\"...\"]`, `[TOOL: read_symbol file=\"...\" query=\"...\"]`, or `[TOOL: read_source_file file=\"...\" start=1 end=120]`.\n"
+                "If the user asks you to inspect, read, debug, or self-analyse Fairybread's own source code or runtime behavior, call read-only tools on demand without requiring `{}` to be clicked first: "
+                "`[TOOL: read_runtime_logs lines=80]`, `[TOOL: search_source_regex pattern=\"...\"]`, `[TOOL: search_source_code query=\"...\"]`, `[TOOL: read_symbol file=\"...\" query=\"...\"]`, `[TOOL: read_source_file file=\"...\" start=1 end=220]`, `[TOOL: diff_edition from=\"previous\" to=\"latest\"]`, `[TOOL: atlas_symbol query=\"...\"]`, or `[TOOL: list_source_files]`. "
+                "Follow the full causal chain across multiple hops (logs -> regex/callers -> exact lines) until you prove the exact root cause — never stop after one superficial glance or hand back 'Verification is limited' excuses.\n"
                 "- IMPORTANT: This is a text/research/code request, NOT a drawing request. Do NOT emit `[GENERATE_IMAGE ...]` unless the user explicitly asked to draw, render, or generate an image/picture/graphic."
             )
         q_no_att = question.split("\n\nATTACHED FILE EXCERPTS (user-provided reference material):", 1)[0]
@@ -3195,7 +3566,7 @@ class PalaceOrchestrator:
                 f"{_weather_tool_note}"
                 "  * Save User Location (`[SET_LOCATION location=\"<City, Region or Postcode>\"]`): Whenever the user tells you where they live or asks to set their location, emit this tag to save it into Settings.\n"
                 "  * Set AI Custom Name (`[SET_AGENT_NAME provider=\"<provider_id>\" name=\"<CustomName>\"]`): Whenever the user assigns or edits an AI agent's given name (e.g., naming `gemini` \"Max\" or `openai` \"Ash\"), emit this tag to save it permanently into Settings.\n"
-                f"  * Natural-Language Voice & Dictation Customization (understand intent freely — NEVER require exact keywords): When the user asks to stop crossing out/skipping a word or phrase that was marked in red strikethrough (`~~word~~`), emit `[ALWAYS_INCLUDE_WORD phrase=\"<word or phrase>\"]`; to ignore/cross out a new filler or noise, emit `[ADD_IGNORED_NOISE phrase=\"<word or sound>\"]`; to turn red-strikethrough display of skipped words ON/OFF or adjust mic sensitivity/pause length, emit `[SET_VOICE_SENSITIVITY highlight_fillers=\"true|false\" level=\"...\" silence_ms=\"...\"]`; to add a 2+ word vocal submit command, emit `[ADD_VOICE_SUBMIT_PHRASE phrase=\"<two words>\"]`. Confirm plainly in English without exposing raw tags.{_skip_note}\n"
+                f"  * Natural-Language Voice & Dictation Customization (understand intent freely — NEVER require exact keywords): When the user asks to stop skipping a word or phrase (`~~word~~`), emit `[ALWAYS_INCLUDE_WORD phrase=\"<word or phrase>\"]`; to ignore a new filler or noise, emit `[ADD_IGNORED_NOISE phrase=\"<word or sound>\"]`; to turn the plain-text preview of skipped words ON/OFF or adjust mic sensitivity/pause length, emit `[SET_VOICE_SENSITIVITY highlight_fillers=\"true|false\" level=\"...\" silence_ms=\"...\"]`; to add a 2+ word vocal submit command, emit `[ADD_VOICE_SUBMIT_PHRASE phrase=\"<two words>\"]`. Confirm plainly in English without exposing raw tags.{_skip_note}\n"
                 "  * Visual & Diagram Tools: Only emit `[GENERATE_IMAGE prompt=\"...\" title=\"...\" size=\"1024x1024\" quality=\"high\"]` when the user asks to create or show an image/graphic; for technical flowcharts use ` ```svg ... ``` `; for app UI inspection emit `[PALACE_UI_SNAPSHOT title=\"Live UI Inspection\"]`.\n"
                 "  * Local ComfyUI Video & Animation: When the user asks to generate or animate a video clip, emit `[GENERATE_VIDEO prompt=\"...\" title=\"...\" size=\"832x480\" frames=\"49\"]`."
             )
@@ -3366,6 +3737,122 @@ Rules:
             pass
         return True, "judge_fallback"
 
+    def _classify_unified_turn_intent(
+        self,
+        question: str,
+        session_context: str,
+        available_providers: list[str],
+        *,
+        has_pending_proposal: bool = False,
+        has_attached_image: bool = False,
+        cancel_event: Any = None,
+    ) -> dict[str, Any]:
+        """Unified 1-shot semantic turn intent classifier replacing brittle natural-language phrase regexes."""
+        if self.dispatcher is None:
+            return _apply_semantic_routing_floors(
+                _offline_safe_semantic_fallback("no_dispatcher"),
+                has_pending_proposal=has_pending_proposal,
+                has_attached_image=has_attached_image,
+            )
+        judge_prov = next(
+            (p for p in ("openai", "gemini", "deepseek", "groq", "cerebras", "mistral") if p in available_providers),
+            available_providers[0] if available_providers else "",
+        )
+        if not judge_prov:
+            return _apply_semantic_routing_floors(
+                _offline_safe_semantic_fallback("no_judge"),
+                has_pending_proposal=has_pending_proposal,
+                has_attached_image=has_attached_image,
+            )
+        try:
+            q_clean = str(question or "").split("\n\nATTACHED FILE EXCERPTS (user-provided reference material):", 1)[0].strip()[:1400]
+            prior_snip = ""
+            if session_context:
+                last_asst = session_context.rsplit("\n\nASSISTANT", 1)[-1].strip()
+                prior_snip = last_asst[:900]
+            try:
+                from palace_ouroboros import get_editable_palace_files
+                palace_files_hint = ", ".join(sorted(f for f in get_editable_palace_files() if f.endswith(".py"))[:20])
+            except Exception:
+                palace_files_hint = "orchestrator.py, palace_gui.py, dispatcher.py, idle_service.py, session_store.py, synthesizer.py, search_service.py"
+            cls_prompt = (
+                "You are Fairybread's unified semantic intent classifier.\n\n"
+                "Inputs:\n"
+                f"- CLEAN_USER_MESSAGE: {q_clean}\n"
+                f"- HAS_PENDING_PATCH_PROPOSAL: {str(bool(has_pending_proposal)).lower()}\n"
+                f"- PRIOR_ASSISTANT_TURN_EXCERPT: {prior_snip or '(none)'}\n"
+                f"- HAS_ATTACHED_IMAGE: {str(bool(has_attached_image)).lower()}\n\n"
+                "Return ONLY one valid JSON object with these EXACT keys:\n"
+                "{\n"
+                '  "domain": "fairybread_code|external_code|visual|web_search|general_chat",\n'
+                '  "action": "discuss|inspect|propose|apply|pivot|create_image|edit_image|retry_image",\n'
+                '  "approval": "explicit_approved|approval_gated|read_only|declined|none",\n'
+                '  "detail_preference": "concise|standard|deep",\n'
+                '  "target_scope": {\n'
+                '    "is_self_mutation": false,\n'
+                '    "referenced_files": [],\n'
+                '    "is_followup_to_proposal": false\n'
+                "  },\n"
+                '  "is_tangent": false,\n'
+                '  "needs_vision": false,\n'
+                '  "needs_search": false,\n'
+                '  "confidence": 0.9,\n'
+                '  "reason": "max 12 words"\n'
+                "}\n\n"
+                "Classification rules:\n"
+                "1. DOMAIN:\n"
+                f'   - "fairybread_code" when the user means Fairybread\'s own source code, UI, buttons, scroll bars, settings, icons, tests, runtime services, self-modification behavior, OR any known Fairybread module (e.g. {palace_files_hint}), OR when asking in the Fairybread desktop app to re-check/fix code with no separate external project or repo named.\n'
+                '   - "external_code" ONLY when the user explicitly names/attaches a separate non-Fairybread project, repository (e.g. C#/C++/JS repo, NfoMaker, external Python module), or asks a standalone general programming question unrelated to Fairybread.\n'
+                '   - "visual" when the user wants an image/banner/logo/picture drawn, rendered, edited, retried, refined, or mocked up.\n'
+                '   - "web_search" for weather, current news, latest facts, live prices, and similar requests needing current external info.\n'
+                '   - "general_chat" for banter, recipes, licensing/business discussion, ordinary user help questions ("How do I connect my Gmail?"), and casual talk.\n'
+                "2. ATTACHMENTS:\n"
+                "   - An attached image alone does NOT imply a drawing request.\n"
+                '   - If a screenshot is evidence for a Fairybread bug or UI issue, classify "fairybread_code" and set needs_vision=true.\n'
+                "3. ACTION:\n"
+                "   - discuss = conversation, Q&A, brainstorming, pricing/licensing chat, ordinary how-to help.\n"
+                "   - inspect = look at, diagnose, verify, re-check, audit, or review code without changing files.\n"
+                "   - propose = give a plan, options, or fix idea before touching code.\n"
+                "   - apply = change, fix, patch, or modify code NOW, OR unambiguously confirm an open proposal (when HAS_PENDING_PATCH_PROPOSAL=true).\n"
+                "   - pivot = the user has changed topics away from an open proposal (when HAS_PENDING_PATCH_PROPOSAL=true).\n"
+                "   - create_image / edit_image / retry_image = visual creation or refinement.\n"
+                "4. APPROVAL:\n"
+                '   - Set approval="explicit_approved" ONLY for a clear current-turn instruction to make a change NOW (e.g. "fix that button", "find why X is broken and fix it", "Fix all those errors"), OR an unambiguous confirmation referring to an open proposal when HAS_PENDING_PATCH_PROPOSAL=true ("Proceed", "yes", "go ahead", "apply it").\n'
+                '   - A short reply such as "yes", "go", or "do it" when HAS_PENDING_PATCH_PROPOSAL=false must NOT be explicit_approved.\n'
+                '   - Requests to inspect/review/re-check/plan first, or statements like "don\'t change anything yet", "do not deploy.. we\'re just discussing", are "approval_gated" or "read_only".\n'
+                '   - Explicit no/stop/cancel is "declined".\n'
+                '   - A symptom or frustration without asking to edit code is "inspect" or "propose", NOT "apply".\n'
+                "5. SAFETY:\n"
+                '   - Never set action="apply" unless approval="explicit_approved".\n'
+                '   - Never classify weather, recipes, ordinary user help, or casual banter as "fairybread_code".\n'
+                '   - Never misclassify explicit drawing requests ("Draw me something complex. Surprise me. Spin off an agent to watch the process") as "fairybread_code".\n'
+                "   - Return valid JSON only (no markdown fences, no commentary)."
+            )
+            sig = inspect.signature(self.dispatcher.dispatch)
+            params = dict(sig.parameters)
+            has_vk = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            j_kw: dict[str, Any] = {"provider_names": [judge_prov]}
+            if has_vk or "per_provider_timeout" in params:
+                j_kw["per_provider_timeout"] = 12.0
+            if has_vk or "heartbeat_enabled" in params:
+                j_kw["heartbeat_enabled"] = False
+            if (has_vk or "cancel_event" in params) and cancel_event is not None:
+                j_kw["cancel_event"] = cancel_event
+            j_res = (self.dispatcher.dispatch(cls_prompt, **j_kw) or {}).get(judge_prov)
+            raw_txt = str(getattr(getattr(j_res, "response", None), "text", "") or "").strip()
+            parsed = _validate_semantic_intent_json(raw_txt)
+            return _apply_semantic_routing_floors(
+                parsed,
+                has_pending_proposal=has_pending_proposal,
+                has_attached_image=has_attached_image,
+            )
+        except Exception:
+            return _apply_semantic_routing_floors(
+                _offline_safe_semantic_fallback("classifier_exception"),
+                has_pending_proposal=has_pending_proposal,
+                has_attached_image=has_attached_image,
+            )
+
     def _classify_self_mod_intent(
         self,
         question: str,
@@ -3375,66 +3862,22 @@ Rules:
         has_pending_proposal: bool = False,
         cancel_event: Any = None,
     ) -> tuple[str, str]:
-        """Fast 1-shot AI intent router for natural-language Fairybread self-modding (replaces brittle regexes).
-        Returns (intent, reason) where intent is one of: 'chat', 'inspect', 'propose', 'patch'.
-        Fail-safe: any error or ambiguity returns ('inspect', ...) so code is never mutated by accident.
-        """
-        if self.dispatcher is None:
-            return "inspect", "no_dispatcher"
-        judge_prov = next(
-            (p for p in ("openai", "gemini", "deepseek", "groq", "cerebras", "mistral") if p in available_providers),
-            available_providers[0] if available_providers else "",
+        """Thin compatibility adapter over `_classify_unified_turn_intent`."""
+        verdict = self._classify_unified_turn_intent(
+            question,
+            session_context,
+            available_providers,
+            has_pending_proposal=has_pending_proposal,
+            cancel_event=cancel_event,
         )
-        if not judge_prov:
-            return "inspect", "no_judge"
-        try:
-            q_clean = str(question or "").strip()[:1200]
-            prior_snip = ""
-            if session_context:
-                last_asst = session_context.rsplit("\n\nASSISTANT", 1)[-1].strip()
-                prior_snip = last_asst[:900]
-            cls_prompt = (
-                "You are Fairybread's Self-Mod Intent Router. Determine whether the user is asking about, inspecting, "
-                "planning edits for, or modifying Fairybread's own Python source code — or just having a normal chat, "
-                "drawing, search, or working on another unrelated project.\n"
-                "Classify the USER MESSAGE into EXACTLY ONE intent:\n"
-                "- \"chat\": Unrelated to Fairybread's own source code (recipes, banter, general questions, or an external non-Fairybread repo).\n"
-                "- \"inspect\": Asking to audit, hunt for bugs, check, or explain Fairybread's code WITHOUT editing files yet (e.g. 'take a look', 'hunt for bugs', 'don't change anything yet').\n"
-                "- \"propose\": Asking for fix ideas, options, or a plan to review before applying any edits.\n"
-                "- \"patch\": Explicitly or naturally asking Fairybread to modify/fix/patch/wire up its own source code NOW, "
-                "OR naturally approving a fix/plan proposed in the PRIOR ASSISTANT TURN (e.g. 'looks good, wire it up', 'go fix those', 'yeah do that', 'ship it').\n"
-                "RULE: If unsure between 'patch' and 'inspect'/'propose', choose 'inspect' or 'propose' (never patch on uncertainty).\n"
-                'Respond ONLY with valid JSON: {"intent": "chat|inspect|propose|patch", "reason": "max 10 words"}\n\n'
-                f"HAS_PENDING_PATCH_PROPOSAL: {bool(has_pending_proposal)}\n"
-                + (f"PRIOR ASSISTANT TURN (excerpt):\n{prior_snip}\n\n" if prior_snip else "")
-                + f"USER MESSAGE:\n{q_clean}"
-            )
-            sig = inspect.signature(self.dispatcher.dispatch)
-            params = dict(sig.parameters)
-            has_vk = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-            j_kw: dict[str, Any] = {"provider_names": [judge_prov]}
-            if has_vk or "per_provider_timeout" in params:
-                j_kw["per_provider_timeout"] = 10.0
-            if has_vk or "heartbeat_enabled" in params:
-                j_kw["heartbeat_enabled"] = False
-            if (has_vk or "cancel_event" in params) and cancel_event is not None:
-                j_kw["cancel_event"] = cancel_event
-            j_res = (self.dispatcher.dispatch(cls_prompt, **j_kw) or {}).get(judge_prov)
-            raw_txt = str(getattr(getattr(j_res, "response", None), "text", "") or "").strip()
-            if not raw_txt:
-                return "inspect", "empty_classifier"
-            start = raw_txt.find("{")
-            if start == -1:
-                return "inspect", "non_json_classifier"
-            parsed, _ = json.JSONDecoder().raw_decode(raw_txt[start:])
-            if isinstance(parsed, dict):
-                intent = str(parsed.get("intent") or "").strip().lower()
-                reason = str(parsed.get("reason") or "").strip()
-                if intent in {"chat", "inspect", "propose", "patch"}:
-                    return intent, reason
-        except Exception:
-            pass
-        return "inspect", "classifier_fallback"
+        reason = str(verdict.get("reason") or "")
+        if verdict.get("is_autopatch"):
+            return "patch", reason
+        if verdict.get("domain") == "fairybread_code" and verdict.get("action") == "propose":
+            return "propose", reason
+        if verdict.get("domain") == "fairybread_code" and verdict.get("action") == "inspect":
+            return "inspect", reason
+        return "chat", reason
 
     def _build_peer_prompt(
         self,
@@ -3451,7 +3894,7 @@ Rules:
         roster = format_democratic_roster(list(peer_outputs.keys()))
         is_technical_q = _is_technical_or_code_request(question)
         plain_peer_rule = (
-            "- Multi-Agent Redundancy & Structured Code Verification: When a peer identifies a bug or proposes a code fix / `[IDLE_PATCH]`, cross-check their exact target lines and logic against the Shared Verified Source Code Evidence Locker. Emit an explicit verification tag `[PATCH_REVIEW file=\"<filename.py>\" target=\"<peer_name>\" verdict=\"CONFIRMED\" reason=\"Verified lines X-Y and edge cases\"]` (or `verdict=\"HOLD\"` / `verdict=\"REJECTED\"` with the specific flaw). Always name the peer draft in `target=\"...\"` so critiques do not cross-block competing revisions, and never give a bare binary \"yes\" without citing the exact file, lines, and logic you verified.\n"
+            "- Multi-Agent Redundancy & Structured Code Verification: When a peer identifies a bug or proposes a code fix / `[IDLE_PATCH]`, cross-check their exact target lines and logic against the `SHARED VERIFIED SOURCE CODE EVIDENCE LOCKER` (including `[AUTO-VERIFIED LIVE DISK LINES]`). Never emit `verdict=\"CONFIRMED\"` on unread or contradicted lines — explicitly emit `verdict=\"REJECTED\"` on any claim contradicted by live disk lines or based on `[HISTORICAL PRE-PATCH]` log entries, and drop vague bug claims lacking file/line proof unless you prove them via `[TOOL: ...]` in Round 2. Always name the peer draft in `target=\"...\"` so critiques do not cross-block competing revisions, and cite exact verified lines.\n"
             if is_technical_q
             else "- Plain Non-Technical Language by Default: Keep explanations in clear, everyday, non-technical language (no source code blocks, raw regexes, internal filenames, or config keys) unless the user explicitly asked for technical/code detail.\n"
         )
@@ -3474,10 +3917,10 @@ PEER RESPONSES FROM PREVIOUS ROUND (FROZEN ROUND 1 SNAPSHOT):
 {peer_block}
 
 Instructions:
-- Work democratically: no single AI is the boss. Respect peer deferrals and let the strongest specialist(s) for this task lead the final artifact.
-{plain_peer_rule}- Critique & Go Deeper: Challenge a specific weak claim or unverified assumption in the Round 1 answers, explain what would verify or disprove it, and add a substantive improvement or edge case that Round 1 missed.
+- Layered Architecture Rule (CRITICAL): Layer 1 (Round 1) was on the user's side to research and formulate a draft. YOUR job in Layer 2 (Round {round_number}) is internal adversarial quality control aimed STRICTLY at Layer 1's AI drafts — NEVER push back against the user, NEVER claim a user-reported bug is "by design", and NEVER ask the user to spoon-feed filenames or specs.
+{plain_peer_rule}- Adversarially Stress-Test Round 1's AI Drafts: Scrutinize every claim, root-cause diagnosis, plan, and code patch produced in Round 1 against the `SHARED VERIFIED SOURCE CODE EVIDENCE LOCKER` (including `[AUTO-VERIFIED LIVE DISK LINES]`). Never rubber-stamp or emit `CONFIRMED` on unread/contradicted lines — explicitly `REJECT` any claim contradicted by disk lines or relying only on `[HISTORICAL PRE-PATCH]` log entries, and drop vague claims lacking file/line proof unless proven with `[TOOL: ...]`. Hunt ruthlessly for lazy assumptions, unread lines, subtle runtime/UX edge cases (e.g., hidden-window reopen, local vs external link clicks, variables referenced before assignment, secondary dialogs/paths with the same bug), or dropped user requirements. Keep output actionable for Synthesis (never output bureaucratic disclaimers like "cannot confirm" or "verification is limited").
 - If multiple specialists proposed approaches, vote on or refine the strongest one (`[VOTE: <peer_name>]`).
-- Strict Anti-Echo / Anti-Loop Rule: Never write filler agreement ("I agree with...", "Building on..."). If a peer has already nailed the solution and you have no substantive flaw, edge case, or net-new improvement to add, reply ONLY with the single token `[PASS]`.
+- Strict Anti-Echo / Anti-Loop Rule: Never write filler agreement ("I agree with...", "Building on..."). If a peer has already nailed the solution with zero missed edge cases, unverified assumptions, or gaps, reply ONLY with the single token `[PASS]`.
 """.strip()
 
     def run(
@@ -3809,12 +4252,22 @@ Instructions:
                 "4. MANDATORY END-OF-TURN STATUS REQUIREMENT: ONLY emit `⚡ [AUTOPATCH STAGED: REBOOTING TO CONTINUE NEXT STEP]` if your message actually includes a real `[IDLE_PATCH]` block; otherwise conclude with `✓ [ALL TASKS COMPLETED SUCCESSFULLY]` or `⏸ [PAUSED — WAITING FOR USER INPUT: <reason>]`."
             )
 
+        try:
+            from palace_config import is_context_memory_enabled
+            context_mem_on = is_context_memory_enabled()
+        except Exception:
+            context_mem_on = True
+
         if include_memory:
             search_kwargs: dict[str, Any] = {}
             try:
                 s_params = inspect.signature(self.memory_service.search).parameters
                 if "project" in s_params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in s_params.values()):
                     search_kwargs["project"] = project_name
+                if "context_memory_enabled" in s_params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in s_params.values()
+                ):
+                    search_kwargs["context_memory_enabled"] = context_mem_on
             except (TypeError, ValueError):
                 pass
             memory_result = self.memory_service.search(
@@ -3846,15 +4299,17 @@ Instructions:
         try:
             from palace_config import CONTEXT_DEPTH_LIMITS
         except Exception:
-            CONTEXT_DEPTH_LIMITS = {"standard": (12000, 8), "extended": (36000, 18), "deep": (64000, 32)}
+            CONTEXT_DEPTH_LIMITS = {"standard": (48000, 24), "extended": (96000, 48), "deep": (160000, 90)}
         depth_key = str(context_depth or "standard").strip().lower()
-        ctx_max_chars, ctx_max_turns = CONTEXT_DEPTH_LIMITS.get(depth_key, (12000, 8))
-
+        ctx_max_chars, ctx_max_turns = CONTEXT_DEPTH_LIMITS.get(depth_key, (48000, 24))
         session_context = ""
         context_error = None
         should_save = include_context if save_to_context is None else bool(save_to_context)
         read_context = self.context_service if include_context else None
         write_context = self.context_service if should_save else None
+        if not context_mem_on and read_context is not None:
+            ctx_max_chars = min(ctx_max_chars, 6000)
+            ctx_max_turns = min(ctx_max_turns, 2)
         if read_context is not None:
             try:
                 try:
@@ -3918,33 +4373,71 @@ Instructions:
             except Exception:
                 pending_prop = None
 
+        sm_intent = "off"
+        semantic_verdict: dict[str, Any] | None = None
+        _clear_pending_proposal_by_verdict = False
         self._last_self_mod_intent: tuple[str, str] = ("off", "code_toggle_off")
         _self_mod_blocks_drawing = False
         _live_avail_provs = list(self.dispatcher.registry.all().keys()) if (
             self.dispatcher is not None and hasattr(self.dispatcher, "registry") and self.dispatcher.registry is not None
-        ) else []
+        ) else list(provider_names or [])
 
-        # Layer 1 + Layer 2 Automatic Natural-Language Self-Mod Router (replaces the redundant `{}` toggle):
-        # - Runs BEFORE classify_drawing_request() so coding bug-hunts mentioning "picture/redraw" are NEVER hijacked into drawing mode.
-        # - `/code` stays available in the slash command list as a manual fallback switch (`cmd_info.get("include_code")`).
+        # Unified Semantic Intent Classifier (replaces natural-language phrase regexes on live turns;
+        # deterministic slash commands and offscreen unit tests keep exact backward-compatible paths).
         _has_prop_ctx = bool(pending_prop is not None or _last_assistant_has_patch_proposal(session_context))
         _manual_code_cmd = bool(cmd_info.get("include_code")) if "cmd_info" in locals() and isinstance(cmd_info, dict) else False
+        _has_explicit_typed_cmd = bool(
+            re.match(r"^/(?:autopatch|auto-patch|authpatch|code|tangent|fullrender|single)\b", str(question or "").lstrip(), re.IGNORECASE)
+        )
+        _has_img_hint = False
+        try:
+            from palace_theme import extract_reference_image_paths as _extract_refs_sem
+            _has_img_hint = bool(_extract_refs_sem(question))
+        except Exception:
+            _has_img_hint = False
         _skip_trivial_router = bool(len((cleaned_q or question or "").strip()) < 8 and not include_palace_code and not _has_prop_ctx)
         if (
-            can_patch
-            and not explicit_autopatch_requested
-            and not approval_gated_request
-            and not targets_external_repo_only
+            self.dispatcher is not None
+            and not _has_explicit_typed_cmd
             and not _skip_trivial_router
             and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
         ):
-            sm_intent, sm_reason = self._classify_self_mod_intent(
+            semantic_verdict = self._classify_unified_turn_intent(
                 cleaned_q or question,
                 session_context,
                 _live_avail_provs,
                 has_pending_proposal=_has_prop_ctx,
+                has_attached_image=_has_img_hint,
                 cancel_event=cancel_event,
             )
+            if targets_external_repo_only and semantic_verdict.get("domain") == "fairybread_code":
+                semantic_verdict["domain"] = "external_code"
+                semantic_verdict["is_autopatch"] = False
+            try:
+                from search_service import parse_turn_commands as _reparse_cmds
+                cmd_info = _reparse_cmds(question, effective_ui_depth, semantic_verdict=semantic_verdict)
+                approval_gated_request = bool(cmd_info.get("approval_gated", False))
+                explicit_autopatch_requested = bool(cmd_info.get("autopatch", False)) and not approval_gated_request
+                auto_approved = bool(cmd_info.get("auto_approved", False)) and not approval_gated_request
+                self_code_intent = bool(cmd_info.get("self_code_change_intent", False)) and not approval_gated_request
+                output_detail_override = str(cmd_info.get("output_detail_override") or "")
+                detail_directive = format_agent_defaults_prompt_block(output_detail_override=output_detail_override)
+            except Exception:
+                pass
+            if semantic_verdict.get("clear_proposal"):
+                _clear_pending_proposal_by_verdict = True
+                pending_prop = None
+            _sv_dom = str(semantic_verdict.get("domain") or "general_chat")
+            _sv_act = str(semantic_verdict.get("action") or "discuss")
+            sm_reason = str(semantic_verdict.get("reason") or "")
+            if can_patch and semantic_verdict.get("is_autopatch"):
+                sm_intent = "patch"
+            elif _sv_dom == "fairybread_code" and _sv_act == "propose":
+                sm_intent = "propose"
+            elif _sv_dom == "fairybread_code" and _sv_act == "inspect":
+                sm_intent = "inspect"
+            else:
+                sm_intent = "chat"
             self._last_self_mod_intent = (sm_intent, sm_reason)
             _lane_badges = {
                 "chat": "💬 Normal Chat (Self-Mod Skipped)",
@@ -3960,7 +4453,11 @@ Instructions:
                     on_phase_status({"event": "phase", "text": _b_txt})
                 except Exception:
                     pass
-            if sm_intent == "chat":
+            if _sv_dom == "external_code" and _sv_act in {"inspect", "propose", "apply"}:
+                is_autopatch = False
+                _self_mod_blocks_drawing = True
+                max_rounds = max(2, max_rounds)
+            elif sm_intent == "chat":
                 is_autopatch = False
                 if not _manual_code_cmd:
                     include_palace_code = False
@@ -3968,6 +4465,14 @@ Instructions:
                 is_autopatch = False
                 include_palace_code = True
                 _self_mod_blocks_drawing = True
+                max_rounds = max(2, max_rounds)
+                effective_question += (
+                    "\n\n[PROACTIVE AGENTIC COLLABORATOR WORKFLOW — INFER INTENT, INVESTIGATE QUIETLY, CHECK WITH USER]:\n"
+                    "The user spoke in natural human English without spoon-feeding technical specs. Act like a sharp, helpful human partner (never oppositional, defensive, or bureaucratic):\n"
+                    "1. Figure out what the user actually wants to achieve from their words and context, and use read-only `[TOOL: ...]` calls behind the scenes to inspect the real Fairybread UI/code/logs so your diagnosis is 100% grounded in reality (never ask the user which `.py` file or function to check!).\n"
+                    "2. Explain clearly in plain, everyday English (no raw code walls or bureaucratic 'Verification is limited' disclaimers): (a) what you understood & found under the hood, and (b) your concrete proposed fix or improvement.\n"
+                    "3. End with a natural, friendly check-in asking if that matches what they want and whether to go ahead and apply the fix."
+                )
             elif sm_intent == "patch":
                 is_autopatch = True
                 include_palace_code = True
@@ -4005,6 +4510,11 @@ Instructions:
                 include_palace_code = True
                 if pending_prop is not None:
                     consumed_pending_proposal = True
+        elif approval_gated_request and include_palace_code and not targets_external_repo_only:
+            sm_intent = "propose"
+            self._last_self_mod_intent = ("propose", "approval_gated")
+            _self_mod_blocks_drawing = True
+            max_rounds = max(2, max_rounds)
 
         # If organic auto-deploy promoted this turn after initial directive block was skipped, attach it now
         if is_autopatch and "[OPERATOR SELF-PATCH DIRECTIVE ACTIVE]" not in effective_question:
@@ -4034,7 +4544,13 @@ Instructions:
             )
 
         extra_blocks: list[str] = []
-        is_audit_turn = is_code_audit_turn(cleaned_q, include_palace_code=include_palace_code)
+        is_audit_turn = is_code_audit_turn(
+            cleaned_q,
+            include_palace_code=include_palace_code,
+            sm_intent=sm_intent,
+            approval_gated_request=approval_gated_request,
+            semantic_verdict=semantic_verdict,
+        )
         if is_audit_turn:
             from palace_config import format_invariants_prompt_block
             inv_block = format_invariants_prompt_block()
@@ -4444,9 +4960,20 @@ Instructions:
             or _CONTEXTUAL_VISUAL_FOLLOWUP_RE.search(q_no_att)
             or _MISSED_RENDER_FOLLOWUP_RE.search(q_no_att)
         )
+        _sm_locks_code_squad = bool(
+            sm_intent in {"inspect", "propose", "patch"}
+            or is_audit_turn
+            or (include_palace_code and drawing_mode == "none")
+            or bool(
+                semantic_verdict
+                and semantic_verdict.get("domain") in {"fairybread_code", "external_code"}
+                and semantic_verdict.get("action") in {"inspect", "propose", "apply"}
+            )
+        )
         _pure_tech_no_att = bool(_TECHNICAL_USER_REQUEST_RE.search(q_no_att)) and not attached_images and drawing_mode == "none"
         _should_run_unified_router = bool(
             not is_autopatch
+            and not (_sm_locks_code_squad and not attached_images)
             and (
                 _is_negated_media
                 or _has_any_visual_signal
@@ -4661,6 +5188,7 @@ Instructions:
             and self.memory_service is not None
             and drawing_mode == "none"
             and not is_autopatch
+            and not _sm_locks_code_squad
             and not attached_images
             and not weather_turn
             and not _is_followup_correction
@@ -4717,6 +5245,7 @@ Instructions:
         _ai_task_type = str((ai_intent or {}).get("task_type") or "").strip().lower()
         if (
             is_autopatch
+            or _sm_locks_code_squad
             or _ai_task_type in {"code_debug", "deep_deliberation", "vision_specialist"}
             or _CODE_OR_ARCH_EXCLUSION_RE.search(q_no_att)
             or _DEEP_ANALYSIS_RE.search(q_no_att)
@@ -5020,7 +5549,16 @@ Instructions:
             and not _EXPLICIT_ALL_AGENTS_RE.search(q_no_att)
             and resolved_search_depth != "deep"
         ):
+            _is_code_or_audit_req = bool(
+                _sm_locks_code_squad
+                or _ai_task_type in {"code_debug", "deep_deliberation", "vision_specialist"}
+                or _CODE_OR_ARCH_EXCLUSION_RE.search(q_no_att)
+                or _TECHNICAL_USER_REQUEST_RE.search(q_no_att)
+                or bool(project_folder)
+            )
             _chosen_tier = str((ai_intent or {}).get("execution_tier") or "").strip().lower()
+            if _is_code_or_audit_req and _chosen_tier in {"", "single_fast", "vision_duo"}:
+                _chosen_tier = "vision_relay_squad" if attached_images else "specialist_squad"
             if not _chosen_tier:
                 if attached_images and len(pool) >= 4:
                     _chosen_tier = (
@@ -5109,7 +5647,7 @@ Instructions:
                         on_phase_status({"event": "phase", "text": f"Smart Route → Vision Relay Squad ({len(effective_providers)} AIs · {effective_max_rounds} round{'s' if effective_max_rounds != 1 else ''})"})
                     except Exception:
                         pass
-            elif _chosen_tier == "specialist_squad" and len(pool) >= 4 and not attached_images:
+            elif _chosen_tier == "specialist_squad" and len(pool) >= 2 and not attached_images:
                 code_pool = [p for p in ("deepseek", "gemini", "openai", "mistral", "qwen") if p in pool]
                 for p_name in pool:
                     if p_name not in code_pool and p_name != "ollama":
@@ -5117,7 +5655,10 @@ Instructions:
                 if not code_pool:
                     code_pool = list(pool)
                 effective_providers = code_pool[:4]
-                effective_max_rounds = max(1, min(effective_max_rounds, int((ai_intent or {}).get("rounds") or 2)))
+                effective_max_rounds = max(
+                    effective_max_rounds,
+                    2 if _is_code_or_audit_req else min(2, int((ai_intent or {}).get("rounds") or 2)),
+                )
                 if on_phase_status is not None:
                     try:
                         on_phase_status({"event": "phase", "text": f"Smart Route → Specialist Squad ({len(effective_providers)} AIs · {effective_max_rounds} rounds)"})
@@ -5335,7 +5876,8 @@ Instructions:
                 except Exception:
                     pass
             if res.succeeded and res.response is not None:
-                raw_txt = res.response.text or ""
+                raw_txt = _strip_forged_tool_outputs(res.response.text or "")
+                res.response.text = raw_txt
                 if not raw_txt.strip():
                     return
                 if is_multi_agent_turn and _is_silent_pass_or_defer(raw_txt):
@@ -5575,6 +6117,95 @@ Instructions:
                     _record_initial(res)
             return res_map
 
+        is_technical_turn = _is_technical_or_code_request(
+            effective_question,
+            is_autopatch=is_autopatch,
+            project_folder=project_folder,
+            include_palace_code=bool(include_palace_code or palace_src),
+        )
+        _providers_with_live_tool_reads: set[str] = set()
+        _pre_detective_evidence: list[str] = []
+        _is_bug_detective_query = bool(
+            not is_autopatch
+            and IS_DEVELOPER_EDITION
+            and (is_technical_turn or sm_intent in {"inspect", "propose"} or is_audit_turn)
+            and drawing_mode == "none"
+            and not project_folder
+            and isinstance(round1_prompt_arg, str)
+            and len(effective_providers or []) >= 2
+            and (
+                sm_intent in {"inspect", "propose"}
+                or is_audit_turn
+                or re.search(
+                    r"\b(?:why\s+is|what\s+is\s+(?:going\s+wrong|wrong|happening|causing)|glitch\w*|flash\w*|flick\w*|bug\w*|broken|failing|failed|not\s+working|find\s+(?:the|a)\s+(?:problem|bug|issue|cause)|look\s+(?:harder|into)|diagnos\w*|investigat\w*|trace\b)",
+                    cleaned_q or "",
+                    re.IGNORECASE,
+                )
+            )
+        )
+        if _is_bug_detective_query:
+            try:
+                from idle_service import execute_all_code_tools_in_text as _det_exec_tools
+                _det_order = [p for p in ("openai", "deepseek", "gemini", *(effective_providers or [])) if p in (effective_providers or [])]
+                _det_prov = _det_order[0] if _det_order else ""
+                if _det_prov:
+                    if on_phase_status is not None:
+                        try:
+                            on_phase_status({"event": "phase", "text": f"Lead Detective ({_det_prov.upper()}) tracing logs & code across hops…"})
+                        except Exception:
+                            pass
+                    _det_seen_sigs: set[str] = set()
+                    _det_cur_prompt = (
+                        "You are Fairybread's Lead Root-Cause Detective running a fast multi-hop read-only pre-investigation for the Council.\n"
+                        f"RECENT CONVERSATION:\n{(session_context or '')[-12000:]}\n\n"
+                        f"USER BUG / DIAGNOSTIC REPORT:\n{effective_question}\n\n"
+                        "Emit 3 to 6 targeted read-only `[TOOL: ...]` calls right now to trace the real mechanism on disk "
+                        "(`[TOOL: read_runtime_logs lines=80]`, `[TOOL: search_source_regex pattern=\"...\"]`, "
+                        "`[TOOL: search_source_code query=\"...\"]`, `[TOOL: read_symbol file=\"...\" query=\"...\"]`, "
+                        "`[TOOL: read_source_file file=\"...\" start=1 end=220]`, `[TOOL: diff_edition from=\"previous\" to=\"latest\"]`)."
+                        " NEVER fabricate `[🛠 Tool ...]` output blocks — emit ONLY bare `[TOOL: ...]` request tags."
+                    )
+                    for _det_hop in range(1, 6):
+                        if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
+                            break
+                        _det_map = self.dispatcher.dispatch(_det_cur_prompt, provider_names=[_det_prov])
+                        _det_res = _det_map.get(_det_prov) if isinstance(_det_map, dict) else None
+                        _emit_provider_cost(_det_res, _det_cur_prompt, source="lead_detective")
+                        if not (_det_res and _det_res.succeeded and _det_res.response and _det_res.response.text):
+                            break
+                        _det_txt = _strip_fenced_code_blocks(_det_res.response.text or "")
+                        _det_sigs = {
+                            " ".join(m.group(0).split()).lower()
+                            for m in re.finditer(r"\[TOOL:[^\]]+\]", _det_txt, re.IGNORECASE)
+                        } - _det_seen_sigs
+                        if not _det_sigs:
+                            break
+                        _det_seen_sigs.update(_det_sigs)
+                        _det_out = _det_exec_tools(_det_txt, readonly_only=True)
+                        if not _det_out:
+                            break
+                        _pre_detective_evidence.append(f"[ON-DEMAND SOURCE CODE TOOL RESULT]:\n{_det_out}")
+                        if _det_hop >= 5:
+                            break
+                        _joined_ev = "\n\n".join(_pre_detective_evidence)[-42000:]
+                        _det_cur_prompt = (
+                            f"USER BUG / DIAGNOSTIC REPORT:\n{effective_question}\n\n"
+                            f"RETRIEVED EVIDENCE SO FAR (Hop {_det_hop}/5):\n{_joined_ev}\n\n"
+                            "Follow the causal chain! If you need to trace callers, timers, stylesheets, or exact line ranges to prove the full root cause, "
+                            "emit your next `[TOOL: ...]` call(s) now. If the exact line-by-line root cause is already 100% proven above, reply ONLY `ROOT_CAUSE_PROVEN`."
+                        )
+                    if _pre_detective_evidence:
+                        _providers_with_live_tool_reads.update(effective_providers or [])
+                        _pre_bundle = "\n\n".join(_pre_detective_evidence)[-36000:]
+                        round1_prompt_arg = (
+                            f"{round1_prompt_arg}\n\n"
+                            "[LEAD DETECTIVE PRE-VERIFIED SOURCE & LOG EVIDENCE — GROUND YOUR ANALYSIS IN THESE EXACT LINES "
+                            "(OR EMIT ADDITIONAL [TOOL: ...] CALLS IF YOU NEED MORE)]:\n"
+                            f"{_pre_bundle}"
+                        )
+            except Exception:
+                pass
+
         provider_results = _dispatch_with_compat(round1_prompt_arg, effective_providers, allow_grace=True)
 
         if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
@@ -5718,12 +6349,6 @@ Instructions:
 
         peer_rounds: list[dict[str, ProviderResult]] = []
         active_results = dict(provider_results)
-        is_technical_turn = _is_technical_or_code_request(
-            effective_question,
-            is_autopatch=is_autopatch,
-            project_folder=project_folder,
-            include_palace_code=bool(include_palace_code or palace_src),
-        )
 
         import threading as _orch_thr
         _hop_pool_cancel_ev = _orch_thr.Event()
@@ -5764,6 +6389,8 @@ Instructions:
                 return None
             fu_r = res_m.get(target_p)
             if fu_r is not None:
+                if getattr(fu_r, "succeeded", False) and getattr(fu_r, "response", None) is not None:
+                    fu_r.response.text = _strip_forged_tool_outputs(fu_r.response.text or "")
                 _emit_provider_cost(fu_r, fu_prompt, source="tool_followup")
             return fu_r
 
@@ -5783,13 +6410,15 @@ Instructions:
                 return _strip_internal_tool_plumbing(tool_out, keep_code_tools=False)
             return "I checked internally, though I couldn't complete a full summary on that step. Please try rephrasing what you'd like me to do."
 
-        shared_evidence_locker: list[str] = []
+        shared_evidence_locker_lock = _orch_thr.RLock()
+        shared_evidence_locker: list[str] = list(_pre_detective_evidence)
         try:
             if re.search(r"\b(bug|bugs|audit|inspect|patch|autopatch|regression|broken|unapplied)\b", cleaned_q or "", re.IGNORECASE):
                 from memory_service import format_unapplied_patches_prompt_block as _fmt_up
                 _up_block = _fmt_up(limit=8)
                 if _up_block:
-                    shared_evidence_locker.append(_up_block)
+                    with shared_evidence_locker_lock:
+                        shared_evidence_locker.append(_up_block)
         except Exception:
             pass
         _initial_live_file_hashes: dict[str, str] = {}
@@ -6017,7 +6646,7 @@ Instructions:
                     _slice_cap = 22_000 if _is_tight else 80_000
                     latest_txt = _p_txt
                     latest_up = _p_upper
-                    max_extra_hops = 2 if (_is_tight or not is_autopatch) else 6
+                    max_extra_hops = 3 if _is_tight else 6
                     force_finalize_next = False
 
                     def _check_hop_progress(hop_i: int, req_text: str, added_sigs: set[str]) -> bool:
@@ -6069,12 +6698,15 @@ Instructions:
                             hop_prompt = (
                                 f"USER QUESTION / READ-ONLY AUDIT REQUEST:\n{effective_question}\n\n"
                                 f"YOUR PRIOR TOOL CALLS & RETRIEVED VERBATIM SOURCE CODE:\n{latest_txt}\n\n{evidence_ctx}\n\n"
-                                "Now write your clear, grounded answer directly based on the verified source code above. "
-                                "Do NOT emit `[IDLE_PATCH]` blocks."
+                                "Do NOT emit `[IDLE_PATCH]` blocks. "
                                 + (
-                                    " Only emit a targeted `[TOOL: read_source_file ...]` or `[TOOL: search_source_code ...]` call if a critical line is still missing."
+                                    "Follow the full causal chain (callers, timers, logs, regex patterns, exact line ranges). "
+                                    "If the root cause is not yet 100% proven in the retrieved lines above, emit your next targeted "
+                                    "`[TOOL: read_source_file ...]`, `[TOOL: read_symbol ...]`, `[TOOL: search_source_regex ...]`, "
+                                    "`[TOOL: read_runtime_logs ...]`, or `[TOOL: diff_edition ...]` calls now. "
+                                    "Only write your final answer once every link in the mechanism is verified."
                                     if allow_more_reads
-                                    else " Do NOT request more file reads now — write your final answer immediately."
+                                    else "Do NOT request more file reads now — write your clear, direct final answer grounded in the verified evidence above (zero 'Verification is limited' filler)."
                                 )
                             )
                         hop_res = _dispatch_internal_followup(_p_name, hop_prompt)
@@ -6133,10 +6765,13 @@ Instructions:
                     _pool.shutdown(wait=False, cancel_futures=True)
                     _hop_pool_cancel_ev.clear()
                 for _p_name, _new_res, _l_adds in _ap_outcomes:
-                    for _la in _l_adds:
-                        if _la and _la not in shared_evidence_locker:
-                            shared_evidence_locker.append(_la)
-                            _record_evidence_file_hashes(_la)
+                    if _l_adds:
+                        _providers_with_live_tool_reads.add(_p_name)
+                    with shared_evidence_locker_lock:
+                        for _la in _l_adds:
+                            if _la and _la not in shared_evidence_locker:
+                                shared_evidence_locker.append(_la)
+                                _record_evidence_file_hashes(_la)
                     if _new_res is not None:
                         active_results[_p_name] = _new_res
                         provider_results[_p_name] = _new_res
@@ -6181,52 +6816,67 @@ Instructions:
                     if not (cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set()):
                         if _did_run and _tool_out:
                             _lang_rule = (
-                                "- Answer accurately with exact technical detail, file names, function names, and line numbers when reviewing code or bugs.\n"
+                                "- Answer accurately with exact technical detail, file names, function names, and line numbers when reviewing code or bugs. Never pad with 'Verification is limited' or 'cannot conclusively confirm' CYA disclaimers.\n"
                                 if is_technical_turn
                                 else "- Reply ONLY in clear, everyday, non-technical language. Do NOT include source code blocks, regexes, internal filenames, config keys, or tool tags.\n"
                             )
-                            _can_chain_hop2 = is_technical_turn and (
-                                "[📁 FILE_LIST" in _tool_out
-                                or "[REPO_INFO" in _tool_out
-                                or "[REPO_INSPECT RESULT]" in _tool_out
-                                or "[ON-DEMAND SOURCE CODE TOOL RESULT]" in _tool_out
-                            )
-                            _tag_rule = (
-                                "- If you now need to read a specific external file or inspect a repo before answering, you may emit `[FILE_READ path=\"<absolute-path>\" start=1 end=120]` or `[REPO_INSPECT repo=\"<name>\" remote=\"true\"]` (1 final read hop; otherwise emit NO tool tags)."
-                                if _can_chain_hop2
-                                else "- NEVER emit `[EMAIL_*]`, `[TOOL: ...]`, `[REPO_*]`, or `[FILE_*]` tags in this final reply."
-                            )
-                            _fu_prompt = (
-                                f"RECENT CONVERSATION:\n{effective_session_context or 'None'}\n\n"
-                                f"USER QUESTION:\n{effective_question}\n\n"
-                                f"YOUR INITIAL ANALYSIS & TOOL CALLS:\n{_p_txt}\n\n"
-                                f"LIVE INTERNAL RESULT:\n{_tool_out[:48_000]}\n\n"
-                                "Instructions:\n"
-                                "- Answer the user directly using ONLY the verified facts and exact code lines in the live result above.\n"
-                                f"{_lang_rule}"
-                                f"{_tag_rule}"
-                            )
-                            _fu_res = _dispatch_internal_followup(_p_name, _fu_prompt)
-                            if _fu_res is not None and _fu_res.succeeded and _fu_res.response is not None:
-                                _fu_txt = _fu_res.response.text or ""
-                                if is_technical_turn and _has_readonly_chain_tool_tag(_fu_txt):
-                                    _t_hop2, _did_hop2 = _execute_internal_agent_tools(
-                                        _strip_fenced_code_blocks(_fu_txt),
-                                        user_question=effective_question,
-                                        session_context=effective_session_context,
-                                        project_folder=project_folder,
-                                        allow_code_tools=bool(IS_DEVELOPER_EDITION),
-                                    )
-                                    if _did_hop2 and _t_hop2:
-                                        locker_additions.append(_t_hop2)
-                                        _hop2_res = _dispatch_internal_followup(
-                                            _p_name,
-                                            f"USER QUESTION:\n{effective_question}\n\n"
-                                            f"COMBINED VERIFIED CODE & TOOL RESULTS:\n{_tool_out[:28_000]}\n\n{_t_hop2[:28_000]}\n\n"
-                                            "Provide your complete findings using only the verified code above (no further `[TOOL: ...]`, `[FILE_*]`, or `[REPO_*]` tags).",
-                                        )
-                                        if _hop2_res is not None and _hop2_res.succeeded and _hop2_res.response is not None:
-                                            _fu_txt, _ = _sanitize_degenerate_hop_output(_hop2_res.response.text or "")
+                            _max_norm_hops = 6 if is_technical_turn else 1
+                            _norm_seen_sigs = {
+                                " ".join(m.group(0).split()).lower()
+                                for m in re.finditer(r"\[(?:TOOL:|FILE_READ\b|FILE_LIST\b|FILE_MAP\b|REPO_LOOKUP\b|REPO_INSPECT\b)[^\]]+\]", _strip_fenced_code_blocks(_p_txt), re.IGNORECASE)
+                            }
+                            _accum_tool_outs: list[str] = [_tool_out]
+                            _cur_analysis = _p_txt
+                            _fu_txt = ""
+                            for _nhop in range(1, _max_norm_hops + 1):
+                                if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
+                                    break
+                                _allow_more_nhop = is_technical_turn and (_nhop < _max_norm_hops)
+                                _tag_rule = (
+                                    f"- Investigation Hop {_nhop}/{_max_norm_hops}: If you still need to trace callers, timers, logs, regex patterns, or exact lines to prove the full mechanism, emit targeted `[TOOL: read_source_file ...]`, `[TOOL: read_symbol ...]`, `[TOOL: search_source_regex ...]`, `[TOOL: read_runtime_logs ...]`, `[TOOL: diff_edition ...]`, `[FILE_READ ...]`, or `[REPO_INSPECT ...]` tags now. Once the exact root cause is 100% proven, write your complete answer with NO tool tags."
+                                    if _allow_more_nhop
+                                    else "- Final Hop: Provide your complete, direct findings using the verified evidence above (emit NO further `[TOOL: ...]`, `[FILE_*]`, or `[REPO_*]` tags)."
+                                )
+                                _joined_norm_ev = "\n\n".join(_accum_tool_outs)[-52_000:]
+                                _fu_prompt = (
+                                    f"RECENT CONVERSATION:\n{effective_session_context or 'None'}\n\n"
+                                    f"USER QUESTION:\n{effective_question}\n\n"
+                                    f"YOUR PRIOR ANALYSIS & TOOL CALLS:\n{_cur_analysis[-6000:]}\n\n"
+                                    f"COMBINED LIVE TOOL EVIDENCE:\n{_joined_norm_ev}\n\n"
+                                    "Instructions:\n"
+                                    "- Ground every claim in the verified code/log evidence above.\n"
+                                    f"{_lang_rule}"
+                                    f"{_tag_rule}"
+                                )
+                                _fu_res = _dispatch_internal_followup(_p_name, _fu_prompt)
+                                if _fu_res is None or not _fu_res.succeeded or _fu_res.response is None:
+                                    break
+                                _fu_txt, _was_deg = _sanitize_degenerate_hop_output(_fu_res.response.text or "")
+                                if not _fu_txt:
+                                    break
+                                if not _allow_more_nhop or _was_deg or not _has_readonly_chain_tool_tag(_fu_txt):
+                                    break
+                                _unq_fu = _strip_fenced_code_blocks(_fu_txt)
+                                _new_nsigs = {
+                                    " ".join(m.group(0).split()).lower()
+                                    for m in re.finditer(r"\[(?:TOOL:|FILE_READ\b|FILE_LIST\b|FILE_MAP\b|REPO_LOOKUP\b|REPO_INSPECT\b)[^\]]+\]", _unq_fu, re.IGNORECASE)
+                                } - _norm_seen_sigs
+                                if not _new_nsigs:
+                                    break
+                                _norm_seen_sigs.update(_new_nsigs)
+                                _next_out, _did_next = _execute_internal_agent_tools(
+                                    _unq_fu,
+                                    user_question=effective_question,
+                                    session_context=effective_session_context,
+                                    project_folder=project_folder,
+                                    allow_code_tools=bool(IS_DEVELOPER_EDITION),
+                                )
+                                if not (_did_next and _next_out):
+                                    break
+                                locker_additions.append(_next_out)
+                                _accum_tool_outs.append(_next_out)
+                                _cur_analysis = _fu_txt
+                            if _fu_txt:
                                 _clean_txt = _strip_internal_tool_plumbing(_fu_txt, keep_code_tools=False)
                     if not _clean_txt:
                         _stripped = _strip_internal_tool_plumbing(_p_txt, keep_code_tools=False)
@@ -6256,10 +6906,13 @@ Instructions:
                     _pool.shutdown(wait=False, cancel_futures=True)
                     _hop_pool_cancel_ev.clear()
                 for _p_name, _p_res, _clean_txt, _l_adds in _r1_outcomes:
-                    for _la in _l_adds:
-                        if _la and _la not in shared_evidence_locker:
-                            shared_evidence_locker.append(_la)
-                            _record_evidence_file_hashes(_la)
+                    if _l_adds:
+                        _providers_with_live_tool_reads.add(_p_name)
+                    with shared_evidence_locker_lock:
+                        for _la in _l_adds:
+                            if _la and _la not in shared_evidence_locker:
+                                shared_evidence_locker.append(_la)
+                                _record_evidence_file_hashes(_la)
                     if _clean_txt:
                         _new_resp = _copy_obj(_p_res.response)
                         _new_resp.text = _clean_txt
@@ -6283,6 +6936,74 @@ Instructions:
                             speaker_messages.append(msg)
                             if on_speaker_message is not None:
                                 on_speaker_message(msg)
+
+        _has_real_disk_evidence = any(
+            "[ON-DEMAND SOURCE CODE TOOL RESULT" in str(b)
+            or "[AUTO-VERIFIED LIVE DISK LINES" in str(b)
+            for b in shared_evidence_locker
+        )
+        if (
+            (not is_autopatch)
+            and (_sm_locks_code_squad or is_audit_turn)
+            and not _has_real_disk_evidence
+            and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+        ):
+            try:
+                from palace_ouroboros import LIVE_DIR as _SN_LIVE_DIR
+                _sn_existing = _format_shared_evidence_locker(shared_evidence_locker, max_chars=24000) if shared_evidence_locker else ""
+                _sn_texts = [
+                    r.response.text or ""
+                    for r in active_results.values()
+                    if r.succeeded and r.response is not None and (r.response.text or "").strip()
+                ]
+                _sn_hydrated = _auto_hydrate_cited_line_ranges(
+                    _sn_texts,
+                    _SN_LIVE_DIR,
+                    existing_text=_sn_existing,
+                )
+                if _sn_hydrated:
+                    with shared_evidence_locker_lock:
+                        for _hb in _sn_hydrated:
+                            if _hb and _hb not in shared_evidence_locker:
+                                shared_evidence_locker.append(_hb)
+                                _record_evidence_file_hashes(_hb)
+            except Exception:
+                pass
+            _has_real_disk_evidence = any(
+                "[ON-DEMAND SOURCE CODE TOOL RESULT" in str(b)
+                or "[AUTO-VERIFIED LIVE DISK LINES" in str(b)
+                for b in shared_evidence_locker
+            )
+            if not _has_real_disk_evidence and self.dispatcher is not None:
+                try:
+                    from idle_service import execute_all_code_tools_in_text as _sn_exec_tools
+                    _sn_prov = next(
+                        (p for p in ("openai", "deepseek", "gemini", *(effective_providers or [])) if p in (effective_providers or [])),
+                        "",
+                    )
+                    if _sn_prov:
+                        _sn_prompt = (
+                            "Emit ONLY 2 to 4 targeted read-only `[TOOL: read_source_file ...]`, "
+                            "`[TOOL: read_symbol ...]`, or `[TOOL: search_source_code ...]` tags covering "
+                            "the exact Fairybread files and symbols needed to answer this request. "
+                            "Do NOT answer in prose.\n\n"
+                            f"USER REQUEST:\n{effective_question}"
+                        )
+                        _sn_map = self.dispatcher.dispatch(_sn_prompt, provider_names=[_sn_prov])
+                        _sn_res = _sn_map.get(_sn_prov) if isinstance(_sn_map, dict) else None
+                        _emit_provider_cost(_sn_res, _sn_prompt, source="evidence_safety_net")
+                        if _sn_res and _sn_res.succeeded and _sn_res.response and _sn_res.response.text:
+                            _sn_raw = _strip_fenced_code_blocks(_sn_res.response.text or "")
+                            _sn_out = _sn_exec_tools(_sn_raw, readonly_only=True)
+                            if _sn_out:
+                                _sn_entry = f"[ON-DEMAND SOURCE CODE TOOL RESULT]:\n{_sn_out}"
+                                with shared_evidence_locker_lock:
+                                    if _sn_entry not in shared_evidence_locker:
+                                        shared_evidence_locker.append(_sn_entry)
+                                        _record_evidence_file_hashes(_sn_entry)
+                                _providers_with_live_tool_reads.update(effective_providers or [])
+                except Exception:
+                    pass
 
         succeeded_initial = [
             name
@@ -6360,6 +7081,8 @@ Instructions:
             and len(substantive_initial) >= 2
             and smart_routing_enabled
             and not is_autopatch
+            and not is_audit_turn
+            and not (include_palace_code or self_code_intent)
             and not has_live_steering
             and not _EXPLICIT_ALL_AGENTS_RE.search(q_no_att)
             and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
@@ -6418,8 +7141,25 @@ Instructions:
                         if late_src:
                             steered_q += f"\n\n[LIVE STEERING — FAIRYBREAD SOURCE CODE ATTACHED]:\n{late_src}"
                     if steering_state.get("notes"):
-                        notes_joined = "\n".join(f"- {n}" for n in steering_state["notes"])
-                        steered_q += f"\n\n[LIVE OPERATOR STEERING INSTRUCTIONS]:\n{notes_joined}"
+                        steered_q = _merge_steering_notes_multimodal(
+                            steered_q,
+                            list(steering_state["notes"]),
+                            "[LIVE OPERATOR STEERING INSTRUCTIONS]:",
+                        )
+                if include_palace_code or is_audit_turn or is_technical_turn:
+                    try:
+                        from palace_ouroboros import LIVE_DIR as _HYDRATE_LIVE_DIR
+                        _existing_ev = _format_shared_evidence_locker(shared_evidence_locker, max_chars=56000) if shared_evidence_locker else ""
+                        _hydrated_r2 = _auto_hydrate_cited_line_ranges(
+                            list(peer_outputs.values()),
+                            _HYDRATE_LIVE_DIR,
+                            existing_text=_existing_ev,
+                        )
+                        if _hydrated_r2:
+                            with shared_evidence_locker_lock:
+                                shared_evidence_locker.extend(_hydrated_r2)
+                    except Exception:
+                        pass
                 if shared_evidence_locker:
                     locker_txt = _format_shared_evidence_locker(shared_evidence_locker, max_chars=56000)
                     steered_q += f"\n\n=== SHARED VERIFIED SOURCE CODE EVIDENCE LOCKER (All Round 1 Reads) ===\n{locker_txt}"
@@ -6460,7 +7200,8 @@ Instructions:
                         except Exception:
                             pass
                     if res.succeeded and res.response is not None:
-                        raw_txt = res.response.text or ""
+                        raw_txt = _strip_forged_tool_outputs(res.response.text or "")
+                        res.response.text = raw_txt
                         if not raw_txt.strip():
                             return
                         if _is_silent_pass_or_defer(raw_txt):
@@ -6490,12 +7231,10 @@ Instructions:
 
                 if is_audit_turn:
                     peer_prompt += (
-                        "\n\n[ADVERSARIAL FALSIFIER DIRECTIVE — ROUND 2]:\n"
-                        "Your primary duty in Round 2 is to FALSIFY Round 1 bug claims before trusting them. "
-                        "For each claimed bug, read the exact current lines on disk to check whether: "
-                        "(a) the fix ALREADY exists in live code (e.g. cache invalidation or atomic os.replace already present), "
-                        "(b) the claimed behavior is an intentional Fairybread design invariant, or "
-                        "(c) the cited snippet/symbol does not match disk truth. Explicitly call out and reject false positives."
+                        "\n\n[INTERNAL ADVERSARIAL DRAFT AUDIT — ROUND 2]:\n"
+                        "Red-team Round 1's AI diagnosis and proposed edits against the actual live lines on disk. "
+                        "Catch every false assumption, missed edge case, broken branch, or already-fixed item in Round 1's draft BEFORE Synthesis — "
+                        "while staying 100% aligned with solving the user's real goal (never argue against the user)."
                     )
                 try:
                     _r2_timeout = (
@@ -6589,6 +7328,24 @@ Instructions:
                                         _r2_sections.append(_r2_repo_out)
                                 if _r2_sections:
                                     txt = txt + "\n\n" + "\n\n".join(_r2_sections)
+                                    if not _extract_structured_patch_blocks(txt):
+                                        _r2_followup_prompt = (
+                                            "Use the verified tool results below to continue your Round 2 response. "
+                                            "Emit your verified `[IDLE_PATCH file=\"...\"]` or `[PATCH_REVIEW file=\"...\"]` block if applicable; "
+                                            "otherwise explain briefly why no patch is warranted.\n\n"
+                                            + "\n\n".join(_r2_sections)
+                                        )
+                                        _r2_followup = _dispatch_internal_followup(
+                                            r_name, _r2_followup_prompt
+                                        )
+                                        if (
+                                            _r2_followup
+                                            and _r2_followup.succeeded
+                                            and _r2_followup.response
+                                            and _r2_followup.response.text
+                                        ):
+                                            txt = txt + "\n\n[Round 2 Post-Tool Follow-up]:\n" + _r2_followup.response.text.strip()
+                                            r_val = _r2_followup
                             except Exception:
                                 pass
                         elif not is_autopatch and _has_internal_tool_tag(txt):
@@ -6629,9 +7386,12 @@ Instructions:
                     for r_name, r_val, txt, _l_adds in _r2_outcomes:
                         if not r_val.succeeded or r_val.response is None:
                             continue
-                        for _la in _l_adds:
-                            if _la and _la not in shared_evidence_locker:
-                                shared_evidence_locker.append(_la)
+                        if _l_adds:
+                            _providers_with_live_tool_reads.add(r_name)
+                        with shared_evidence_locker_lock:
+                            for _la in _l_adds:
+                                if _la and _la not in shared_evidence_locker:
+                                    shared_evidence_locker.append(_la)
                         if txt.upper() not in {"[PASS]", "PASS"}:
                             prev_res = merged_results.get(r_name)
                             prev_txt = (
@@ -6807,13 +7567,12 @@ Instructions:
 
         synth_question = effective_question
         if steering_state and steering_state.get("notes"):
-            notes_joined = "\n".join(f"- {n}" for n in steering_state["notes"])
-            synth_question = (
-                f"{effective_question}\n\n"
-                f"[LIVE OPERATOR STEERING OVERRIDE — PRIORITIZE OVER PEER DELIBERATIONS]:\n"
-                f"The operator injected the following live steering instructions during the turn. "
-                f"You MUST follow these instructions even if earlier peer responses did not address them:\n"
-                f"{notes_joined}"
+            synth_question = _merge_steering_notes_multimodal(
+                effective_question,
+                list(steering_state["notes"]),
+                "[LIVE OPERATOR STEERING OVERRIDE — PRIORITIZE OVER PEER DELIBERATIONS]:\n"
+                "The operator injected the following live steering instructions during the turn. "
+                "You MUST follow these instructions even if earlier peer responses did not address them:",
             )
             if not is_autopatch:
                 try:
@@ -6894,7 +7653,7 @@ Instructions:
                 cites_str = "; ".join(f"{k}: {', '.join(v)}" for k, v in peer_unread_cites.items())
                 lines_out.append(f"- Peers citing unread `.py` files without tool evidence (DO NOT promote as verified): {cites_str}")
             lines_out.append(
-                "- BINDING SYNTHESIS RULE: Any claim marked `HOLD` or `REJECTED` without countering verified tool evidence MUST NOT be stated as a confirmed finding — drop it or isolate it under `Unverified Leads`."
+                "- SYNTHESIS GROUNDING RULE: Prefer findings backed by retrieved code/log evidence over unverified guesses, and present the verified diagnosis and solution constructively in plain English — NEVER lecture the user with bureaucratic disclaimers like 'Verification is limited', 'Unverified Leads', or 'cannot confirm'."
             )
             return "\n".join(lines_out)
 
@@ -7012,11 +7771,32 @@ Instructions:
                     synth_inputs,
                     live_dir=_AUDIT_LIVE_DIR,
                     invariants=_inv_items,
+                    tool_verified_providers=_providers_with_live_tool_reads,
                 )
                 if _audit_ledger:
                     synth_question += f"\n\n{_audit_ledger}"
             except Exception:
                 pass
+
+        if not is_autopatch and (include_palace_code or is_audit_turn or is_technical_turn) and synth_inputs:
+            try:
+                from palace_ouroboros import LIVE_DIR as _SYN_LIVE_DIR
+                _existing_syn_ev = _format_shared_evidence_locker(shared_evidence_locker, max_chars=24000) if shared_evidence_locker else ""
+                _hydrated_syn = _auto_hydrate_cited_line_ranges(
+                    [r.response.text or "" for r in synth_inputs.values() if r.succeeded and r.response is not None],
+                    _SYN_LIVE_DIR,
+                    existing_text=_existing_syn_ev,
+                )
+                if _hydrated_syn:
+                    with shared_evidence_locker_lock:
+                        shared_evidence_locker.extend(_hydrated_syn)
+            except Exception:
+                pass
+        if not is_autopatch and shared_evidence_locker:
+            synth_question += (
+                "\n\n[VERIFIED LIVE DISK SOURCE & LOG EVIDENCE LOCKER — DROP ANY CLAIM CONTRADICTED BY THESE EXACT LINES OR FLAGGED AS HISTORICAL PRE-PATCH]:\n"
+                + _format_shared_evidence_locker(shared_evidence_locker, max_chars=24000)
+            )
 
         if self.synthesizer:
             if on_phase_status is not None:
@@ -7047,6 +7827,7 @@ Instructions:
                         _syn_kw["active_handle_callback"] = getattr(control_coordinator, "set_synth_handle", None)
                 except (TypeError, ValueError):
                     pass
+                _steer_count_before_synth = len((steering_state or {}).get("notes") or [])
                 synthesis = self.synthesizer.synthesize(
                     synth_question,
                     synth_inputs,
@@ -7071,6 +7852,30 @@ Instructions:
                             session_context=effective_session_context
                         )
                     )
+            _cur_steer_notes = list((steering_state or {}).get("notes") or [])
+            if (
+                len(_cur_steer_notes) > _steer_count_before_synth
+                and not (cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set())
+            ):
+                synth_question = _merge_steering_notes_multimodal(
+                    effective_question,
+                    _cur_steer_notes,
+                    "[LIVE OPERATOR STEERING OVERRIDE — PRIORITIZE OVER PEER DELIBERATIONS]:\n"
+                    "The operator injected the following live steering instructions/attachments during the turn. "
+                    "You MUST follow these instructions and inspect any attached images/files even if earlier peer responses did not address them:",
+                )
+                _steer_count_before_synth = len(_cur_steer_notes)
+                try:
+                    synthesis = self.synthesizer.synthesize(synth_question, synth_inputs, **_syn_kw)
+                except Exception:
+                    try:
+                        synthesis = self.synthesizer.synthesize(
+                            synth_question,
+                            synth_inputs,
+                            session_context=effective_session_context,
+                        )
+                    except Exception:
+                        pass
             if synthesis is not None and getattr(synthesis, "text", None) is not None:
                 synthesis.text = _strip_raw_tool_markup(synthesis.text)
                 if not synthesis.text.strip():
@@ -7100,6 +7905,7 @@ Instructions:
             )
             if (
                 not is_autopatch
+                and drawing_mode == "none"
                 and not _is_cancelled_critic
                 and not _is_trivial_greeting
                 and synthesis is not None
@@ -7107,6 +7913,11 @@ Instructions:
                 and synthesis.text
                 and len(succeeded_initial) >= 2
             ):
+                _critic_ev = (
+                    _format_shared_evidence_locker(shared_evidence_locker, max_chars=14000)
+                    if shared_evidence_locker
+                    else ""
+                )
                 _checked_ans, _critic_tag = _run_multi_ai_answer_critic_gate(
                     question=effective_question,
                     draft_answer=synthesis.text,
@@ -7116,6 +7927,7 @@ Instructions:
                     dispatcher=self.dispatcher,
                     on_phase_status=on_phase_status,
                     emit_cost_fn=_emit_provider_cost,
+                    evidence_context=_critic_ev,
                 )
                 if _checked_ans and _checked_ans.strip():
                     synthesis.text = _checked_ans
@@ -7641,10 +8453,54 @@ Instructions:
                         return None
                     return next((c for c in _pref_reviewer_order if c in avail), avail[0])
 
-                def _build_evidence_ctx_for_review() -> str:
-                    if not shared_evidence_locker:
-                        return "(No external source excerpts cached; verify against the diff carefully.)"
-                    return _format_shared_evidence_locker(shared_evidence_locker, max_chars=24000)
+                def _build_evidence_ctx_for_review(blocks: list[dict[str, Any]] | None = None) -> str:
+                    live_ctx_parts: list[str] = []
+                    if blocks:
+                        try:
+                            import palace_ouroboros as _po_ev
+                            _live_dir = Path(getattr(_po_ev, "LIVE_DIR", ""))
+                            _stag_dir = Path(getattr(_po_ev, "STAGING_DIR", ""))
+                            for b in blocks:
+                                rel_f = b.get("file", "")
+                                if not rel_f:
+                                    continue
+                                f_path = (_live_dir / rel_f) if (_live_dir / rel_f).is_file() else (_stag_dir / rel_f)
+                                if not f_path.is_file():
+                                    continue
+                                file_text = f_path.read_text(encoding="utf-8", errors="replace")
+                                file_lines = file_text.splitlines()
+                                for h in b.get("hunks", []):
+                                    tgt_raw = h[0] if isinstance(h, (tuple, list)) and h else (h.get("target", "") if isinstance(h, dict) else "")
+                                    tgt = str(tgt_raw or "").strip()
+                                    if not tgt:
+                                        continue
+                                    tgt_lines = tgt.splitlines()
+                                    for idx in range(len(file_lines) - len(tgt_lines) + 1):
+                                        if [l.rstrip() for l in file_lines[idx:idx + len(tgt_lines)]] == [l.rstrip() for l in tgt_lines]:
+                                            start_ln = max(0, idx - 20)
+                                            end_ln = min(len(file_lines), idx + len(tgt_lines) + 20)
+                                            ctx_snippet = "\n".join(
+                                                f"{i+1:4d}: {file_lines[i]}" for i in range(start_ln, end_ln)
+                                            )
+                                            live_ctx_parts.append(
+                                                f"--- EXACT SURROUNDING LIVE DISK LINES FOR `{rel_f}` (L{start_ln+1}-L{end_ln}) ---\n{ctx_snippet}"
+                                            )
+                                            break
+                        except Exception:
+                            pass
+                    live_ctx_str = "\n\n".join(live_ctx_parts)
+                    if len(live_ctx_str) > 16000:
+                        cut_i = live_ctx_str.rfind("\n", 0, 16000)
+                        if cut_i > 0:
+                            live_ctx_str = live_ctx_str[:cut_i]
+                        else:
+                            live_ctx_str = live_ctx_str[:16000]
+                    with shared_evidence_locker_lock:
+                        locker_items = list(shared_evidence_locker)
+                    locker_str = _format_shared_evidence_locker(locker_items, max_chars=14000) if locker_items else ""
+                    if live_ctx_str and locker_str:
+                        return f"{live_ctx_str}\n\n{locker_str}"
+                    return live_ctx_str or locker_str or "(No external source excerpts cached; verify against the diff carefully.)"
 
                 def _append_unique_hold_note(note: str) -> None:
                     if note and note not in _held_by_consensus_notes:
@@ -7678,6 +8534,21 @@ Instructions:
                                 if _cf not in _final_held_files:
                                     _final_held_files.append(_cf)
                     return candidate_files - stale
+
+                def _refresh_live_hashes_after_apply(applied_fs: list[str] | set[str]) -> None:
+                    if not applied_fs or _initial_live_file_hashes is None:
+                        return
+                    try:
+                        import palace_ouroboros as _po_ref
+                        live_root = Path(getattr(_po_ref, "LIVE_DIR", ""))
+                        if not live_root.is_dir():
+                            return
+                        for _af in applied_fs:
+                            _disk_p = live_root / _af
+                            if _disk_p.is_file():
+                                _initial_live_file_hashes[Path(_af).name.lower()] = hashlib.sha256(_disk_p.read_bytes()).hexdigest()
+                    except Exception:
+                        pass
 
                 _held_by_consensus_notes: list[str] = []
                 _saw_structured_patch_blocks = False
@@ -7744,11 +8615,12 @@ Instructions:
                             if rev_checklist_lines
                             else ""
                         )
+                        rev_blocks_all = [b for nf in needs_rev_files for b in verdicts[nf].get("blocks", [])]
                         rev_prompt = (
                             f"You are the independent 2nd-AI Code Reviewer ({reviewer.upper()}).\n"
                             f"Inspect the EXACT diff block(s) proposed by `{proposer_name}` against the user request and verified source excerpts.\n\n"
                             f"USER REQUEST:\n{effective_question}\n\n"
-                            f"VERIFIED SOURCE EXCERPTS:\n{_build_evidence_ctx_for_review()}{checklist_sec}\n\n"
+                            f"VERIFIED SOURCE EXCERPTS:\n{_build_evidence_ctx_for_review(blocks=rev_blocks_all)}{checklist_sec}\n\n"
                             f"EXACT PROPOSED DIFF(S) & SHA256 FINGERPRINTS:\n"
                             + "\n\n---\n\n".join(rev_payload_parts)
                             + "\n\nIMPORTANT: Tools are DISABLED in this review turn — do NOT emit `[TOOL: ...]` calls. "
@@ -7860,13 +8732,14 @@ Instructions:
                                 )
                             except Exception:
                                 pass
+                        rep_blocks_all = [b for uf in unconfirmed for b in verdicts[uf].get("blocks", [])]
                         rep_prompt = (
                             f"You are {rep_coder.upper()} running Consensus Repair Round {rep_round + 1}/{max_repair_rounds} in Fairybread.\n"
                             "Your previous patch was held at the 2-AI Consensus Gate. Fix every objection raised below and emit a clean, exact replacement patch.\n\n"
                             f"USER REQUEST:\n{effective_question}\n\n"
                             f"OBJECTIONS / HOLD REASONS TO FIX:\n"
                             + ("\n".join(objection_lines) or "- Peer requested a revised, unified patch.")
-                            + f"\n\nVERIFIED SOURCE EXCERPTS:\n{_build_evidence_ctx_for_review()}\n\n"
+                            + f"\n\nVERIFIED SOURCE EXCERPTS:\n{_build_evidence_ctx_for_review(blocks=rep_blocks_all)}\n\n"
                             f"HELD PATCH BLOCK(S):\n" + "\n\n---\n\n".join(held_blocks_parts)
                             + "\n\nIMPORTANT: Tools are DISABLED in this repair pass — use VERIFIED SOURCE EXCERPTS above directly. "
                             "Do NOT emit `[TOOL: ...]` or prose explanations; emit ONLY the complete executable `[IDLE_PATCH file=\"<filename>\" summary=\"...\"]` block(s) for: "
@@ -7976,6 +8849,15 @@ Instructions:
                     _syn_held_files |= (_syn_confirmed_files - _syn_fresh_conf)
                     _syn_confirmed_files = _syn_fresh_conf
 
+                    if len(syn_verdicts) >= 2 and _syn_held_files and _syn_confirmed_files:
+                        _atomic_note = (
+                            f"⏸ **Atomic Multi-File Hold**: Holding confirmed file(s) ({', '.join(sorted(_syn_confirmed_files))}) "
+                            f"together with companion file(s) ({', '.join(sorted(_syn_held_files))}) so multi-file promotion remains atomic."
+                        )
+                        _append_unique_hold_note(_atomic_note)
+                        _syn_held_files.update(_syn_confirmed_files)
+                        _syn_confirmed_files.clear()
+
                     if _syn_held_files:
                         synthesis.text = _strip_patch_blocks_safely(synthesis.text, only_files=_syn_held_files)
                         for _hf in _syn_held_files:
@@ -7992,6 +8874,7 @@ Instructions:
                             author="council_autopatch",
                             notify_mailbox=False,
                         )
+                        _refresh_live_hashes_after_apply(applied_files)
                         synthesis.text = cleaned_syn
                         _collect_rejections(cleaned_syn)
                         if synthesis.text and _extract_structured_patch_blocks(synthesis.text):
@@ -8077,6 +8960,7 @@ Instructions:
                             )
                             _collect_rejections(_c_txt)
                             if _af:
+                                _refresh_live_hashes_after_apply(_af)
                                 new_rejs = [
                                     ln.strip()
                                     for ln in (_c_txt or "").splitlines()
@@ -8104,6 +8988,7 @@ Instructions:
                         )
                         _collect_rejections(_c_sc)
                         if _af_sc:
+                            _refresh_live_hashes_after_apply(_af_sc)
                             applied_files.extend(_af_sc)
                             autopatch_summary = _asum_sc
                             if synthesis and synthesis.text:
@@ -8569,6 +9454,8 @@ Instructions:
                                 from palace_ouroboros import STAGING_DIR as _MF_STAGING_DIR
                                 _compile_errs: list[str] = []
                                 for _sf in _mf_staged_files:
+                                    if not _sf.lower().endswith(".py"):
+                                        continue
                                     try:
                                         _mf_pyc.compile(str(_MF_STAGING_DIR / _sf), doraise=True)
                                     except Exception as _ce:
@@ -8598,6 +9485,7 @@ Instructions:
                                     if not _tx_held:
                                         _prom_ok, _prom_msg = _promote_mf_live(_mf_staged_files)
                                         if _prom_ok:
+                                            _refresh_live_hashes_after_apply(_mf_staged_files)
                                             rejection_notes.clear()
                                             for _pf in _mf_staged_files:
                                                 if _pf not in applied_files:
@@ -9179,22 +10067,36 @@ Instructions:
             turn_metadata: dict[str, Any] | None = None
             try:
                 from search_service import has_palace_modification_topic, is_explicit_advisory_only
-                _explicit_advisory = is_explicit_advisory_only(cleaned_q)
-                _mod_topic = bool(self_code_intent or (include_palace_code and has_palace_modification_topic(cleaned_q)))
+                _explicit_advisory = is_explicit_advisory_only(cleaned_q, semantic_verdict=semantic_verdict)
+                _sm_lane = self._last_self_mod_intent[0] if isinstance(getattr(self, "_last_self_mod_intent", None), tuple) else ""
+                _mod_topic = bool(
+                    _sm_lane in {"inspect", "propose"}
+                    or self_code_intent
+                    or (include_palace_code and has_palace_modification_topic(cleaned_q))
+                )
                 _ans_low = (result.final_answer or "").lower()
                 _looks_like_plan_offer = any(
                     tok in _ans_low
                     for tok in (
                         "the plan",
                         "plan:",
+                        "proposed fix",
+                        "what i'd change",
+                        "what i would change",
+                        "how i'd fix",
                         "before making",
                         "before i build",
                         "before editing",
+                        "before changing",
                         "say the word",
+                        "want me to",
+                        "would you like me to",
+                        "shall i",
                         "tell me",
                         "let me know",
                         "go ahead",
                         "proceed",
+                        "does that match",
                         "does that layout match",
                         "does that plan",
                         "ready to",
@@ -9205,6 +10107,7 @@ Instructions:
                     and not is_autopatch
                     and not applied_files
                     and not consumed_pending_proposal
+                    and not _clear_pending_proposal_by_verdict
                     and not targets_external_repo_only
                     and drawing_mode == "none"
                     and (approval_gated_request or (not _explicit_advisory and _mod_topic and _looks_like_plan_offer))
@@ -9214,7 +10117,10 @@ Instructions:
                             "proposal_id": str(uuid4()),
                             "kind": "palace_patch_plan",
                             "status": "open",
-                            "scope": (cleaned_q or question or "")[:600],
+                            "scope": (
+                                f"User goal: {(cleaned_q or question or '')[:450]}\n"
+                                f"Agreed proposal from prior turn:\n{(result.final_answer or '')[:1800]}"
+                            ),
                             "allowlisted_only": True,
                         }
                     }
@@ -9223,6 +10129,21 @@ Instructions:
             if getattr(result, "synthesis", None) is not None and getattr(result.synthesis, "text", None):
                 result.synthesis.text = _strip_internal_tool_scaffolding(result.synthesis.text)
             saved_question = question
+            if steering_state and steering_state.get("notes"):
+                _steer_notes_for_history = list(steering_state.get("notes") or [])
+                saved_question = _merge_steering_notes_multimodal(
+                    saved_question,
+                    _steer_notes_for_history,
+                    "[LIVE STEERING INJECTED DURING TURN]:",
+                )
+                try:
+                    from palace_theme import extract_reference_image_paths as _extract_steer_imgs
+                    for _steer_note in _steer_notes_for_history:
+                        for _steer_img in (_extract_steer_imgs(str(_steer_note or "")) or []):
+                            if _steer_img not in direct_user_refs:
+                                direct_user_refs.append(_steer_img)
+                except Exception:
+                    pass
             if (
                 direct_user_refs
                 and result.final_answer

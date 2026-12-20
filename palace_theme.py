@@ -273,7 +273,15 @@ def provider_token_qicon(name: str, state: str = "active", pulse_step: int = 0) 
     font = QFont("Segoe UI Symbol", 9)
     font.setBold(is_active)
     painter.setFont(font)
-    painter.drawText(QRectF(0, 0, 16, 16), Qt.AlignmentFlag.AlignCenter, provider_icon(name))
+    glyph = provider_icon(name)
+    tight = painter.fontMetrics().tightBoundingRect(glyph)
+    if tight.isEmpty():
+        painter.drawText(QRectF(0, 0, 16, 16), Qt.AlignmentFlag.AlignCenter, glyph)
+    else:
+        painter.drawText(
+            QPointF(8.0 - tight.center().x(), 8.0 - tight.center().y()),
+            glyph,
+        )
     painter.end()
     return QIcon(pix)
 
@@ -7344,7 +7352,7 @@ class _RefDropTile(QPushButton):
         self._on_browse = on_browse
         self._on_path = on_path
         self.setAcceptDrops(True)
-        self.setMinimumHeight(74)
+        self.setMinimumHeight(54)
         self.clicked.connect(lambda checked=False: self._on_browse())
 
     def dragEnterEvent(self, event):
@@ -7458,7 +7466,9 @@ class PictureStudioWindow(QWidget):
         self.variations = "1x"
         self.dpi = 300
         self.upscale = "1x"
-        self.auto_load_editor = True
+        self.auto_load_editor = False
+        self._prompt_custom_edited = False
+        self._updating_prompt_programmatically = False
         self.refs = {"style": "", "subject": "", "mask": ""}
 
         self.body_widget = QWidget(self)
@@ -7547,8 +7557,8 @@ class PictureStudioWindow(QWidget):
         frame = QFrame()
         frame.setProperty("card", True)
         vl = QVBoxLayout(frame)
-        vl.setContentsMargins(10, 10, 10, 10)
-        vl.setSpacing(8)
+        vl.setContentsMargins(8, 6, 8, 6)
+        vl.setSpacing(5)
         lbl = QLabel(f"<b>{title}</b>")
         lbl.setObjectName("cardTitle")
         vl.addWidget(lbl)
@@ -7564,6 +7574,7 @@ class PictureStudioWindow(QWidget):
         return sa
 
     def _update_summary(self):
+        self._prompt_custom_edited = False
         lbl = getattr(self, "lbl_engine_summary", None)
         if lbl is None:
             return
@@ -7581,7 +7592,7 @@ class PictureStudioWindow(QWidget):
             f"Engine: {eng_name} · {getattr(self, 'aspect', '16:9')} · "
             f"{getattr(self, 'resolution', '2K')} @ {getattr(self, 'dpi', 300)} DPI ({getattr(self, 'upscale', '1x')}) · High Thinking · "
             f"{getattr(self, 'density', 'Balanced')} · Auto-Load into Editor: "
-            f"{'On' if getattr(self, 'auto_load_editor', True) else 'Off'} · Est. $0.04"
+            f"{'On' if getattr(self, 'auto_load_editor', False) else 'Off'} · Est. $0.04"
         )
         self._update_print_readout()
 
@@ -7634,11 +7645,14 @@ class PictureStudioWindow(QWidget):
             for idx, item_text in enumerate(items):
                 b = QPushButton(str(item_text))
                 b.setObjectName("chipPill")
+                b.setToolTip(str(item_text))
+                b.setStyleSheet("font-size: 10.5px; padding: 3px 6px;")
                 b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
                 b.clicked.connect(lambda checked=False, txt=str(item_text): self.txt_prompt.insertPlainText(txt + ", "))
-                grid.addWidget(b, idx, 0)
+                grid.addWidget(b, idx // 2, idx % 2)
                 self.chip_btns.append((str(group), str(item_text), b))
             grid.setColumnStretch(0, 1)
+            grid.setColumnStretch(1, 1)
             self.chips_layout.addWidget(grid_w)
         self.chips_layout.addStretch(1)
         if hasattr(self, "txt_chip_search"):
@@ -7739,8 +7753,8 @@ class PictureStudioWindow(QWidget):
         page = QWidget()
         page.setObjectName("pictureCreatePage")
         outer = QVBoxLayout(page)
-        outer.setContentsMargins(10, 10, 10, 10)
-        outer.setSpacing(8)
+        outer.setContentsMargins(8, 4, 8, 4)
+        outer.setSpacing(5)
 
         split = QSplitter(Qt.Orientation.Horizontal)
         split.setObjectName("createColumns")
@@ -7752,35 +7766,31 @@ class PictureStudioWindow(QWidget):
         col3.setObjectName("createReferenceColumn")
         c1, c2, c3 = QVBoxLayout(col1), QVBoxLayout(col2), QVBoxLayout(col3)
         for layout in (c1, c2, c3):
-            layout.setContentsMargins(10, 10, 10, 10)
-            layout.setSpacing(12)
+            layout.setContentsMargins(6, 4, 6, 6)
+            layout.setSpacing(7)
 
         # Left Column - Style, Lighting & Optics
-        h_left = QLabel("<b>Style, Lighting &amp; Optics</b>")
-        h_left.setObjectName("sectionHeading")
-        c1.addWidget(h_left)
-
         style_dir = Path(__file__).resolve().parent / "assets" / "studio_styles"
         style_grid = QGridLayout()
         style_grid.setContentsMargins(2, 2, 2, 2)
-        style_grid.setSpacing(10)
+        style_grid.setSpacing(6)
         style_grid.setColumnStretch(0, 1)
         style_grid.setColumnStretch(1, 1)
         self.style_btns = []
         for i, (label, fname) in enumerate(self.STYLES):
             pm = QPixmap(str(style_dir / fname))
             if pm.isNull():
-                pm = QPixmap(124, 64)
+                pm = QPixmap(108, 50)
                 pm.fill(QColor("#1E2430"))
-            pm = pm.scaled(124, 64, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            pm = pm.scaled(108, 50, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             btn = QToolButton()
             btn.setObjectName("styleCard")
             btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             btn.setIcon(QIcon(pm))
-            btn.setIconSize(QSize(124, 64))
+            btn.setIconSize(QSize(108, 50))
             btn.setText(label)
             btn.setCheckable(True)
-            btn.setMinimumHeight(112)
+            btn.setMinimumHeight(82)
             btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             btn.setToolTip(label)
             btn.clicked.connect(lambda checked=False, n=label, b=btn: (
@@ -7817,7 +7827,13 @@ class PictureStudioWindow(QWidget):
             active=self.color_tone,
         )
         tone_card.addWidget(tone_w)
-        sw_row = QHBoxLayout()
+        self.btn_toggle_swatches = QPushButton("▸ Custom HEX Swatches")
+        self.btn_toggle_swatches.setObjectName("secondary")
+        self.btn_toggle_swatches.setCheckable(True)
+        tone_card.addWidget(self.btn_toggle_swatches)
+        self.sw_row_widget = QWidget()
+        sw_row = QHBoxLayout(self.sw_row_widget)
+        sw_row.setContentsMargins(0, 0, 0, 0)
         sw_row.setSpacing(8)
         self.swatch_btns = []
         self.swatch_labels = []
@@ -7833,18 +7849,20 @@ class PictureStudioWindow(QWidget):
             self.swatch_btns.append(swatch)
             self.swatch_labels.append(lbl_hex)
         sw_row.addStretch(1)
-        tone_card.addLayout(sw_row)
+        self.sw_row_widget.setVisible(False)
+        tone_card.addWidget(self.sw_row_widget)
+
+        def _toggle_swatches(checked, btn=self.btn_toggle_swatches, box=self.sw_row_widget):
+            btn.setText(("▾" if checked else "▸") + " Custom HEX Swatches")
+            box.setVisible(bool(checked))
+        self.btn_toggle_swatches.toggled.connect(_toggle_swatches)
 
         # Center Column - Preview, Translator & Framing
-        h_center = QLabel("<b>Preview, Translator &amp; Framing</b>")
-        h_center.setObjectName("sectionHeading")
-        c2.addWidget(h_center)
-
         prev_card = self._card("Live Preview", c2)
         self.lbl_preview = QLabel("Generated picture preview will appear here")
         self.lbl_preview.setObjectName("previewStage")
         self.lbl_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_preview.setMinimumHeight(225)
+        self.lbl_preview.setMinimumHeight(165)
         prev_card.addWidget(self.lbl_preview)
         prev_actions = QHBoxLayout()
         prev_actions.setSpacing(6)
@@ -7866,23 +7884,42 @@ class PictureStudioWindow(QWidget):
         prev_actions.addStretch(1)
         prev_card.addLayout(prev_actions)
 
-        c2_trans = self._card("Natural Language → Engine Prompt Translator", c2)
+        c2_trans = self._card("Prompt & Text in Picture", c2)
         brief_row = QHBoxLayout()
         brief_row.setSpacing(6)
         self.txt_brief = QLineEdit()
         self.txt_brief.setPlaceholderText("Your Plain English — describe the picture...")
+        self.txt_brief.textChanged.connect(self._on_brief_changed)
         btn_tr = QPushButton("Translate")
         btn_tr.setObjectName("secondary")
         btn_tr.clicked.connect(self._translate_brief)
         brief_row.addWidget(self.txt_brief, 1)
         brief_row.addWidget(btn_tr)
         c2_trans.addLayout(brief_row)
+
+        lbl_txt_in_pic = QLabel("🔤 Text to Render Inside Picture (Optional)")
+        lbl_txt_in_pic.setObjectName("cardSubtitle")
+        c2_trans.addWidget(lbl_txt_in_pic)
+        text_row = QHBoxLayout()
+        text_row.setSpacing(6)
+        self.txt_headline = QLineEdit()
+        self.txt_headline.setPlaceholderText("Headline / Main Text (e.g. VIBE CODING)")
+        self.txt_subhead = QLineEdit()
+        self.txt_subhead.setPlaceholderText("Subhead / Tagline (optional)")
+        self.txt_headline.textChanged.connect(self._on_picture_text_edited)
+        self.txt_subhead.textChanged.connect(self._on_picture_text_edited)
+        text_row.addWidget(self.txt_headline)
+        text_row.addWidget(self.txt_subhead)
+        c2_trans.addLayout(text_row)
+
         lbl_prompt = QLabel("Auto-Translated Engine Prompt")
         lbl_prompt.setObjectName("cardSubtitle")
         c2_trans.addWidget(lbl_prompt)
         self.txt_prompt = QTextEdit()
         self.txt_prompt.setPlaceholderText("Editable auto-translated engine prompt...")
-        self.txt_prompt.setMinimumHeight(90)
+        self.txt_prompt.setMinimumHeight(56)
+        self.txt_prompt.setMaximumHeight(74)
+        self.txt_prompt.textChanged.connect(self._on_prompt_manual_edit)
         c2_trans.addWidget(self.txt_prompt)
 
         frame_card = self._card("Frame & Layout", c2)
@@ -7905,6 +7942,9 @@ class PictureStudioWindow(QWidget):
             active=self.resolution,
         )
         res_row.addWidget(res_w, 1)
+        self.chk_alpha = QCheckBox("Transparent PNG")
+        self.chk_alpha.toggled.connect(self._on_alpha_toggled)
+        res_row.addWidget(self.chk_alpha)
         frame_card.addLayout(res_row)
 
         dpi_row = QHBoxLayout()
@@ -7941,29 +7981,35 @@ class PictureStudioWindow(QWidget):
         self.lbl_auto_sync_notice.hide()
         frame_card.addWidget(self.lbl_auto_sync_notice)
 
-        frame_card.addWidget(QLabel("Background Density"))
+        self.btn_toggle_adv_frame = QPushButton("▸ More Framing && Negative Guards (Rarely Used)")
+        self.btn_toggle_adv_frame.setObjectName("secondary")
+        self.btn_toggle_adv_frame.setCheckable(True)
+        frame_card.addWidget(self.btn_toggle_adv_frame)
+
+        self.adv_frame_box = QWidget()
+        adv_vl = QVBoxLayout(self.adv_frame_box)
+        adv_vl.setContentsMargins(0, 0, 0, 0)
+        adv_vl.setSpacing(5)
+
+        adv_vl.addWidget(QLabel("Background Density"))
         density_w, self.density_btns = self._pill_grid(
             ["Clean", "Balanced", "Rich"],
             lambda v: (setattr(self, "density", v), self._update_summary()),
             cols=3,
             active=self.density,
         )
-        frame_card.addWidget(density_w)
+        adv_vl.addWidget(density_w)
 
-        frame_card.addWidget(QLabel("Composition"))
+        adv_vl.addWidget(QLabel("Composition"))
         comp_w, self.composition_btns = self._pill_grid(
             ["Auto", "Rule of Thirds", "Left Clear", "Top Clear"],
             lambda v: (setattr(self, "composition", v), self._update_summary()),
             cols=4,
             active=self.composition,
         )
-        frame_card.addWidget(comp_w)
+        adv_vl.addWidget(comp_w)
 
-        self.chk_alpha = QCheckBox("Transparent PNG (Native Alpha)")
-        self.chk_alpha.toggled.connect(self._on_alpha_toggled)
-        frame_card.addWidget(self.chk_alpha)
-
-        frame_card.addWidget(QLabel("Negative Guards"))
+        adv_vl.addWidget(QLabel("Negative Guards"))
         neg_row = QHBoxLayout()
         neg_row.setSpacing(6)
         self.negative_guard_btns = []
@@ -7971,41 +8017,34 @@ class PictureStudioWindow(QWidget):
             b = QPushButton(txt)
             b.setObjectName("pill")
             b.setCheckable(True)
+            b.toggled.connect(lambda checked, guard=txt: self._on_negative_guard_changed(guard, checked))
             neg_row.addWidget(b)
             self.negative_guard_btns.append(b)
         neg_row.addStretch(1)
-        frame_card.addLayout(neg_row)
+        adv_vl.addLayout(neg_row)
 
-        text_row = QHBoxLayout()
-        text_row.setSpacing(6)
-        self.txt_headline = QLineEdit()
-        self.txt_headline.setPlaceholderText("Headline")
-        self.txt_subhead = QLineEdit()
-        self.txt_subhead.setPlaceholderText("Subhead")
-        text_row.addWidget(self.txt_headline)
-        text_row.addWidget(self.txt_subhead)
-        frame_card.addLayout(text_row)
-
-        # Right Column - References & Engine Prompt Guide
-        h_right = QLabel("<b>References &amp; Engine Prompt Guide</b>")
-        h_right.setObjectName("sectionHeading")
-        c3.addWidget(h_right)
-
-        ref_card = self._card("References", c3)
-        ref_row = QHBoxLayout()
-        ref_row.setSpacing(6)
-        self.ref_tiles = {}
-        for key, title in (("style", "Style Ref"), ("subject", "Subject Ref"), ("mask", "Mask Ref")):
-            tile = _RefDropTile(
-                title,
-                lambda k=key: self._browse_ref(k),
-                lambda p, k=key: self._set_ref_path(k, p),
+        self.chk_auto_edit = QCheckBox("Auto-switch to Edit tab after Generate")
+        self.chk_auto_edit.toggled.connect(
+            lambda checked: (
+                setattr(self, "auto_load_editor", bool(checked)),
+                self._update_summary(),
             )
-            tile.setObjectName("refTile")
-            ref_row.addWidget(tile, 1)
-            self.ref_tiles[key] = tile
-        ref_card.addLayout(ref_row)
+        )
+        adv_vl.addWidget(self.chk_auto_edit)
 
+        self.adv_frame_box.hide()
+        self.btn_toggle_adv_frame.toggled.connect(
+            lambda checked: (
+                self.adv_frame_box.setVisible(bool(checked)),
+                self.btn_toggle_adv_frame.setText(
+                    "▾ More Framing && Negative Guards (Rarely Used)"
+                    if checked else "▸ More Framing && Negative Guards (Rarely Used)"
+                ),
+            )
+        )
+        frame_card.addWidget(self.adv_frame_box)
+
+        # Right Column - Variations, Engine Prompt Guide & References
         var_card = self._card("Variations", c3)
         var_w, self.variation_btns = self._pill_grid(
             ["1x", "2x", "4x"],
@@ -8027,13 +8066,29 @@ class PictureStudioWindow(QWidget):
         chips_card.addWidget(self.chips_container)
         self.chip_btns = []
 
-        col1.setMinimumWidth(280)
-        col3.setMinimumWidth(280)
+        ref_card = self._card("References", c3)
+        ref_row = QHBoxLayout()
+        ref_row.setSpacing(6)
+        self.ref_tiles = {}
+        for key, title in (("style", "Style Ref"), ("subject", "Subject Ref"), ("mask", "Mask Ref")):
+            tile = _RefDropTile(
+                title,
+                lambda k=key: self._browse_ref(k),
+                lambda p, k=key: self._set_ref_path(k, p),
+            )
+            tile.setObjectName("refTile")
+            tile.setMinimumHeight(54)
+            ref_row.addWidget(tile, 1)
+            self.ref_tiles[key] = tile
+        ref_card.addLayout(ref_row)
+
+        col1.setMinimumWidth(270)
+        col3.setMinimumWidth(335)
         split.addWidget(self._scroll(col1))
         split.addWidget(self._scroll(col2))
         split.addWidget(self._scroll(col3))
         split.setStretchFactor(1, 3)
-        split.setSizes([300, 700, 300])
+        split.setSizes([285, 675, 360])
         outer.addWidget(split, 1)
 
         footer = QWidget()
@@ -8518,7 +8573,40 @@ class PictureStudioWindow(QWidget):
             negative_chips=self._selected_negatives(),
             engine_id=self.engine_id,
         )
-        self.txt_prompt.setPlainText(prompt)
+        self._updating_prompt_programmatically = True
+        try:
+            self.txt_prompt.setPlainText(prompt)
+        finally:
+            self._updating_prompt_programmatically = False
+        self._prompt_custom_edited = False
+
+    def _on_prompt_manual_edit(self):
+        if not getattr(self, "_updating_prompt_programmatically", False):
+            self._prompt_custom_edited = bool(self.txt_prompt.toPlainText().strip())
+
+    def _on_brief_changed(self, *args):
+        self._prompt_custom_edited = False
+        self._update_summary()
+
+    def _on_picture_text_edited(self, *args):
+        self._prompt_custom_edited = False
+        if self.txt_headline.text().strip() or self.txt_subhead.text().strip():
+            if any(
+                b.text() == "No Text" and b.isChecked()
+                for b in getattr(self, "negative_guard_btns", [])
+            ):
+                self._set_negative_guard("No Text", False)
+                self._flash_notice("Text entered → 'No Text' guard unchecked")
+        self._update_summary()
+
+    def _on_negative_guard_changed(self, text: str, checked: bool):
+        self._prompt_custom_edited = False
+        if text == "No Text" and checked:
+            if self.txt_headline.text().strip():
+                self.txt_headline.clear()
+            if self.txt_subhead.text().strip():
+                self.txt_subhead.clear()
+        self._update_summary()
 
     def _select_pill(self, attr: str, value: str):
         for b in getattr(self, attr, []):
@@ -8672,7 +8760,15 @@ class PictureStudioWindow(QWidget):
         if getattr(self, "_gen_active", False):
             return
         prompt = self.txt_prompt.toPlainText().strip()
-        if not prompt:
+        if (
+            (not prompt or not getattr(self, "_prompt_custom_edited", False))
+            and (
+                self._brief_text().strip()
+                or self.txt_headline.text().strip()
+                or self.txt_subhead.text().strip()
+                or not prompt
+            )
+        ):
             self._set_generating_state(True, "Translating brief… %p%")
             self._translate_brief()
             prompt = self.txt_prompt.toPlainText().strip()
@@ -8842,7 +8938,10 @@ class PictureStudioWindow(QWidget):
         if not paths:
             return
         path = str(paths[-1])
-        self.load_image_path(path, auto_switch_edit=True)
+        self.load_image_path(
+            path,
+            auto_switch_edit=bool(getattr(self, "auto_load_editor", False)),
+        )
         pm = QPixmap(path)
         if not pm.isNull():
             self.lbl_preview.setPixmap(

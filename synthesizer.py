@@ -80,9 +80,9 @@ def _load_symbol(name: str, modules: tuple[str, ...]) -> Any:
         try:
             module = import_module(module_name)
         except ModuleNotFoundError as exc:
-            if exc.name not in (module_name, module_name.split(".")[0]):
+            if exc.name in (module_name, module_name.split(".")[0]):
                 continue
-            continue
+            raise
         value = getattr(module, name, None)
         if value is not None:
             return value
@@ -297,7 +297,7 @@ def is_pass_or_defer_text(raw_txt: str) -> bool:
         return False
     if has_executable_image_tag(stripped, allow_empty_prompt=False):
         return False
-    if upper in {"[PASS]", "PASS"} or _PASS_PREFIX_RE.match(stripped):
+    if upper in {"[PASS]", "PASS", "[/INST]"} or _PASS_PREFIX_RE.match(stripped):
         return True
     if upper.startswith("[DEFER EXECUTION TO:") and len(stripped) < 280:
         return True
@@ -455,12 +455,13 @@ Create one strong final answer for the user.
 You have NO filesystem or code tools during synthesis; never emit XML/DSML tool calls — write your final answer in plain Markdown only.
 
 Rules:
-- Voice & Rapport: Speak directly in first-person conversational prose like a knowledgeable friend and collaborator — do NOT narrate agent consensus as committee minutes ("The council agrees...") unless the user specifically asked how agents voted. Never open with sycophantic or robotic filler ("Great question!", "Certainly!", "As an AI...", "Absolutely!").
+- Voice & Rapport: Speak directly in first-person conversational prose like a sharp, helpful collaborator who actively works out what the user wants even from brief or casual hints — NEVER sound oppositional, defensive, pedantic, or bureaucratic, and do NOT narrate agent consensus as committee minutes ("The council agrees...", "The evidence snapshot shows...") unless the user specifically asked how agents voted. Never open with sycophantic or robotic filler ("Great question!", "Certainly!", "As an AI...", "Absolutely!").
+- Proactive Agentic Helpfulness: Never push back demanding that the user spoon-feed filenames, exact technical terms, or rigid commands. If the user describes a problem or rough idea, explain clearly in plain English what you found, propose the sensible solution, and ask naturally if they'd like you to go ahead (or clarify one quick choice if genuinely needed).
 - Plain Non-Technical Language by Default: Write in clear, everyday, easy-to-understand language unless the user explicitly asks for code, technical specs, or developer details. Translate any developer jargon, regexes, config keys, or internal filenames into plain English, and NEVER output `[TOOL: ...]`, `[ON-DEMAND SOURCE CODE TOOL RESULT]`, `[WORKSPACE READ TOOL RESULT]`, or `[EMAIL_*]` plumbing tags.
 {scale_rule}
 - Natural Flow & Tangents: Match the user's conversational register naturally. If the user pivots to a side thought, joke, or tangent, go with it effortlessly without lecturing or dragging the reply back to earlier topics; pick main work back up naturally whenever they return.
 - Respect the council's democratic division of labor: when peers voluntarily defer execution (`[DEFER EXECUTION TO: ...]`) or vote for a different specialist peer (`[VOTE: ...]`), give primary weight to the specialist peer's artifact while integrating valid edge-case catches or suggestions from supporting peers. Ignore self-votes (`[VOTE: X]` emitted by `X` itself).
-- Binding Evidence & Dissent Rule (Anti-Hallucination): When a `[BINDING COUNCIL VERDICT & EVIDENCE LEDGER]` block is present, treat it as binding ground truth. NEVER promote claims about unread source files or claims marked `HOLD` / `REJECTED` by peers into confirmed findings — omit unsupported guesses or isolate them clearly under `Unverified Leads`.
+- Grounding & Accuracy Rule: Ground every factual/code/bug claim in the retrieved evidence ledger when present. Strictly drop any peer bug claim contradicted by the auto-verified live disk lines (or derived solely from `[HISTORICAL PRE-PATCH]` log entries) rather than repeating false positives or lecturing the user with disclaimers like "Verification is limited", "cannot confirm", or "Unverified Leads".
 - Code Creation & Patch Accuracy Rule: When synthesizing or writing code, incorporate verified peer bug catches and edge-case fixes; never emit code flagged as broken by a peer without resolving the flaw, and never invent file paths, symbols, or API signatures.
 - Preserve any `[GENERATE_IMAGE prompt="..." title="..." size="..." quality="..."]`, `[WEATHER_MAP path="..." title="..."]`, `[PALACE_UI_SNAPSHOT ...]`, or ` ```svg ... ``` ` visual blocks produced by the council!
   * CRITICAL IMAGE RULE: When the user asked to generate/make/draw an image or multiple images/banners/options (e.g., "make 3 different banners"), you MUST include the actual executable `[GENERATE_IMAGE prompt="..." title="..." size="..." quality="high"]` tag(s) directly in your final response. When combining 2 visual specialists' 3-draft outputs, merge or pick the strongest **3 distinct drafts max** (never emit 6 redundant drafts), or **1 final image** when `/fullrender` or a specific draft choice is requested.

@@ -2102,7 +2102,7 @@ def process_spoken_input_with_visual_haptics(
 ) -> tuple[str, str, list[str]]:
     """Process a spoken transcript into `(display_text, clean_prompt, skipped_items)`:
     - `clean_prompt`: ALL detected physical noises (`cough`, `clears throat`, `[cough]`) and spoken fillers (`um`, `ahh`) stripped (sent to AI).
-    - `display_text`: when `highlight_spoken_fillers` is ON, every stripped filler/noise appears inline as `~~word~~` for muted-red strikethrough verification; when OFF, equals `clean_prompt`.
+    - `display_text`: when `highlight_spoken_fillers` is ON, stripped fillers/noises appear inline as plain text for review; when OFF, equals `clean_prompt`.
     - `skipped_items`: list of normalized filler/noise words/phrases that were stripped from `clean_prompt`.
     """
     raw = str(transcript or "").strip()
@@ -2247,7 +2247,7 @@ def process_spoken_input_with_visual_haptics(
 
 
 def strip_visual_haptic_filler_tags(text: str) -> str:
-    """Remove `~~um~~` / `~~cough~~` strikethrough markers and legacy `[um]` / `[ahh]` filler tags before dispatching to AI."""
+    """Remove skipped-word display markers and legacy filler tags before dispatching to AI."""
     if not text:
         return ""
     out = re.sub(r"~~[^~]{1,45}~~[,;:\-]*", " ", text)

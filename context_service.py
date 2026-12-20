@@ -344,12 +344,14 @@ class ContextService:
                     found = entry
         return found
 
-    def load_recent(self, max_chars: int = 12000, *, include_peer_drafts: bool = False) -> str:
+    def load_recent(self, max_chars: int = 48000, *, include_peer_drafts: bool = False) -> str:
         """Return the newest history within a strict prompt character budget.
 
-        Council optimization: Prioritizes HOT entries ('prompt' and 'synthesis' phases) and skips
+        Council optimization: Prioritizes HOT entries ('prompt' and 'synthesis' phases), skips
         redundant intermediate peer drafts ('initial', 'peer_reply') whenever an exchange already
-        has a synthesized final answer, and uses tail-seek chunk reading on large (>128 KB) logs.
+        has a synthesized final answer, compacts internal `[POST-REBOOT CONTINUATION]` steps so
+        automated reboots never push human design instructions out of context, and uses tail-seek
+        chunk reading on large (>128 KB) logs.
         """
         if max_chars <= 0 or not self.path.exists():
             return ""
@@ -360,6 +362,7 @@ class ContextService:
                 lines = lines[1:]
             parsed_entries: list[dict[str, Any]] = []
             exchanges_with_synthesis: set[str] = set()
+            internal_reboot_exchanges: set[str] = set()
             for idx, line in enumerate(lines, start=1):
                 if not line.strip():
                     continue
@@ -372,6 +375,9 @@ class ContextService:
                 parsed_entries.append(entry)
                 if entry.get("phase") == "synthesis" and entry.get("exchange_id"):
                     exchanges_with_synthesis.add(str(entry["exchange_id"]))
+                if entry.get("role") == "user" and "[POST-REBOOT CONTINUATION" in str(entry.get("content") or "").upper():
+                    if entry.get("exchange_id"):
+                        internal_reboot_exchanges.add(str(entry["exchange_id"]))
 
             entries: list[str] = []
             remaining = max_chars
@@ -384,6 +390,16 @@ class ContextService:
                     and phase in {"initial", "peer_reply"}
                     and eid in exchanges_with_synthesis
                 ):
+                    continue
+                if eid and eid in internal_reboot_exchanges:
+                    if entry.get("role") == "user":
+                        continue
+                    first_ln = next((ln.strip() for ln in str(entry.get("content") or "").splitlines() if ln.strip()), "")
+                    compact_note = f"ASSISTANT: [Post-reboot verification completed: {first_ln[:160]}]"
+                    sep_c = 2 if entries else 0
+                    if remaining - sep_c > len(compact_note):
+                        entries.append(compact_note)
+                        remaining -= sep_c + len(compact_note)
                     continue
                 speaker = entry.get("speaker_id") or entry["role"]
                 label = (

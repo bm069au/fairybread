@@ -2268,14 +2268,14 @@ class VoiceCompanion:
         cur_show_skipped = bool(v_cfg.get("highlight_spoken_fillers", True))
         recent_skip_clean = [str(w).strip() for w in (recent_skipped_words or []) if str(w or "").strip()]
         recent_skip_block = (
-            f"RECENTLY SKIPPED/STRUCK-OUT WORDS OR NOISES (shown in red strikethrough): {', '.join(recent_skip_clean[-10:])}\n"
+            f"RECENTLY SKIPPED WORDS OR NOISES (plain-text preview): {', '.join(recent_skip_clean[-10:])}\n"
             if recent_skip_clean
             else ""
         )
         voice_sens_tool_rule = (
-            f"MICROPHONE & VOICE CUSTOMIZATION TOOLS (Sensitivity: {cur_sens}% [0%=Max noise immunity, 35%=Relaxed, 50%=Balanced, 100%=Hair-trigger], Ignore vocal noises/fillers: {cur_ign}, Show skipped words in red strikethrough: {cur_show_skipped}):\n"
+            f"MICROPHONE & VOICE CUSTOMIZATION TOOLS (Sensitivity: {cur_sens}% [0%=Max noise immunity, 35%=Relaxed, 50%=Balanced, 100%=Hair-trigger], Ignore vocal noises/fillers: {cur_ign}, Show skipped words as plain text: {cur_show_skipped}):\n"
             "- Understand the user's natural language — NEVER require exact keywords — when they customize voice behavior:\n"
-            "  • Lower/raise sensitivity, change pause length, stop interruptions, or turn red-strikethrough display of skipped words ON/OFF:\n"
+            "  • Lower/raise sensitivity, change pause length, stop interruptions, or turn the plain-text preview of skipped words ON/OFF:\n"
             "    Emit `[SET_VOICE_SENSITIVITY level=\"20\" ignore_fillers=\"true\" highlight_fillers=\"true|false\" barge_in=\"true|false\" silence_ms=\"1500\"]` (omit attributes that aren't changing).\n"
             "  • Rescue a word/phrase that was mistakenly struck out/skipped (or 'stop crossing out that last word' / 'keep saying uh-huh'):\n"
             "    Emit `[ALWAYS_INCLUDE_WORD phrase=\"word or phrase\"]` (use RECENTLY SKIPPED WORDS above if they refer to the last word without repeating it).\n"
@@ -2608,7 +2608,7 @@ class VoiceCompanion:
                 if code_ctx
                 else ""
             )
-            + f"- Voice Customization in Natural Language (Sensitivity: {cur_sens}%, Ignore noises: {cur_ign}, Show skipped words in red strikethrough: {cur_show_skipped}): Keep `action=\"chat\"` and set `\"set_voice_sensitivity\"` (with optional `level`, `ignore_fillers`, `highlight_fillers`, `barge_in`, `silence_ms`), `\"add_ignored_noise\": \"phrase\"`, and/or `\"always_include_word\": \"word or phrase\"` (use this whenever the user says a struck-out/skipped word or phrase was a mistake or shouldn't be skipped, including referring to the recent skipped words above). Confirm naturally out loud.\n"
+            + f"- Voice Customization in Natural Language (Sensitivity: {cur_sens}%, Ignore noises: {cur_ign}, Show skipped words as plain text: {cur_show_skipped}): Keep `action=\"chat\"` and set `\"set_voice_sensitivity\"` (with optional `level`, `ignore_fillers`, `highlight_fillers`, `barge_in`, `silence_ms`), `\"add_ignored_noise\": \"phrase\"`, and/or `\"always_include_word\": \"word or phrase\"` (use this whenever the user says a skipped word or phrase was a mistake or shouldn't be skipped, including referring to the recent skipped words above). Confirm naturally out loud.\n"
             + f"- Custom AI Name: If the user gives you (or another AI) a name to go by (e.g. 'call yourself Ash' or 'your name is Max'), set optional "
             f'`"set_agent_name": {{"provider": "{eff_prov or "auto"}", "name": "NewName"}}` in the JSON (keeping `action="chat"`) and adopt it naturally in `spoken_reply`.\n'
             + _voice_sound_rule_active

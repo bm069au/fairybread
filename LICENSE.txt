@@ -18,28 +18,43 @@ INTO A BINDING CONTRACT. IF YOU DO NOT AGREE, DO NOT INSTALL OR USE THE SOFTWARE
 AND DELETE ALL COPIES IN YOUR POSSESSION.
 
 ================================================================================
-1. Beta Edition License Grant (100% Free While in Beta)
+1. License Grant — Free Beta Edition & Post-Beta Per-Person Major-Version Terms
 ================================================================================
-Fairybread is currently in Beta. Subject to your full and continued compliance
-with this Agreement, Brett Martin Moore ("Licensor") grants you a personal,
-limited, non-exclusive, non-transferable, non-sublicensable, revocable license to
-download, install, and use Beta editions of Fairybread ("Software") COMPLETELY
-FREE OF CHARGE during the Beta period.
+A. Public Beta Edition (100% Free While in v0.9x Beta):
+   Fairybread v0.9x is currently in Public Beta. Subject to your full and
+   continued compliance with this Agreement, Brett Martin Moore ("Licensor")
+   grants you a personal, limited, non-exclusive, non-transferable,
+   non-sublicensable, revocable license to download, install, and use v0.9x Beta
+   editions of Fairybread ("Software") COMPLETELY FREE OF CHARGE during Beta.
+   No Beta user will ever be retroactively charged for Beta use.
 
-Future Post-Beta Licensing Notice:
-- Beta editions are provided free of charge while Fairybread remains in Beta.
-- Once Fairybread exits Beta and reaches general release, an affordable paid
-  license fee structure (with an optional free license tier or request process)
-  may be introduced for post-Beta releases.
-- No Beta user will ever be retroactively charged for Beta use; any post-Beta
-  paid terms will apply only to future post-Beta releases that you explicitly
-  choose to install and accept.
+B. General Release Per-Person Major-Version License (v1.0+):
+   - Core Workspace License ($29 AUD Per Person): Starting at Fairybread v1.0, a
+     commercial per-person license is $29 AUD per named individual. One
+     per-person license covers THAT individual across all personal computers
+     they own and personally operate (e.g., desktop, laptop, workshop PC).
+   - Teams, Businesses & Organizations: Commercial, team, or corporate use is
+     licensed at $29 AUD multiplied by the number of individuals ("Named Users")
+     using Fairybread.
+   - Major-Version Scope (v1.x -> v2.0): A v1.x license covers all Fairybread
+     v1.0 through v1.99 updates with zero recurring monthly subscriptions. Future
+     major-generation upgrades (e.g., Fairybread v2.0) are optional major-version
+     renewals ($29 AUD per person), while v1.x remains usable under your v1.x key.
+   - Needs-Based Free Community Keys: Individuals experiencing genuine financial
+     hardship may request a complimentary per-person v1.x community license key
+     from the Licensor via https://fairybread.me or bm069au@gmail.com.
+   - Official Add-On Plugins (Separate Keyring Entitlements): Future official
+     add-on plugins (such as the planned Fairybread Movie Maker plugin, ~$20 AUD
+     per person) are licensed separately via cryptographic add-on or bundle keys
+     and may be distributed as compiled native binaries (.pyd) whose source code
+     is available only upon direct audit request to the Licensor.
 
-Permitted Private Modification & Themes:
-- You may inspect, audit, and privately modify the Software solely for your own
-  lawful personal or internal use.
-- You may create and share original custom .json themes and prompts for
-  Fairybread (including on https://fairybread.me).
+Permitted Private Modification & Themes (Core Source-Visible Files Only):
+- You may inspect, audit, and privately modify source-visible Core Python files
+  solely for your own lawful personal or internal use. You may NOT decompile,
+  reverse-engineer, patch, or redistribute compiled binary add-on plugins (.pyd).
+- You may create and share original custom .fbskin / .json themes and prompts
+  for Fairybread (including on https://fairybread.me).
 
 ================================================================================
 2. Strict Restrictions

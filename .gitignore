@@ -3,6 +3,7 @@ capture.txt
 palace_config.json
 credentials.json
 ask_gpt_WORKING_BACKUP.py
+owner_keygen.py
 *.db
 *.jsonl
 *.pyc

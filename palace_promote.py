@@ -28,8 +28,18 @@ from pathlib import Path
 SOURCE_REPO_DIR = Path(r"E:\Visual_studio\Palace")
 SANDBOX_STAGING_DIR = Path(r"C:\Palace_Idle_Sandbox\staging")
 BACKUP_DIR = Path(r"E:\Visual_studio\Palace_Backups")
-EXCLUDED_SANDBOX_FILES = {"ask_gpt_WORKING_BACKUP.py"}
-FORBIDDEN_SECRET_FILES = {"key.txt", "capture.txt", "palace_config.json", "credentials.json", "ask_gpt_WORKING_BACKUP.py"}
+EXCLUDED_SANDBOX_FILES = {"ask_gpt_WORKING_BACKUP.py", "owner_keygen.py"}
+PROMOTABLE_DOCS = ("USER_GUIDE.md", "ARCHITECTURE_MAP.md")
+FORBIDDEN_SECRET_FILES = {"key.txt", "capture.txt", "palace_config.json", "credentials.json", "ask_gpt_WORKING_BACKUP.py", "owner_keygen.py"}
+
+
+def _iter_promotable_relpaths(root_dir: Path) -> list[tuple[Path, str]]:
+    out = _iter_py_relpaths(root_dir)
+    for doc_name in PROMOTABLE_DOCS:
+        dp = root_dir / doc_name
+        if dp.is_file():
+            out.append((dp, doc_name))
+    return out
 
 
 def _iter_py_relpaths(root_dir: Path) -> list[tuple[Path, str]]:
@@ -53,9 +63,9 @@ def show_diff() -> int:
         print(f"[Error] Sandbox staging directory not found: {SANDBOX_STAGING_DIR}")
         return 1
 
-    staged_files = _iter_py_relpaths(SANDBOX_STAGING_DIR)
+    staged_files = _iter_promotable_relpaths(SANDBOX_STAGING_DIR)
     if not staged_files:
-        print("[Info] No Python files currently in sandbox staging.")
+        print("[Info] No promotable files currently in sandbox staging.")
         return 0
 
     differences_found = 0
@@ -98,14 +108,18 @@ def promote_to_main() -> int:
         print(f"[Error] Sandbox staging directory not found: {SANDBOX_STAGING_DIR}")
         return 1
 
-    staged_files = _iter_py_relpaths(SANDBOX_STAGING_DIR)
+    staged_files = _iter_promotable_relpaths(SANDBOX_STAGING_DIR)
     if not staged_files:
-        print("[Error] No Python files found in staging to promote.")
+        print("[Error] No promotable files found in staging to promote.")
         return 1
 
     print("[1/3] Running pre-promotion compilation checks...")
     compile_errors = []
+    py_count = 0
     for sf, rel in staged_files:
+        if sf.suffix != ".py":
+            continue
+        py_count += 1
         try:
             py_compile.compile(str(sf), doraise=True)
         except py_compile.PyCompileError as exc:
@@ -116,14 +130,14 @@ def promote_to_main() -> int:
         for err in compile_errors:
             print(f"  - {err}")
         return 1
-    print(f"  ✓ {len(staged_files)} files compiled cleanly.")
+    print(f"  ✓ {py_count} Python files compiled cleanly ({len(staged_files) - py_count} doc(s) included).")
 
     # 2. Create backup of E: files
     ts = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     promo_backup = BACKUP_DIR / f"Pre_Promotion_Backup_{ts}"
     promo_backup.mkdir(parents=True, exist_ok=True)
     print(f"[2/3] Backing up current E: master repository to {promo_backup}...")
-    for rf, rel in _iter_py_relpaths(SOURCE_REPO_DIR):
+    for rf, rel in _iter_promotable_relpaths(SOURCE_REPO_DIR):
         dst_b = promo_backup / rel
         dst_b.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(rf, dst_b)

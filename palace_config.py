@@ -277,7 +277,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.97a"
+FAIRYBREAD_VERSION = "0.98"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -1569,10 +1569,10 @@ CONTEXT_DEPTH_CHOICES: list[tuple[str, str]] = [
 
 CONTEXT_DEPTH_LIMITS: dict[str, tuple[int, int]] = {
     "short": (24000, 15),
-    "standard": (24000, 15),
-    "moderate": (64000, 35),
-    "extended": (64000, 35),
-    "deep": (140000, 80),
+    "standard": (48000, 24),
+    "moderate": (96000, 48),
+    "extended": (96000, 48),
+    "deep": (160000, 90),
     "unlimited": (256000, 200),
 }
 
@@ -3740,6 +3740,7 @@ HUMOR_LEVEL_CHOICES: list[tuple[str, str]] = [
 
 DEFAULT_PERSONALIZATION_SETTINGS: dict[str, Any] = {
     "auto_evolve_profile": True,
+    "context_memory_enabled": True,
     "base_style": "Friendly",           # "Friendly" | "Candid & Direct (No Flattery)" | "Technical & Concise" | "Casual & Witty" | "Professional"
     "warmth": "Default",                # "Less" | "Default" | "More"
     "enthusiasm": "Less",               # "Less" | "Default" | "More"
@@ -3821,6 +3822,8 @@ def load_personalization_settings(config_path: Path = CONFIG_PATH) -> dict[str, 
         merged["humor"] = _normalize_humor_level(raw.get("humor"))
     if "auto_evolve_profile" in raw:
         merged["auto_evolve_profile"] = bool(raw["auto_evolve_profile"])
+    if "context_memory_enabled" in raw:
+        merged["context_memory_enabled"] = bool(raw["context_memory_enabled"])
     return merged
 
 
@@ -3832,6 +3835,7 @@ def save_personalization_settings(
     current = load_personalization_settings(config_path)
     current.update(updates or {})
     current["auto_evolve_profile"] = bool(current.get("auto_evolve_profile", True))
+    current["context_memory_enabled"] = bool(current.get("context_memory_enabled", True))
     current["humor"] = _normalize_humor_level(current.get("humor"))
     for k in (
         "base_style",
@@ -3854,6 +3858,17 @@ def save_personalization_settings(
     return load_personalization_settings(config_path)
 
 
+def is_context_memory_enabled(config_path: Path = CONFIG_PATH) -> bool:
+    """Return whether cross-chat Context and Personal Memory are enabled."""
+    return bool(load_personalization_settings(config_path).get("context_memory_enabled", True))
+
+def set_context_memory_enabled(enabled: bool, config_path: Path = CONFIG_PATH) -> bool:
+    """Persist the Context and Personal Memory toggle."""
+    return bool(save_personalization_settings(
+        {"context_memory_enabled": bool(enabled)},
+        config_path=config_path,
+    ).get("context_memory_enabled", True))
+
 def format_personalization_prompt_block(
     config_path: Path = CONFIG_PATH,
     *,
@@ -3861,6 +3876,15 @@ def format_personalization_prompt_block(
 ) -> str:
     """Compile the user's Tone, Humor, Speech Grammar, Formatting, Custom Instructions, and Reference Photos."""
     p = load_personalization_settings(config_path)
+    if not is_context_memory_enabled(config_path):
+        rules = []
+        gen_inst = (p.get("custom_instructions_general") or "").strip()
+        code_inst = (p.get("custom_instructions_coding") or "").strip()
+        if gen_inst:
+            rules.append(f"- General Custom Instructions: {gen_inst}")
+        if code_inst:
+            rules.append(f"- Coding & Technical Instructions: {code_inst}")
+        return "\n".join(rules)
     base_style = str(p.get("base_style", "Friendly") or "Friendly")
     warmth = str(p.get("warmth", "Default") or "Default")
     enthusiasm = str(p.get("enthusiasm", "Less") or "Less")

@@ -5,6 +5,19 @@ Download official signed builds from **[GitHub Releases](https://github.com/bm06
 
 ---
 
+## [v0.98](https://github.com/bm069au/fairybread/releases/tag/v0.98) — 2026-12-20
+### Added
+- **Unified Semantic Turn Router (`orchestrator.py`, `search_service.py`)**: Replaced brittle phrase regexes on live turns with a structured JSON semantic classifier (`fairybread_code`, `external_code`, `general_chat`, `inspect`/`propose`/`apply`, `audit_requested`, `recommended_tier`, `recommended_rounds`) with strict offline fallback and automatic multi-AI `specialist_squad` routing floors.
+- **Top Menu Bar `History` & Split `● Memory | ▾` Controls + Expanded Context Depth (`palace_gui.py`, `palace_config.py`, `context_service.py`, `memory_service.py`)**: Docked `History` and a unified split `● Memory | ▾` toggle button in the top menu bar right corner (1-click toggle for cross-chat Context & Personal Memory while keeping Custom Coding/General Rules active, freeing vertical chat space), renamed `Tools → Options` to `Tools → Settings`, and raised Context Depth token/turn budgets (`48k` Standard, `96k` Moderate/Extended, `160k` Deep).
+- **Resizable Non-Modal User Guide & Drawing Handbook (`palace_gui.py`, `USER_GUIDE.md`)**: Upgraded `F1` / `Help → Fairybread Help & Guide` to a non-modal resizable window clamped to screen geometry with scaled inline previews and click-to-open full-resolution viewer support.
+- **1080p 3-Column Picture Studio Polish, Responsive Main Window Reflow & Offline Ed25519 Licensing Keyring Engine (`palace_theme.py`, `palace_gui.py`, `license_service.py`)**: Added Create-mode stay-put workflow, prominent `Text to Render Inside Picture` (`Headline` & `Subhead`), responsive drag-resize reflow + dynamic 1/2/3-row bottom Agents bar with optical glyph centering, isolated `🤖 External Agent` IPC background session (with `thinking_tier` and Tick-5/6 Pro `model_overrides` un-clamping in `dispatcher.py`), and offline Ed25519 stacked keyring engine (`license_service.py`).
+
+### Fixed
+- **Multi-AI Audit Grounding & Forged Tool-Output Sanitization (`orchestrator.py`, `idle_service.py`)**: Stripped LLM-hallucinated `[🛠 Tool ...]` / `[ON-DEMAND SOURCE CODE TOOL RESULT]` banners at raw ingress, locked `shared_evidence_locker` mutations across worker threads, added Lead Detective + post-Round-1 zero-evidence safety net, and required real tool execution records for code-audit synthesis.
+- **Multimodal Live Steer, Hidden Internal Continuations, Auto-Scroll & Self-Patcher Resilience (`palace_gui.py`, `orchestrator.py`, `palace_ouroboros.py`, `session_store.py`, `synthesizer.py`)**: Enabled image/file attachments during Live Steer, hid internal `[POST-REBOOT CONTINUATION]` prompts from user chat bubbles, fixed background-tab hot-reboot scheduling and deferred layout-settled auto-scroll, removed red strikethrough flash on skipped voice filler words, added `find_unbound_local_reads` AST safety checks, hardened `conversations.json` corruption recovery, and snapped tool-read truncation to clean word boundaries.
+
+---
+
 ## [v0.97a](https://github.com/bm069au/fairybread/releases/tag/v0.97a) — 2026-12-18
 ### Added
 - **Uncapped Living Architecture Atlas & Map-First Vibe Coding (`atlas_service.py`, `workspace_tools.py`)**: Incremental AST codebase indexer mapping modules, classes, functions, docstrings, and uncapped cross-file callers (`ARCHITECTURE_MAP.md`), exposed via `[TOOL: atlas_index]`, `[TOOL: atlas_flow]`, `[TOOL: atlas_symbol]`, and policy-gated read-only `[FILE_MAP]`. Automatically refreshes `ARCHITECTURE_MAP.md` on every patch and `[FILE_WRITE]` / `[FILE_PATCH]`.

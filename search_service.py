@@ -205,8 +205,25 @@ _SELF_MUTATION_VERB_RE = re.compile(
 )
 
 
-def detect_organic_turn_intents(text: str) -> dict[str, Any]:
+def detect_organic_turn_intents(
+    text: str,
+    *,
+    semantic_verdict: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Infer natural-language authorization, Fairybread self-modification intent, and detail preference."""
+    if isinstance(semantic_verdict, dict):
+        approval = str(semantic_verdict.get("approval") or "")
+        detail = str(semantic_verdict.get("detail_preference") or "")
+        detail_ov = "concise" if detail == "concise" else ("high" if detail == "deep" else "")
+        return {
+            "auto_approved": approval == "explicit_approved",
+            "self_code_change_intent": bool(
+                (semantic_verdict.get("target_scope") or {}).get("is_self_mutation")
+                or bool(semantic_verdict.get("is_autopatch"))
+            ),
+            "matched_palace_files": list((semantic_verdict.get("target_scope") or {}).get("referenced_files") or []),
+            "output_detail_override": detail_ov,
+        }
     raw = (text or "").strip()
     if not raw:
         return {"auto_approved": False, "self_code_change_intent": False, "output_detail_override": ""}
@@ -275,8 +292,14 @@ _EXPLICIT_ADVISORY_AUDIT_RE = re.compile(
 )
 
 
-def has_explicit_approval_gate(text: str) -> bool:
+def has_explicit_approval_gate(
+    text: str,
+    *,
+    semantic_verdict: dict[str, Any] | None = None,
+) -> bool:
     """Return True when the user explicitly asks to see findings/plans before any code patch or restart."""
+    if isinstance(semantic_verdict, dict):
+        return str(semantic_verdict.get("approval") or "") in {"approval_gated", "read_only", "declined"}
     raw = (text or "").strip()
     if not raw:
         return False
@@ -297,8 +320,14 @@ _APPROVAL_GATE_RE = re.compile(
 )
 
 
-def is_explicit_advisory_only(text: str) -> bool:
+def is_explicit_advisory_only(
+    text: str,
+    *,
+    semantic_verdict: dict[str, Any] | None = None,
+) -> bool:
     """Return True only when the user explicitly requests a read-only/advisory audit forbidding implementation."""
+    if isinstance(semantic_verdict, dict):
+        return str(semantic_verdict.get("approval") or "") in {"read_only", "declined"}
     raw = (text or "").strip()
     if not raw:
         return False
@@ -371,6 +400,8 @@ def is_terse_patch_confirmation(text: str) -> bool:
 def parse_turn_commands(
     question: str,
     ui_search_depth: str = "default",
+    *,
+    semantic_verdict: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Parse inline slash switches (/autopatch, /code, /tangent, /fullrender, /search, /searchm, /searchd)
     anywhere in the user's message (preserving any ATTACHED FILE EXCERPTS tail).
@@ -438,21 +469,33 @@ def parse_turn_commands(
     if not cleaned_user and user_part.strip():
         cleaned_user = user_part.strip()
 
-    approval_gated = has_explicit_approval_gate(raw_user_part)
-    autopatch = ("autopatch" in found_cmds) or bool(_NATURAL_AUTOPATCH_RE.search(cleaned_user))
-    if approval_gated:
-        autopatch = False
-        found_cmds.discard("autopatch")
-    elif autopatch and not start_slash_autopatch and bool(_READ_ONLY_ADVISORY_RE.search(raw_user_part)):
-        autopatch = False
-        found_cmds.discard("autopatch")
-    elif autopatch:
-        found_cmds.add("autopatch")
-    include_code = autopatch or ("code" in found_cmds) or (approval_gated and start_slash_autopatch)
-    tangent = "tangent" in found_cmds
-    full_render = bool(found_cmds & {"fullrender", "single"})
-    if full_render and not start_slash_fullrender and bool(_READ_ONLY_ADVISORY_RE.search(raw_user_part)):
-        full_render = False
+    if semantic_verdict is not None:
+        approval_gated = str(semantic_verdict.get("approval") or "") in {"approval_gated", "read_only", "declined"}
+        autopatch = ("autopatch" in found_cmds) or bool(semantic_verdict.get("is_autopatch", False))
+        if approval_gated:
+            autopatch = False
+            found_cmds.discard("autopatch")
+        include_code = autopatch or ("code" in found_cmds) or (approval_gated and start_slash_autopatch)
+        tangent = "tangent" in found_cmds
+        full_render = bool(found_cmds & {"fullrender", "single"})
+        if full_render and not start_slash_fullrender:
+            full_render = False
+    else:
+        approval_gated = has_explicit_approval_gate(raw_user_part)
+        autopatch = ("autopatch" in found_cmds) or bool(_NATURAL_AUTOPATCH_RE.search(cleaned_user))
+        if approval_gated:
+            autopatch = False
+            found_cmds.discard("autopatch")
+        elif autopatch and not start_slash_autopatch and bool(_READ_ONLY_ADVISORY_RE.search(raw_user_part)):
+            autopatch = False
+            found_cmds.discard("autopatch")
+        elif autopatch:
+            found_cmds.add("autopatch")
+        include_code = autopatch or ("code" in found_cmds) or (approval_gated and start_slash_autopatch)
+        tangent = "tangent" in found_cmds
+        full_render = bool(found_cmds & {"fullrender", "single"})
+        if full_render and not start_slash_fullrender and bool(_READ_ONLY_ADVISORY_RE.search(raw_user_part)):
+            full_render = False
 
     if found_cmds & {"searchd", "deepsearch"}:
         resolved_depth = "deep"
@@ -463,7 +506,7 @@ def parse_turn_commands(
     else:
         resolved_depth, cleaned_user = parse_search_command(cleaned_user, ui_search_depth)
 
-    organic = detect_organic_turn_intents(raw_user_part)
+    organic = detect_organic_turn_intents(raw_user_part, semantic_verdict=semantic_verdict)
     final_q = (cleaned_user + att_tail) if att_tail else cleaned_user
     return {
         "cleaned_question": final_q,

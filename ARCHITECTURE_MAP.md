@@ -1,8 +1,8 @@
-# Codebase Architecture Map
+# Workspace Architecture Map
 
 - **Base directory:** `C:\Palace_Live`
-- **Generated (UTC):** 2026-12-18T10:29:57.366515+00:00
-- **Totals:** 98 modules, 194 classes, 2670 functions and methods, 126384 lines
+- **Generated (UTC):** 2026-12-20T04:49:28.061711+00:00
+- **Totals:** 106 modules, 194 classes, 3413 functions and methods, 131930 lines
 - Automatically refreshed when the atlas is rebuilt after edits.
 
 ## System Flows & Invariants
@@ -179,7 +179,7 @@ Complete Atomic ZIP Backup & Restore Service for Fairybread ('All of It' — Set
 
 **Top dependencies:** `context_service`, `dispatcher`, `memory_service`, `orchestrator`, `palace_config`, `provider_registry`, `providers`, `synthesizer`
 
-### `build_release.py` — 699 lines
+### `build_release.py` — 702 lines
 
 Reproducible Release Build Pipeline for Fairybread (64-bit .exe + Inno Setup .exe + Microsoft Store .msix + Ed25519 Integrity).
 
@@ -188,12 +188,12 @@ Reproducible Release Build Pipeline for Fairybread (64-bit .exe + Inno Setup .ex
 - `find_makeappx_exe` (64-71)
 - `_write_pe_version_file` (74-122)
 - `stage_clean_source` (125-172)
-- `write_pyinstaller_spec` (175-368)
-- `compile_pyinstaller_edition` (371-444)
-- `compile_inno_setup` (447-475)
-- `_generate_msix_tile_assets` (478-514)
-- `build_msix_package` (517-613)
-- `main` (616-695)
+- `write_pyinstaller_spec` (175-371)
+- `compile_pyinstaller_edition` (374-447)
+- `compile_inno_setup` (450-478)
+- `_generate_msix_tile_assets` (481-517)
+- `build_msix_package` (520-616)
+- `main` (619-698)
 
 **Top dependencies:** `__future__`, `argparse`, `glob`, `integrity_service`, `json`, `os`, `palace_config`, `pathlib` (+4 more)
 
@@ -257,19 +257,19 @@ Shared Natural-Language Companion Action Layer for Fairybread.
 
 **Top dependencies:** `__future__`, `dataclasses`, `re`, `typing`
 
-### `context_service.py` — 452 lines
+### `context_service.py` — 468 lines
 
 **Key symbols:**
 - `normalize_message_entry` (17-74)
 - `_compact_historical_attachments` (77-100) — Compact previously-sent attachment text dumps into 1-line stubs so files are read once.
-- `class ContextService` (103-452)
+- `class ContextService` (103-468)
 - `ContextService.__init__` (104-119)
 - `ContextService.append` (121-170)
 - `ContextService.append_exchange` (172-270) — Persist the user's question, any peer speaker messages, and the final answer.
 - `ContextService.get_latest_pending_proposal` (272-296) — Return an open application-owned proposal only when the immediately preceding exchange offered one.
 - `ContextService.read_messages` (298-316)
 - `ContextService.read_entry` (318-345) — Resolve a source ID to its full stored entry, without prompt clipping.
-- `ContextService.load_recent` (347-438) — Return the newest history within a strict prompt character budget.
+- `ContextService.load_recent` (347-454) — Return the newest history within a strict prompt character budget.
 
 **Top dependencies:** `datetime`, `json`, `os`, `pathlib`, `re`, `threading`, `typing`, `uuid`
 
@@ -307,21 +307,122 @@ Live Multi-Modal Conversation Cost Metering & Ledger Service for Fairybread.
 
 **Top dependencies:** `base64`, `ctypes`, `json`, `os`, `palace_config`, `pathlib`, `threading`, `typing`
 
-### `dispatcher.py` — 1184 lines
+### `dispatcher.py` — 1232 lines
 
 **Key symbols:**
 - `_strip_duplicate_inline_history` (51-59) — Remove duplicate inline history when structured turns are passed natively.
 - `_symbol` (62-73)
 - `_state` (75-76)
-- `_notify` (78-83)
-- `_positive` (85-90)
-- `_cancelled` (92-94)
-- `_abort` (96-101)
-- `_resolve_override` (103-114)
-- `_legacy_kwargs` (116-131)
-- `class _Seat` (134-167)
+- `_notify` (78-93)
+- `_positive` (95-100)
+- `_cancelled` (102-104)
+- `_abort` (106-111)
+- `_resolve_override` (113-124)
+- `_override_model_tick` (126-145)
+- `_legacy_kwargs` (147-162)
 
-**Top dependencies:** `__future__`, `concurrent.futures`, `dataclasses`, `functools`, `importlib`, `inspect`, `palace_config`, `provider_registry` (+10 more)
+**Top dependencies:** `__future__`, `concurrent.futures`, `dataclasses`, `functools`, `importlib`, `inspect`, `palace_config`, `provider_registry` (+11 more)
+
+### `docs/app.js` — 415 lines
+
+Fairybread.me — 2026 Concept 3 ("Creative Pro Workstation") Interactive Portal Engine
+
+**Key symbols:**
+- `function setShowcaseSlide` (40-40)
+- `method setShowcaseSlide` (40-40)
+- `function pauseShowcase` (56-56)
+- `method pauseShowcase` (56-56)
+- `function startShowcaseLoop` (60-60)
+- `method startShowcaseLoop` (60-60)
+- `function openCurrentShowcaseLightbox` (69-69)
+- `method openCurrentShowcaseLightbox` (69-69)
+- `function switchTab` (77-77)
+- `method switchTab` (77-77)
+
+### `docs/features.html` — 13 lines
+
+**Key symbols:**
+- `element <html lang="en">` (2-2)
+- `element <head>` (3-3)
+- `element <meta charset="UTF-8" />` (4-4)
+- `element <meta name="viewport" content="width=device-width, initial-scale=1.0" />` (5-5)
+- `element <meta http-equiv="refresh" content="0; url=index.html#features" />` (6-6)
+- `element <title>` (7-7)
+- `element <script>` (8-8)
+- `element <body>` (10-10)
+- `element <p>` (11-11)
+
+### `docs/forum.html` — 33 lines
+
+**Key symbols:**
+- `element <html lang="en">` (2-2)
+- `element <head>` (3-3)
+- `element <meta charset="UTF-8" />` (4-4)
+- `element <meta name="viewport" content="width=device-width, initial-scale=1.0" />` (5-5)
+- `element <meta name="robots" content="noindex, follow" />` (6-6)
+- `element <link rel="canonical" href="https://fairybread.me/" />` (7-7)
+- `element <meta http-equiv="refresh" content="0; url=https://github.com/bm069au/fairybread/discussions" />` (8-8)
+- `element <title>` (9-9)
+- `element <link rel="icon" type="image/png" href="fairybread_icon.png" />` (10-10)
+- `element <link rel="stylesheet" href="styles.css?v=0.96f" />` (11-11)
+
+### `docs/index.html` — 676 lines
+
+**Key symbols:**
+- `element <html lang="en">` (2-2)
+- `element <head>` (3-3)
+- `element <meta charset="UTF-8" />` (4-4)
+- `element <meta name="viewport" content="width=device-width, initial-scale=1.0" />` (5-5)
+- `element <title>` (6-6)
+- `element <meta name="description" content="Fairybread is a native Windows 10/11 AI workstation for creating, coding, talking and directing — featuring 10+ frontier &amp;` (7-7)
+- `element <meta property="og:type" content="website" />` (10-10)
+- `element <meta property="og:title" content="Fairybread — Creative Pro Workstation" />` (11-11)
+- `element <meta property="og:description" content="Native Windows desktop workstation for Multi-AI direct steering, 4K picture generation, 3D voice directorship, and loca` (12-12)
+- `element <meta property="og:image" content="fairybread_icon.png" />` (13-13)
+
+### `docs/styles.css` — 1204 lines
+
+==========================================================================
+
+**Key symbols:**
+- `selector :root` (7-7)
+- `selector *, *::before, *::after` (47-47)
+- `selector html` (51-51)
+- `selector body` (56-56)
+- `selector .sprinkle-hairline` (74-74)
+- `selector .container` (84-84)
+- `selector .site-header` (91-91)
+- `selector .header-inner` (104-104)
+- `selector .brand` (111-111)
+- `selector .brand-logo-wrap` (119-119)
+
+### `docs/terms.html` — 77 lines
+
+**Key symbols:**
+- `element <html lang="en">` (2-2)
+- `element <head>` (3-3)
+- `element <meta charset="UTF-8" />` (4-4)
+- `element <meta name="viewport" content="width=device-width, initial-scale=1.0" />` (5-5)
+- `element <link rel="canonical" href="https://fairybread.me/terms.html" />` (6-6)
+- `element <title>` (7-7)
+- `element <link rel="icon" type="image/png" href="fairybread_icon.png" />` (8-8)
+- `element <link rel="stylesheet" href="styles.css?v=0.97b" />` (9-9)
+- `element <style>` (10-10)
+- `element <body>` (18-18)
+
+### `docs/verify.html` — 74 lines
+
+**Key symbols:**
+- `element <html lang="en">` (2-2)
+- `element <head>` (3-3)
+- `element <meta charset="utf-8">` (4-4)
+- `element <meta name="viewport" content="width=device-width, initial-scale=1">` (5-5)
+- `element <title>` (6-6)
+- `element <style>` (7-7)
+- `element <body>` (20-20)
+- `element <h1>` (21-21)
+- `element <p class="muted">` (22-22)
+- `element <div id="dropZone" class="drop">` (23-23)
 
 ### `email_service.py` — 1105 lines
 
@@ -388,21 +489,21 @@ Universal MCP (Model Context Protocol) Server & Bidirectional Agent Bridge for F
 
 **Top dependencies:** `__future__`, `collections.abc`, `concurrent.futures`, `contextlib`, `cost_service`, `groq`, `providers`, `queue` (+8 more)
 
-### `idle_service.py` — 2767 lines
+### `idle_service.py` — 3018 lines
 
 Idle Mode Sanctuary service: RAM-only live chat, consensus join vote, and AI-only Idle Memory.
 
 **Key symbols:**
 - `is_agreement_or_pass_turn` (65-86) — Detect whether an agent turn is a [PASS] or repetitive agreement loop.
-- `_extract_tool_call_fields` (107-124) — Parse `[TOOL: name ...]` attributes cleanly regardless of attribute ordering.
-- `strip_unclosed_idle_patch_blocks` (146-197) — Strip complete or truncated [IDLE_PATCH] spans from prose and report truncated files.
-- `_parse_idle_tag_attrs` (210-216)
-- `_safe_filename` (219-231)
-- `sync_source_to_sandbox` (234-292) — Copy Palace source code (.py, .md) into the configured source_mirror_dir for read-only agent inspection.
-- `execute_sandbox_tool` (302-693) — Execute a Stage-1 sandboxed read-only tool for Idle or Normal Mode agents.
-- `execute_all_code_tools_in_text` (717-771) — Parse and run all [TOOL: ...] tags in response_text and return concatenated tool results without ever middle-eliding code blocks.
-- `_iter_idle_patch_blocks` (774-813) — Structurally find real `[IDLE_PATCH]` spans; mark unclosed blocks truncated instead of scavenging them.
-- `extract_patch_manifest_files` (816-851) — Return ordered, deduplicated target .py files explicitly requested (respecting negative exclusions).
+- `_extract_tool_call_fields` (107-137) — Parse `[TOOL: name ...]` attributes cleanly regardless of attribute ordering.
+- `strip_unclosed_idle_patch_blocks` (159-210) — Strip complete or truncated [IDLE_PATCH] spans from prose and report truncated files.
+- `_parse_idle_tag_attrs` (223-229)
+- `_safe_filename` (232-244)
+- `sync_source_to_sandbox` (247-305) — Copy Palace source code (.py, .md) into the configured source_mirror_dir for read-only agent inspection.
+- `execute_sandbox_tool` (315-898) — Execute a Stage-1 sandboxed read-only tool for Idle or Normal Mode agents.
+- `execute_all_code_tools_in_text` (930-1022) — Parse and run all [TOOL: ...] tags in response_text and return concatenated tool results without ever middle-eliding code blocks.
+- `_iter_idle_patch_blocks` (1025-1064) — Structurally find real `[IDLE_PATCH]` spans; mark unclosed blocks truncated instead of scavenging them.
+- `extract_patch_manifest_files` (1067-1102) — Return ordered, deduplicated target .py files explicitly requested (respecting negative exclusions).
 
 **Top dependencies:** `__future__`, `access_policy`, `ast`, `atlas_service`, `builtins`, `cost_service`, `datetime`, `difflib` (+20 more)
 
@@ -441,6 +542,24 @@ Free Cryptographic Integrity Signing & Verification Service (SHA-256 + Ed25519) 
 - `write_client_verify_html` (190-276) — Generate a self-contained static Web Crypto SHA-256 drag-and-drop verifier for fairybread.me/verify.html.
 
 **Top dependencies:** `__future__`, `base64`, `cryptography.hazmat.primitives`, `cryptography.hazmat.primitives.asymmetric.ed25519`, `datetime`, `hashlib`, `html`, `json` (+5 more)
+
+### `license_service.py` — 485 lines
+
+Offline Ed25519 per-person major-version license & plugin keyring service for Fairybread.
+
+**Key symbols:**
+- `get_license_store_path` (27-30) — Return the per-user license keyring path (parent is created lazily on write).
+- `parse_version_info` (32-49) — Parse a version string into major/minor/is_beta.
+- `_b64url_decode` (51-59)
+- `_resolve_public_key_b64` (61-65)
+- `_extract_token_from_text` (67-76) — Strip comments/whitespace and select the first FB1-/FBM1-/FBP1- token line.
+- `verify_license_token` (78-175) — Verify an Ed25519-signed Fairybread license token and return the normalized payload.
+- `_default_store` (177-184)
+- `load_keyring` (186-226) — Load the local keyring, returning a valid default on missing/corrupt JSON.
+- `save_keyring` (228-258) — Atomically persist the keyring JSON (temp file + os.replace in same directory).
+- `activate_license_key` (260-293) — Verify, stack, and persist a license key (paste-text OR file path like .fblicense).
+
+**Top dependencies:** `__future__`, `base64`, `datetime`, `integrity_service`, `json`, `os`, `palace_config`, `pathlib` (+3 more)
 
 ### `local_cli_provider.py` — 355 lines
 
@@ -500,7 +619,7 @@ Zero-dependency Outbound MCP Client for Fairybread (Phase 2).
 
 **Top dependencies:** `context_service`, `datetime`, `json`, `memory_service`, `os`, `pathlib`, `uuid`
 
-### `memory_service.py` — 2593 lines
+### `memory_service.py` — 2628 lines
 
 High-speed in-process SQLite FTS5 (BM25 + temporal decay) durable memory engine with mempalace bridge.
 
@@ -550,19 +669,19 @@ High-speed in-process SQLite FTS5 (BM25 + temporal decay) durable memory engine 
 
 **Top dependencies:** `__future__`, `attachment_service`, `base64`, `collections.abc`, `contextlib`, `cost_service`, `httpx`, `openai` (+8 more)
 
-### `orchestrator.py` — 9306 lines
+### `orchestrator.py` — 10227 lines
 
 **Key symbols:**
-- `_sanitize_degenerate_hop_output` (49-74) — Detect and truncate parameter-repetition / token-spam loops in Post-Tool Hop output.
-- `_strip_internal_tool_scaffolding` (77-87) — Strip leaked internal [TOOL: ...], [Round N Post-Tool Hop ...], and [ON-DEMAND SOURCE CODE TOOL RESULT] dumps from final_answer.
-- `_extract_positive_draft_numbers` (253-278) — Return deduplicated positive draft/option numbers (e.g. 'No, not Draft 1 - use Draft 2' -> [2]).
-- `_extract_selected_draft_number` (281-306)
-- `_is_draft_mix_followup` (309-313)
-- `_extract_requested_image_size` (316-336)
-- `_has_prior_single_or_master_render` (339-363) — Return True when the most recent assistant response already rendered a single/master image.
-- `_extract_prior_draft_tag_from_context` (366-405)
-- `_extract_last_assistant_block` (480-487)
-- `_extract_last_exchange_text` (490-497)
+- `_merge_steering_notes_multimodal` (51-82) — Merge live steering notes while keeping all multimodal attachment tags under the attachment marker.
+- `_sanitize_degenerate_hop_output` (85-110) — Detect and truncate parameter-repetition / token-spam loops in Post-Tool Hop output.
+- `_strip_internal_tool_scaffolding` (113-123) — Strip leaked internal [TOOL: ...], [Round N Post-Tool Hop ...], and [ON-DEMAND SOURCE CODE TOOL RESULT] dumps from final_answer.
+- `_strip_forged_tool_outputs` (160-198) — Strip LLM-forged `[🛠 Tool #... result:]` and `[ON-DEMAND SOURCE CODE TOOL RESULT]` blocks from raw model output.
+- `_extract_positive_draft_numbers` (364-389) — Return deduplicated positive draft/option numbers (e.g. 'No, not Draft 1 - use Draft 2' -> [2]).
+- `_extract_selected_draft_number` (392-417)
+- `_is_draft_mix_followup` (420-424)
+- `_extract_requested_image_size` (427-447)
+- `_has_prior_single_or_master_render` (450-474) — Return True when the most recent assistant response already rendered a single/master image.
+- `_extract_prior_draft_tag_from_context` (477-516)
 
 **Top dependencies:** `access_policy`, `ast`, `attachment_service`, `companion_actions`, `concurrent.futures`, `context_service`, `copy`, `cost_service` (+31 more)
 
@@ -574,7 +693,7 @@ High-speed in-process SQLite FTS5 (BM25 + temporal decay) durable memory engine 
 
 **Top dependencies:** `argparse`, `bootstrap`, `context_service`, `credential_store`, `local_cli_provider`, `palace_config`, `pathlib`, `provider_loader` (+1 more)
 
-### `palace_config.py` — 4826 lines
+### `palace_config.py` — 4850 lines
 
 **Key symbols:**
 - `is_frozen_app` (13-15) — Return True when running from a compiled PyInstaller executable (Fairybread.exe / FairybreadMCP.exe).
@@ -590,7 +709,7 @@ High-speed in-process SQLite FTS5 (BM25 + temporal decay) durable memory engine 
 
 **Top dependencies:** `access_policy`, `cerebras.cloud.sdk`, `cohere`, `credential_store`, `ctypes`, `datetime`, `email_service`, `fairybread_mcp` (+20 more)
 
-### `palace_gui.py` — 30285 lines
+### `palace_gui.py` — 30975 lines
 
 Palace desktop interface. Provider and memory work remains in core services.
 
@@ -608,21 +727,21 @@ Palace desktop interface. Provider and memory work remains in core services.
 
 **Top dependencies:** `PySide6.QtCore`, `PySide6.QtGui`, `PySide6.QtNetwork`, `PySide6.QtWidgets`, `access_policy`, `argparse`, `attachment_service`, `automations_service` (+56 more)
 
-### `palace_ouroboros.py` — 1320 lines
+### `palace_ouroboros.py` — 1685 lines
 
 Palace Ouroboros Engine — Self-Contained UI Snapshot/Audit, Safe Code Staging, and Hot-Reboot.
 
 **Key symbols:**
 - `_atomic_write_text` (40-54)
-- `normalize_editable_relpath` (126-153) — Normalize a user/AI-supplied filename or path to a safe relative path inside Palace.
-- `is_safe_sandbox_relpath` (161-175) — Return True if raw normalizes to a safe code/config path contained inside STAGING_DIR.
-- `get_editable_palace_files` (178-182) — Dynamically enumerate all editable Palace files inside LIVE_DIR (or EDITABLE_PALACE_FILES fallback).
-- `audit_palace_window_geometry` (188-254) — Inspect ONLY the PalaceWindow Qt widget hierarchy for layout health and clipped text.
-- `capture_palace_window_snapshot` (257-285) — Grab ONLY the PalaceWindow widget buffer (`window.grab()`) and run the geometry audit.
-- `capture_offscreen_palace_snapshot` (288-323) — Render an isolated PalaceWindow instance and capture its widget snapshot + geometry audit.
-- `_iter_editable_py_files` (326-345) — Return `(abs_path, rel_posix)` for all Python source files inside `base_dir` (excluding caches/envs/data).
-- `ensure_staging_initialized` (348-360) — Populate `C:\Palace_Idle_Sandbox\staging` from `C:\Palace_Live` if needed.
-- `sync_live_to_staging` (363-371) — Copy all current live `.py` files (including `streaming/*.py`) into `C:\Palace_Idle_Sandbox\staging`.
+- `normalize_editable_relpath` (133-160) — Normalize a user/AI-supplied filename or path to a safe relative path inside Palace.
+- `is_safe_sandbox_relpath` (168-182) — Return True if raw normalizes to a safe code/config path contained inside STAGING_DIR.
+- `get_editable_palace_files` (185-189) — Dynamically enumerate all editable Palace files inside LIVE_DIR (or EDITABLE_PALACE_FILES fallback).
+- `audit_palace_window_geometry` (195-261) — Inspect ONLY the PalaceWindow Qt widget hierarchy for layout health and clipped text.
+- `capture_palace_window_snapshot` (264-292) — Grab ONLY the PalaceWindow widget buffer (`window.grab()`) and run the geometry audit.
+- `capture_offscreen_palace_snapshot` (295-330) — Render an isolated PalaceWindow instance and capture its widget snapshot + geometry audit.
+- `_iter_editable_py_files` (333-352) — Return `(abs_path, rel_posix)` for all Python source files inside `base_dir` (excluding caches/envs/data).
+- `_sync_editable_doc_files` (355-364) — Copy allowlisted non-Python doc files (such as USER_GUIDE.md) from src_dir to dst_dir.
+- `ensure_staging_initialized` (367-380) — Populate `C:\Palace_Idle_Sandbox\staging` from `C:\Palace_Live` if needed.
 
 **Top dependencies:** `PySide6.QtWidgets`, `__future__`, `ast`, `datetime`, `hashlib`, `json`, `os`, `palace_config` (+12 more)
 
@@ -639,7 +758,7 @@ Fairybread Code Promotion Tool — Sandbox to Master & Git Pipeline.
 
 **Top dependencies:** `__future__`, `argparse`, `datetime`, `difflib`, `filecmp`, `os`, `pathlib`, `py_compile` (+4 more)
 
-### `palace_release_sync.py` — 362 lines
+### `palace_release_sync.py` — 365 lines
 
 Fairybread End-of-Day & Major Update Master Release Sync Pipeline (`palace_release_sync.py`).
 
@@ -649,13 +768,13 @@ Fairybread End-of-Day & Major Update Master Release Sync Pipeline (`palace_relea
 - `update_all_version_references` (78-178)
 - `sync_local_directories` (181-221)
 - `build_installers_and_sync_verify_html` (224-253)
-- `commit_and_push_git` (256-284)
-- `publish_github_release` (287-318)
-- `main` (321-358)
+- `commit_and_push_git` (256-287)
+- `publish_github_release` (290-321)
+- `main` (324-361)
 
 **Top dependencies:** `__future__`, `argparse`, `datetime`, `hashlib`, `pathlib`, `py_compile`, `re`, `shutil` (+2 more)
 
-### `palace_theme.py` — 9043 lines
+### `palace_theme.py` — 9142 lines
 
 Palace Theme, Custom Vector Icons, Markdown Formatter, and AI Drawing/Image Engine.
 
@@ -759,21 +878,21 @@ Soft-coded live runtime policy store for Fairybread.
 
 **Top dependencies:** `__future__`, `collections`, `copy`, `datetime`, `json`, `os`, `palace_ouroboros`, `pathlib` (+4 more)
 
-### `search_service.py` — 3021 lines
+### `search_service.py` — 3064 lines
 
 3-Tier Hybrid & Sharded Web Search Engine for Fairybread (Default Light, Moderate /msearch, Deep /deepsearch).
 
 **Key symbols:**
 - `_get_live_palace_py_filenames` (185-199) — Derive known Fairybread .py filenames dynamically from the app directory (cached 15s).
-- `detect_organic_turn_intents` (208-254) — Infer natural-language authorization, Fairybread self-modification intent, and detail preference.
-- `has_explicit_approval_gate` (278-284) — Return True when the user explicitly asks to see findings/plans before any code patch or restart.
-- `is_explicit_advisory_only` (300-310) — Return True only when the user explicitly requests a read-only/advisory audit forbidding implementation.
-- `is_natural_patch_approval` (324-340) — Return True for multi-sentence imperative approvals of a prior plan (e.g. 'Proceed with this update...').
-- `has_palace_modification_topic` (343-352) — Return True when the prompt describes changing Fairybread/Palace UI or code behavior.
-- `is_terse_patch_confirmation` (355-367) — Return True only when the entire user message is an unconditional approval of a pending proposal.
-- `parse_turn_commands` (371-482) — Parse inline slash switches (/autopatch, /code, /tangent, /fullrender, /search, /searchm, /searchd)
-- `parse_search_command` (485-534) — Return (resolved_depth, cleaned_question) where resolved_depth is 'none', 'light', 'moderate', or 'deep'.
-- `class WebSearchHit` (538-544)
+- `detect_organic_turn_intents` (208-271) — Infer natural-language authorization, Fairybread self-modification intent, and detail preference.
+- `has_explicit_approval_gate` (295-307) — Return True when the user explicitly asks to see findings/plans before any code patch or restart.
+- `is_explicit_advisory_only` (323-339) — Return True only when the user explicitly requests a read-only/advisory audit forbidding implementation.
+- `is_natural_patch_approval` (353-369) — Return True for multi-sentence imperative approvals of a prior plan (e.g. 'Proceed with this update...').
+- `has_palace_modification_topic` (372-381) — Return True when the prompt describes changing Fairybread/Palace UI or code behavior.
+- `is_terse_patch_confirmation` (384-396) — Return True only when the entire user message is an unconditional approval of a pending proposal.
+- `parse_turn_commands` (400-525) — Parse inline slash switches (/autopatch, /code, /tangent, /fullrender, /search, /searchm, /searchd)
+- `parse_search_command` (528-577) — Return (resolved_depth, cleaned_question) where resolved_depth is 'none', 'light', 'moderate', or 'deep'.
+- `class WebSearchHit` (581-587)
 
 **Top dependencies:** `PIL`, `PySide6.QtCore`, `PySide6.QtGui`, `__future__`, `concurrent.futures`, `credential_store`, `dataclasses`, `datetime` (+15 more)
 
@@ -795,21 +914,21 @@ DPAPI-Backed App & Service API Connectors (Jellyfin, TMDB, Plex, Home Assistant,
 
 **Top dependencies:** `PySide6.QtCore`, `PySide6.QtWidgets`, `__future__`, `credential_store`, `datetime`, `json`, `palace_config`, `pathlib` (+8 more)
 
-### `session_store.py` — 617 lines
+### `session_store.py` — 683 lines
 
 Named local conversations and logical projects, independent of UI and permanent memory.
 
 **Key symbols:**
 - `_get_index_path_lock` (15-25)
-- `class SessionStore` (28-617)
-- `SessionStore.__init__` (29-58)
-- `SessionStore._is_hex32` (61-62)
-- `SessionStore._validate` (64-106)
-- `SessionStore.projects` (109-110)
-- `SessionStore.selected_project` (113-114)
-- `SessionStore.sessions` (117-118)
-- `SessionStore.selected` (121-122)
-- `SessionStore.sessions_for_project` (124-131)
+- `class SessionStore` (28-683)
+- `SessionStore.__init__` (29-61)
+- `SessionStore._recover_corrupt_index` (63-104) — Back up a damaged conversation index and rebuild from sessions files.
+- `SessionStore._is_hex32` (107-108)
+- `SessionStore._validate` (110-159)
+- `SessionStore.projects` (162-163)
+- `SessionStore.selected_project` (166-167)
+- `SessionStore.sessions` (170-171)
+- `SessionStore.selected` (174-175)
 
 **Top dependencies:** `context_service`, `json`, `os`, `palace_config`, `pathlib`, `threading`, `time`, `uuid`
 
@@ -1056,7 +1175,7 @@ Live streaming telemetry, route health rows, and operator controls.
 
 **Top dependencies:** `PySide6.QtCore`, `__future__`, `collections.abc`, `dataclasses`, `enum`, `importlib`, `inspect`, `math` (+4 more)
 
-### `synthesizer.py` — 813 lines
+### `synthesizer.py` — 814 lines
 
 **Key symbols:**
 - `_strip_raw_tool_markup` (47-54) — Remove raw DSML and XML tool-call markup from model output.
@@ -1238,7 +1357,7 @@ Live streaming telemetry, route health rows, and operator controls.
 
 **Top dependencies:** `palace_cli`, `types`, `unittest.mock`
 
-### `test_palace_gui.py` — 4013 lines
+### `test_palace_gui.py` — 4017 lines
 
 **Key symbols:**
 - `class Provider` (24-34)

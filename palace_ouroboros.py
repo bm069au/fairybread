@@ -109,6 +109,13 @@ EDITABLE_PALACE_FILES: frozenset[str] = frozenset({
     "catalog_sync.py",
     "automations_service.py",
     "mcp_client.py",
+    "atlas_service.py",
+    "runtime_policy.py",
+    "waiting_jobs.py",
+    "license_service.py",
+    "USER_GUIDE.md",
+    "README.md",
+    "FAIRYBREAD.md",
     "streaming/attempt.py",
     "streaming/capability_matrix.py",
     "streaming/continuation.py",
@@ -345,6 +352,18 @@ def _iter_editable_py_files(base_dir: Path) -> list[tuple[Path, str]]:
     return out
 
 
+def _sync_editable_doc_files(src_dir: Path, dst_dir: Path) -> None:
+    """Copy allowlisted non-Python doc files (such as USER_GUIDE.md) from src_dir to dst_dir."""
+    for fname in EDITABLE_PALACE_FILES:
+        if fname.lower().endswith(".py"):
+            continue
+        src_f = src_dir / fname
+        if src_f.is_file():
+            dst_f = dst_dir / fname
+            dst_f.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_f, dst_f)
+
+
 def ensure_staging_initialized() -> Path:
     r"""Populate `C:\Palace_Idle_Sandbox\staging` from `C:\Palace_Live` if needed."""
     STAGING_DIR.mkdir(parents=True, exist_ok=True)
@@ -354,6 +373,7 @@ def ensure_staging_initialized() -> Path:
         if not dst.exists() or item.stat().st_mtime > dst.stat().st_mtime + 0.5:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, dst)
+    _sync_editable_doc_files(src_dir, STAGING_DIR)
     cfg = src_dir / "palace_config.json"
     if cfg.exists() and not (STAGING_DIR / "palace_config.json").exists():
         shutil.copy2(cfg, STAGING_DIR / "palace_config.json")
@@ -361,13 +381,14 @@ def ensure_staging_initialized() -> Path:
 
 
 def sync_live_to_staging() -> Path:
-    r"""Copy all current live `.py` files (including `streaming/*.py`) into `C:\Palace_Idle_Sandbox\staging`."""
+    r"""Copy all current live `.py` and allowlisted doc files into `C:\Palace_Idle_Sandbox\staging`."""
     STAGING_DIR.mkdir(parents=True, exist_ok=True)
     src_dir = LIVE_DIR if LIVE_DIR.exists() else SOURCE_REPO_DIR
     for item, rel in _iter_editable_py_files(src_dir):
         dst = STAGING_DIR / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(item, dst)
+    _sync_editable_doc_files(src_dir, STAGING_DIR)
     return STAGING_DIR
 
 
@@ -412,6 +433,329 @@ def _reindent_snippet(snippet: str, delta: int) -> str:
     return "\n".join(out_lines) + trailing_nl
 
 
+def find_unbound_local_reads(mod_tree: Any) -> set[tuple[str, str]]:
+    """Static AST forward dataflow scan for guaranteed local-variable UnboundLocalError reads.
+
+    Returns a set of `(qualified_function_name, variable_name)` pairs where a local variable
+    is read before any execution path from function entry could possibly have bound it.
+    """
+    import ast as _ast
+
+    findings: set[tuple[str, str]] = set()
+    if mod_tree is None:
+        return findings
+
+    def _collect_target_names(node: Any, out: set[str]) -> None:
+        if node is None:
+            return
+        if isinstance(node, _ast.Name):
+            out.add(node.id)
+        elif isinstance(node, (_ast.Tuple, _ast.List)):
+            for elt in node.elts:
+                _collect_target_names(elt, out)
+        elif isinstance(node, _ast.Starred):
+            _collect_target_names(node.value, out)
+
+    def _collect_fn_direct_locals(fn_node: Any) -> tuple[set[str], set[str]]:
+        bound_anywhere: set[str] = set()
+        nonlocal_or_global: set[str] = set()
+
+        def _scan(node: Any) -> None:
+            if node is None:
+                return
+            if isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+                bound_anywhere.add(node.name)
+                return
+            if isinstance(node, _ast.Lambda):
+                return
+            if isinstance(node, (_ast.Global, _ast.Nonlocal)):
+                nonlocal_or_global.update(node.names)
+                return
+            if isinstance(node, _ast.Assign):
+                for t in node.targets:
+                    _collect_target_names(t, bound_anywhere)
+                _scan(node.value)
+                return
+            if isinstance(node, _ast.AnnAssign):
+                _collect_target_names(node.target, bound_anywhere)
+                _scan(node.value)
+                return
+            if isinstance(node, _ast.AugAssign):
+                _collect_target_names(node.target, bound_anywhere)
+                _scan(node.value)
+                return
+            if isinstance(node, (_ast.For, _ast.AsyncFor)):
+                _collect_target_names(node.target, bound_anywhere)
+                _scan(node.iter)
+                for s in node.body:
+                    _scan(s)
+                for s in node.orelse:
+                    _scan(s)
+                return
+            if isinstance(node, (_ast.With, _ast.AsyncWith)):
+                for item in node.items:
+                    _scan(item.context_expr)
+                    _collect_target_names(item.optional_vars, bound_anywhere)
+                for s in node.body:
+                    _scan(s)
+                return
+            if isinstance(node, _ast.ExceptHandler):
+                if node.name:
+                    bound_anywhere.add(node.name)
+                for s in node.body:
+                    _scan(s)
+                return
+            if isinstance(node, _ast.Import):
+                for alias in node.names:
+                    bound_anywhere.add(alias.asname or alias.name.split(".")[0])
+                return
+            if isinstance(node, _ast.ImportFrom):
+                for alias in node.names:
+                    if alias.name != "*":
+                        bound_anywhere.add(alias.asname or alias.name)
+                return
+            if isinstance(node, _ast.Delete):
+                for t in node.targets:
+                    _collect_target_names(t, bound_anywhere)
+                return
+            if isinstance(node, _ast.NamedExpr):
+                _collect_target_names(node.target, bound_anywhere)
+                _scan(node.value)
+                return
+            if hasattr(_ast, "MatchAs") and isinstance(node, _ast.MatchAs):
+                if node.name:
+                    bound_anywhere.add(node.name)
+            if hasattr(_ast, "MatchStar") and isinstance(node, _ast.MatchStar):
+                if node.name:
+                    bound_anywhere.add(node.name)
+            if hasattr(_ast, "MatchMapping") and isinstance(node, _ast.MatchMapping):
+                if node.rest:
+                    bound_anywhere.add(node.rest)
+            if isinstance(node, (_ast.ListComp, _ast.SetComp, _ast.DictComp, _ast.GeneratorExp)):
+                # Only walrus targets inside comprehensions bind in enclosing function scope
+                for sub in _ast.walk(node):
+                    if isinstance(sub, _ast.NamedExpr):
+                        _collect_target_names(sub.target, bound_anywhere)
+                return
+            for child in _ast.iter_child_nodes(node):
+                _scan(child)
+
+        for st in fn_node.body:
+            _scan(st)
+        return bound_anywhere, nonlocal_or_global
+
+    def _analyze_fn(fn_node: Any, qual_name: str) -> None:
+        bound_anywhere, nonloc = _collect_fn_direct_locals(fn_node)
+        param_names: set[str] = {
+            a.arg
+            for a in (
+                list(getattr(fn_node.args, "posonlyargs", []))
+                + list(getattr(fn_node.args, "args", []))
+                + list(getattr(fn_node.args, "kwonlyargs", []))
+            )
+        }
+        if fn_node.args.vararg:
+            param_names.add(fn_node.args.vararg.arg)
+        if fn_node.args.kwarg:
+            param_names.add(fn_node.args.kwarg.arg)
+        fn_locals = (bound_anywhere - nonloc) | param_names
+
+        def _check_target_exprs(target: Any, bound: set[str]) -> set[str]:
+            if target is None:
+                return bound
+            if isinstance(target, _ast.Name):
+                return bound
+            if isinstance(target, _ast.Attribute):
+                return _check_expr(target.value, bound)
+            if isinstance(target, _ast.Subscript):
+                bound = _check_expr(target.value, bound)
+                return _check_expr(target.slice, bound)
+            if isinstance(target, (_ast.Tuple, _ast.List)):
+                for elt in target.elts:
+                    bound = _check_target_exprs(elt, bound)
+                return bound
+            if isinstance(target, _ast.Starred):
+                return _check_target_exprs(target.value, bound)
+            return bound
+
+        def _check_expr(expr: Any, bound: set[str], comp_locals: set[str] | None = None) -> set[str]:
+            if expr is None:
+                return bound
+            cl = comp_locals or set()
+            if isinstance(expr, _ast.Name):
+                if isinstance(expr.ctx, _ast.Load):
+                    if expr.id in fn_locals and expr.id not in bound and expr.id not in cl:
+                        findings.add((qual_name, expr.id))
+                return bound
+            if isinstance(expr, _ast.Lambda):
+                for d in list(expr.args.defaults or []) + [x for x in (expr.args.kw_defaults or []) if x is not None]:
+                    bound = _check_expr(d, bound, cl)
+                return bound
+            if isinstance(expr, _ast.NamedExpr):
+                bound = _check_expr(expr.value, bound, cl)
+                new_b = set(bound)
+                _collect_target_names(expr.target, new_b)
+                return new_b
+            if isinstance(expr, (_ast.ListComp, _ast.SetComp, _ast.DictComp, _ast.GeneratorExp)):
+                inner_cl = set(cl)
+                for idx_g, gen in enumerate(expr.generators):
+                    bound = _check_expr(gen.iter, bound, cl if idx_g == 0 else inner_cl)
+                    _collect_target_names(gen.target, inner_cl)
+                    for if_clause in gen.ifs:
+                        bound = _check_expr(if_clause, bound, inner_cl)
+                if isinstance(expr, _ast.DictComp):
+                    bound = _check_expr(expr.key, bound, inner_cl)
+                    bound = _check_expr(expr.value, bound, inner_cl)
+                else:
+                    bound = _check_expr(expr.elt, bound, inner_cl)
+                return bound
+            if isinstance(expr, _ast.IfExp):
+                bound = _check_expr(expr.test, bound, cl)
+                b1 = _check_expr(expr.body, set(bound), cl)
+                b2 = _check_expr(expr.orelse, set(bound), cl)
+                return b1 | b2
+            if isinstance(expr, _ast.BoolOp):
+                cur = set(bound)
+                for val in expr.values:
+                    cur = _check_expr(val, cur, cl)
+                return cur
+            for child in _ast.iter_child_nodes(expr):
+                bound = _check_expr(child, bound, cl)
+            return bound
+
+        def _walk_stmts(stmts: list[Any], bound: set[str]) -> set[str]:
+            cur = set(bound)
+            for st in stmts:
+                if isinstance(st, _ast.Assign):
+                    cur = _check_expr(st.value, cur)
+                    for t in st.targets:
+                        cur = _check_target_exprs(t, cur)
+                    for t in st.targets:
+                        _collect_target_names(t, cur)
+                elif isinstance(st, _ast.AugAssign):
+                    if isinstance(st.target, _ast.Name):
+                        if st.target.id in fn_locals and st.target.id not in cur:
+                            findings.add((qual_name, st.target.id))
+                    else:
+                        cur = _check_target_exprs(st.target, cur)
+                    cur = _check_expr(st.value, cur)
+                    _collect_target_names(st.target, cur)
+                elif isinstance(st, _ast.AnnAssign):
+                    cur = _check_target_exprs(st.target, cur)
+                    if st.value is not None:
+                        cur = _check_expr(st.value, cur)
+                        _collect_target_names(st.target, cur)
+                elif isinstance(st, _ast.If):
+                    cur = _check_expr(st.test, cur)
+                    b1 = _walk_stmts(st.body, set(cur))
+                    b2 = _walk_stmts(st.orelse, set(cur))
+                    cur = b1 | b2
+                elif isinstance(st, (_ast.For, _ast.AsyncFor)):
+                    cur = _check_expr(st.iter, cur)
+                    cur = _check_target_exprs(st.target, cur)
+                    loop_b = set(cur)
+                    _collect_target_names(st.target, loop_b)
+                    b_body = _walk_stmts(st.body, loop_b)
+                    b_else = _walk_stmts(st.orelse, set(cur))
+                    cur = cur | b_body | b_else
+                elif isinstance(st, _ast.While):
+                    cur = _check_expr(st.test, cur)
+                    b_body = _walk_stmts(st.body, set(cur))
+                    b_else = _walk_stmts(st.orelse, set(cur))
+                    cur = cur | b_body | b_else
+                elif isinstance(st, (_ast.With, _ast.AsyncWith)):
+                    w_b = set(cur)
+                    for item in st.items:
+                        w_b = _check_expr(item.context_expr, w_b)
+                        if item.optional_vars is not None:
+                            w_b = _check_target_exprs(item.optional_vars, w_b)
+                            _collect_target_names(item.optional_vars, w_b)
+                    cur = _walk_stmts(st.body, w_b)
+                elif isinstance(st, _ast.Try) or (hasattr(_ast, "TryStar") and isinstance(st, _ast.TryStar)):
+                    b_try = _walk_stmts(st.body, set(cur))
+                    merged = set(cur) | b_try
+                    for h in st.handlers:
+                        if h.type is not None:
+                            merged = _check_expr(h.type, merged)
+                        h_in = set(merged)
+                        if h.name:
+                            h_in.add(h.name)
+                        merged |= _walk_stmts(h.body, h_in)
+                    if st.orelse:
+                        merged |= _walk_stmts(st.orelse, set(b_try))
+                    if st.finalbody:
+                        merged = _walk_stmts(st.finalbody, merged)
+                    cur = merged
+                elif isinstance(st, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                    for dec in st.decorator_list:
+                        cur = _check_expr(dec, cur)
+                    for d in list(st.args.defaults or []) + [x for x in (st.args.kw_defaults or []) if x is not None]:
+                        cur = _check_expr(d, cur)
+                    cur.add(st.name)
+                    _analyze_fn(st, f"{qual_name}.{st.name}")
+                elif isinstance(st, _ast.ClassDef):
+                    for dec in st.decorator_list:
+                        cur = _check_expr(dec, cur)
+                    for base in st.bases:
+                        cur = _check_expr(base, cur)
+                    for kw in st.keywords:
+                        cur = _check_expr(kw.value, cur)
+                    cur.add(st.name)
+                    _walk_class(st, f"{qual_name}.{st.name}")
+                elif isinstance(st, _ast.Import):
+                    for alias in st.names:
+                        cur.add(alias.asname or alias.name.split(".")[0])
+                elif isinstance(st, _ast.ImportFrom):
+                    for alias in st.names:
+                        if alias.name != "*":
+                            cur.add(alias.asname or alias.name)
+                elif isinstance(st, _ast.Delete):
+                    for t in st.targets:
+                        if isinstance(t, _ast.Name):
+                            if t.id in fn_locals and t.id not in cur:
+                                findings.add((qual_name, t.id))
+                        else:
+                            cur = _check_target_exprs(t, cur)
+                elif hasattr(_ast, "Match") and isinstance(st, _ast.Match):
+                    cur = _check_expr(st.subject, cur)
+                    m_out = set(cur)
+                    for case in st.cases:
+                        c_in = set(cur)
+                        for sub in _ast.walk(case.pattern):
+                            if hasattr(_ast, "MatchAs") and isinstance(sub, _ast.MatchAs) and sub.name:
+                                c_in.add(sub.name)
+                            elif hasattr(_ast, "MatchStar") and isinstance(sub, _ast.MatchStar) and sub.name:
+                                c_in.add(sub.name)
+                            elif hasattr(_ast, "MatchMapping") and isinstance(sub, _ast.MatchMapping) and sub.rest:
+                                c_in.add(sub.rest)
+                        if case.guard is not None:
+                            c_in = _check_expr(case.guard, c_in)
+                        m_out |= _walk_stmts(case.body, c_in)
+                    cur = m_out
+                elif isinstance(st, (_ast.Global, _ast.Nonlocal, _ast.Pass, _ast.Break, _ast.Continue)):
+                    pass
+                else:
+                    cur = _check_expr(st, cur)
+            return cur
+
+        _walk_stmts(fn_node.body, set(param_names) | {"__class__"})
+
+    def _walk_class(cls_node: Any, prefix: str) -> None:
+        for item in cls_node.body:
+            if isinstance(item, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+                _analyze_fn(item, f"{prefix}.{item.name}")
+            elif isinstance(item, _ast.ClassDef):
+                _walk_class(item, f"{prefix}.{item.name}")
+
+    for top in getattr(mod_tree, "body", []):
+        if isinstance(top, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+            _analyze_fn(top, top.name)
+        elif isinstance(top, _ast.ClassDef):
+            _walk_class(top, top.name)
+
+    return findings
+
+
 def stage_palace_write_file(
     filename: str,
     content: str,
@@ -451,7 +795,15 @@ def stage_palace_write_file(
     if clean_name.lower().endswith(".py"):
         try:
             py_compile.compile(str(staged_file), doraise=True)
-            _ast.parse(norm_content, filename=clean_name)
+            parsed_new = _ast.parse(norm_content, filename=clean_name)
+            prev_unbound = find_unbound_local_reads(_ast.parse(prev_text, filename=clean_name)) if (existed_before and prev_text) else set()
+            curr_unbound = find_unbound_local_reads(parsed_new)
+            new_unbound = sorted(curr_unbound - prev_unbound)
+            if new_unbound:
+                raise ValueError(
+                    "Local variable(s) read before assignment (UnboundLocalError): "
+                    + ", ".join(f"{fn}(): `{var}`" for fn, var in new_unbound[:6])
+                )
         except Exception as exc:
             if existed_before and prev_text is not None:
                 staged_file.write_text(prev_text, encoding="utf-8")
@@ -684,6 +1036,8 @@ def stage_palace_replace(
         return mapping
 
     def _verify_staged(candidate_repl: str) -> tuple[bool, str]:
+        if not clean_name.lower().endswith(".py"):
+            return True, ""
         py_compile.compile(str(staged_file), doraise=True)
         # Per-class AST verification: any newly added `self._method` call, `.connect(self._method, ...)`,
         # or `on_*=self._method` callback must be defined on that same class (or a local base class).
@@ -755,6 +1109,16 @@ def stage_palace_replace(
                     False,
                     f"AST Module Helper Resolution Error in '{clean_name}' (reverted automatically): Patch calls undefined helper function(s) "
                     f"{', '.join(m + '()' for m in missing_mod_helpers)}. Define the helper function(s) in the same patch!",
+                )
+
+            prev_unbound = find_unbound_local_reads(prev_tree) if prev_tree is not None else set()
+            curr_unbound = find_unbound_local_reads(tree)
+            new_unbound = sorted(curr_unbound - prev_unbound)
+            if new_unbound:
+                return (
+                    False,
+                    f"AST Variable-Order Error in '{clean_name}' (reverted automatically): Local variable(s) referenced before assignment (guaranteed UnboundLocalError): "
+                    f"{', '.join(f'{fn}(): `{var}`' for fn, var in new_unbound[:6])}. Define or initialize them before their first read!",
                 )
         return True, f"Staged edit to '{clean_name}' by {author} compiled cleanly."
 
@@ -857,6 +1221,7 @@ def backup_live_to_last_known_good() -> Path:
         dst = LAST_KNOWN_GOOD_DIR / rel_name
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(py_file, dst)
+    _sync_editable_doc_files(src_dir, LAST_KNOWN_GOOD_DIR)
     return LAST_KNOWN_GOOD_DIR
 
 

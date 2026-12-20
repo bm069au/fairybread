@@ -41,8 +41,11 @@ class SessionStore:
         self.index_path = self.root / 'conversations.json'
         with _get_index_path_lock(self.index_path):
             if self.index_path.exists():
-                self.data = json.loads(self.index_path.read_text(encoding='utf-8-sig'))
-                self._validate()
+                try:
+                    self.data = json.loads(self.index_path.read_text(encoding='utf-8-sig'))
+                    self._validate()
+                except (json.JSONDecodeError, OSError, UnicodeDecodeError, ValueError):
+                    self._recover_corrupt_index()
             else:
                 self.data = {
                     'selected': None,
@@ -56,6 +59,49 @@ class SessionStore:
                 else:
                     self._add()
                 self.save()
+
+    def _recover_corrupt_index(self):
+        """Back up a damaged conversation index and rebuild from sessions files."""
+        stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns()}"
+        backup_path = self.index_path.with_name(f'{self.index_path.name}.corrupt-{stamp}')
+        try:
+            self.index_path.replace(backup_path)
+        except OSError:
+            try:
+                backup_path.write_bytes(self.index_path.read_bytes())
+            except OSError:
+                pass
+
+        self.data = {
+            'selected': None,
+            'selected_project': None,
+            'projects': [],
+            'sessions': [],
+        }
+        sessions_dir = self.root / 'sessions'
+        if sessions_dir.is_dir():
+            for session_path in sorted(sessions_dir.glob('*.jsonl')):
+                session_id = session_path.stem
+                if not self._is_hex32(session_id):
+                    continue
+                self.data['sessions'].append({
+                    'id': session_id,
+                    'title': 'Recovered conversation',
+                    'project_id': None,
+                })
+        if self.data['sessions']:
+            self.data['selected'] = self.data['sessions'][0]['id']
+        elif (self.root / 'session_context.jsonl').exists():
+            self.data['sessions'].append({
+                'id': 'legacy',
+                'title': 'Earlier Palace conversation',
+                'project_id': None,
+            })
+            self.data['selected'] = 'legacy'
+        else:
+            self._add()
+        self._validate()
+        self.save()
 
     @staticmethod
     def _is_hex32(value: str) -> bool:
@@ -98,6 +144,13 @@ class SessionStore:
                 raise ValueError('Invalid conversation identifier.')
             if not isinstance(item.get('title'), str) or key in ids:
                 raise ValueError('Invalid conversation title or duplicate identifier.')
+            _session_title = item.get('title', '')
+            _session_title_low = _session_title.strip().lower()
+            if (
+                _session_title_low.startswith('/code [post-reboot continuation')
+                or _session_title_low.startswith('[post-reboot continuation')
+            ):
+                item['title'] = '⚡ Post-Reboot Recovery Check'
             pid = item.get('project_id')
             if pid is not None and pid not in project_ids:
                 raise ValueError('Conversation references an unknown project.')
@@ -400,9 +453,22 @@ class SessionStore:
             return ''
 
     def rename_from_question(self, key, question):
+        q_raw = str(question or '')
+        if '[post-reboot continuation' in q_raw.lower():
+            marker = 'for user request: "'
+            idx = q_raw.lower().find(marker)
+            extracted = ''
+            if idx != -1:
+                start = idx + len(marker)
+                end = q_raw.find('"', start)
+                if end != -1:
+                    extracted = q_raw[start:end].strip()
+            if not extracted or '[post-reboot continuation' in extracted.lower():
+                return
+            question = extracted
         for item in self.sessions:
             if item['id'] == key and item['title'] == 'New conversation':
-                item['title'] = ' '.join(question.split())[:65] or 'Conversation'
+                item['title'] = ' '.join(str(question or '').split())[:65] or 'Conversation'
                 self.save()
                 break
 

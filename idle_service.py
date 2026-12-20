@@ -109,8 +109,20 @@ def _extract_tool_call_fields(match: re.Match, *, default_span: int = 220) -> tu
     t_name = (match.group("name") or "").strip().lower()
     raw_attrs_str = (match.group("attrs") or "").strip()
     attrs = _parse_idle_tag_attrs(raw_attrs_str)
-    t_file = (attrs.get("file") or attrs.get("path") or attrs.get("key") or "").strip()
-    t_query = (attrs.get("query") or attrs.get("symbol") or attrs.get("version") or attrs.get("notes") or attrs.get("value") or attrs.get("name") or attrs.get("flow") or "").strip()
+    t_file = (attrs.get("file") or attrs.get("path") or attrs.get("key") or attrs.get("from") or "").strip()
+    t_query = (
+        attrs.get("query")
+        or attrs.get("pattern")
+        or attrs.get("regex")
+        or attrs.get("to")
+        or attrs.get("symbol")
+        or attrs.get("version")
+        or attrs.get("notes")
+        or attrs.get("value")
+        or attrs.get("name")
+        or attrs.get("flow")
+        or ""
+    ).strip()
     if not t_query and raw_attrs_str and ("{" in raw_attrs_str or "}" in raw_attrs_str):
         t_query = raw_attrs_str
     try:
@@ -118,7 +130,8 @@ def _extract_tool_call_fields(match: re.Match, *, default_span: int = 220) -> tu
     except (TypeError, ValueError):
         t_start = 1
     try:
-        t_end = max(t_start, int(attrs.get("end") or (t_start + default_span)))
+        raw_end = attrs.get("end") or attrs.get("lines")
+        t_end = max(t_start, int(raw_end) if raw_end is not None else (t_start + default_span))
     except (TypeError, ValueError):
         t_end = t_start + default_span
     return t_name, t_file, t_query, t_start, t_end
@@ -551,6 +564,199 @@ def execute_sandbox_tool(
         if not hits:
             return f"No matches for '{query_arg}'.{_PALACE_MIRROR_HINT}"
         return "\n".join(hits) + ("\n\n" + "\n\n".join(context_blocks) if context_blocks else "")
+    if name in {"search_source_regex", "regex_source", "grep_regex"}:
+        pat_raw = (query_arg or "").strip()
+        if not pat_raw:
+            return 'Provide pattern="<regex>" (or query="<regex>") to search_source_regex.'
+        try:
+            rx = re.compile(pat_raw, re.IGNORECASE)
+        except re.error as exc:
+            return f"Invalid regex '{pat_raw}': {exc}"
+        hits_rx: list[str] = []
+        ctx_rx: list[str] = []
+        only_file = _resolve_mirror_relpath(file_arg).lower() if (file_arg or "").strip() else ""
+        try:
+            py_cands: list[tuple[Path, str]] = [
+                (p, p.name) for p in sorted(mirror_dir.iterdir())
+                if p.is_file() and p.suffix.lower() == ".py"
+            ]
+            s_dir = mirror_dir / "streaming"
+            if s_dir.is_dir():
+                py_cands.extend((p, f"streaming/{p.name}") for p in sorted(s_dir.glob("*.py")) if p.is_file())
+            for p, rel_disp in py_cands:
+                if only_file and rel_disp.lower() != only_file and p.name.lower() != only_file:
+                    continue
+                f_lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+                for idx, line in enumerate(f_lines, 1):
+                    if rx.search(line):
+                        hits_rx.append(f"{rel_disp}:{idx}: {line.strip()[:130]}")
+                        if len(ctx_rx) < 6:
+                            c_s = max(1, idx - 8)
+                            c_e = min(len(f_lines), idx + 28)
+                            win_txt = "\n".join(f"{ln_i}: {f_lines[ln_i - 1]}" for ln_i in range(c_s, c_e + 1))
+                            ctx_rx.append(f"--- [{rel_disp} lines {c_s}-{c_e} around regex match at line {idx}] ---\n{win_txt}")
+                        if len(hits_rx) >= 35:
+                            break
+                if len(hits_rx) >= 35:
+                    break
+        except OSError:
+            pass
+        if not hits_rx:
+            return f"No regex matches for /{pat_raw}/i."
+        return "\n".join(hits_rx) + ("\n\n" + "\n\n".join(ctx_rx) if ctx_rx else "")
+    if name in {"read_runtime_logs", "runtime_logs", "inspect_logs"}:
+        from datetime import datetime as _log_dt
+        tail_n = min(200, max(15, end_line if end_line != 221 else 80))
+        flt = (query_arg or "").strip().lower()
+        sections_log: list[str] = []
+        local_app = Path(os.environ.get("LOCALAPPDATA") or str(Path.home()))
+        err_log = local_app / "Fairybread" / "runtime_errors.log"
+
+        latest_ed_ver = "live"
+        latest_build_dt: _log_dt | None = None
+        gen_log = eff_sandbox / "generation_log.jsonl"
+        gen_lines_raw: list[str] = []
+        if gen_log.is_file():
+            try:
+                gen_lines_raw = [l.strip() for l in gen_log.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()]
+                for gl in reversed(gen_lines_raw):
+                    try:
+                        gd = json.loads(gl)
+                        latest_ed_ver = str(gd.get("version") or "live")
+                        ts_raw = str(gd.get("timestamp", ""))[:19]
+                        if ts_raw:
+                            latest_build_dt = _log_dt.fromisoformat(ts_raw)
+                        break
+                    except Exception:
+                        continue
+            except OSError:
+                pass
+
+        try:
+            from palace_ouroboros import LIVE_DIR as _LOG_LIVE_DIR
+            live_root_p = Path(_LOG_LIVE_DIR)
+        except Exception:
+            live_root_p = Path(__file__).resolve().parent
+        try:
+            max_mtime = max(
+                (p.stat().st_mtime for p in live_root_p.glob("*.py") if p.is_file()),
+                default=0.0,
+            )
+            if max_mtime > 0.0:
+                mtime_dt = _log_dt.fromtimestamp(max_mtime).replace(microsecond=0)
+                if latest_build_dt is None or mtime_dt > latest_build_dt:
+                    latest_build_dt = mtime_dt
+        except OSError:
+            pass
+
+        latest_build_str = latest_build_dt.strftime("%Y-%m-%d %H:%M:%S") if latest_build_dt is not None else "unknown"
+        sections_log.append(f"[CURRENT LIVE BUILD BASELINE: {latest_build_str} ({latest_ed_ver})]")
+
+        if err_log.is_file():
+            try:
+                raw_err_lines = err_log.read_text(encoding="utf-8", errors="replace").splitlines()
+                hdr_re = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]")
+                blocks: list[tuple[_log_dt | None, str]] = []
+                cur_dt: _log_dt | None = None
+                cur_lines: list[str] = []
+                for ln in raw_err_lines:
+                    m_hdr = hdr_re.match(ln)
+                    if m_hdr:
+                        if cur_lines:
+                            blocks.append((cur_dt, "\n".join(cur_lines)))
+                        try:
+                            cur_dt = _log_dt.strptime(m_hdr.group(1), "%Y-%m-%d %H:%M:%S")
+                        except ValueError:
+                            cur_dt = None
+                        cur_lines = [ln]
+                    else:
+                        cur_lines.append(ln)
+                if cur_lines:
+                    blocks.append((cur_dt, "\n".join(cur_lines)))
+
+                if flt:
+                    blocks = [(dt, blk) for dt, blk in blocks if flt in blk.lower()]
+
+                active_blocks: list[str] = []
+                historical_blocks: list[str] = []
+                for dt, blk in blocks:
+                    if latest_build_dt is not None and dt is not None and dt < latest_build_dt:
+                        historical_blocks.append("[HISTORICAL PRE-PATCH] " + blk)
+                    else:
+                        active_blocks.append(blk)
+
+                if active_blocks:
+                    active_body = "\n".join(active_blocks[-tail_n:])[-3500:]
+                else:
+                    active_body = "  NONE — 0 runtime errors recorded on the current live build."
+                sections_log.append(
+                    f"[ACTIVE CURRENT-BUILD RUNTIME ERRORS (At/After {latest_build_str})]:\n{active_body}"
+                )
+
+                if historical_blocks:
+                    hist_body = "\n".join(historical_blocks[-12:])[-2500:]
+                    sections_log.append(
+                        "[HISTORICAL ARCHIVE — STALE ERRORS FROM BEFORE LATEST PATCH/REBOOT "
+                        "(DO NOT REPORT AS ACTIVE BUGS UNLESS PROVEN IN CURRENT LIVE DISK CODE)]:\n"
+                        + hist_body
+                    )
+            except OSError:
+                pass
+        if gen_lines_raw:
+            g_summaries: list[str] = []
+            for gl in gen_lines_raw[-15:]:
+                try:
+                    gd = json.loads(gl)
+                    g_summaries.append(f"  {gd.get('version')} ({str(gd.get('timestamp', ''))[:19]}): {gd.get('summary')}")
+                except Exception:
+                    g_summaries.append("  " + gl[:200])
+            sections_log.append("[Recent Self-Patch Editions (generation_log.jsonl)]:\n" + "\n".join(g_summaries))
+        wd_log = eff_sandbox / "watchdog_last.log"
+        if wd_log.is_file():
+            try:
+                w_txt = wd_log.read_text(encoding="utf-8", errors="replace").strip()
+                if w_txt:
+                    sections_log.append("[watchdog_last.log]:\n" + w_txt[-1800:])
+            except OSError:
+                pass
+        return "\n\n".join(sections_log) if sections_log else "No runtime error or generation logs found."
+    if name in {"diff_edition", "edition_diff"}:
+        import difflib
+        ed_root = eff_sandbox / "editions"
+        if not ed_root.is_dir():
+            return "No saved editions directory available."
+        ed_dirs = sorted([d for d in ed_root.iterdir() if d.is_dir() and d.name.startswith("v")])
+        if not ed_dirs:
+            return "No edition snapshots found."
+        def _pick_ed(spec: str, default_idx: int) -> Path:
+            s = (spec or "").strip().lower()
+            if not s or s in {"latest", "current", "head"}:
+                return ed_dirs[-1]
+            if s in {"previous", "prev"}:
+                return ed_dirs[-2] if len(ed_dirs) >= 2 else ed_dirs[0]
+            if s.isdigit():
+                s = f"v{int(s):04d}"
+            for d in ed_dirs:
+                if d.name.lower() == s:
+                    return d
+            return ed_dirs[max(0, min(len(ed_dirs) - 1, default_idx))]
+        d_from = _pick_ed(file_arg or "previous", len(ed_dirs) - 2)
+        d_to = _pick_ed(query_arg or "latest", len(ed_dirs) - 1)
+        diff_chunks: list[str] = []
+        for f_to in sorted(d_to.glob("*.py")):
+            f_from = d_from / f_to.name
+            if not f_from.is_file():
+                continue
+            b1 = f_from.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            b2 = f_to.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            if b1 == b2:
+                continue
+            ud = "".join(difflib.unified_diff(b1, b2, fromfile=f"{d_from.name}/{f_to.name}", tofile=f"{d_to.name}/{f_to.name}", n=3))
+            if ud:
+                diff_chunks.append(ud[:6000])
+        if not diff_chunks:
+            return f"No .py file differences between {d_from.name} and {d_to.name}."
+        return f"[Edition Diff {d_from.name} -> {d_to.name}]:\n" + "\n".join(diff_chunks)[:18000]
     if name == "run_python_check":
         safe = _resolve_mirror_relpath(file_arg or "palace_gui.py")
         target = mirror_dir / safe
@@ -667,7 +873,6 @@ def execute_sandbox_tool(
             return f"Atlas symbol error: {exc}"
     if name in {"runtime_policy", "get_policy", "policy_lookup"}:
         try:
-            import json
             import runtime_policy
 
             requested = str(query_arg or file_arg or "").strip()
@@ -701,6 +906,14 @@ _READONLY_ON_DEMAND_TOOLS = {
     "list_source_files",
     "search_source_code",
     "grep_source",
+    "search_source_regex",
+    "regex_source",
+    "grep_regex",
+    "read_runtime_logs",
+    "runtime_logs",
+    "inspect_logs",
+    "diff_edition",
+    "edition_diff",
     "list_symbols",
     "read_symbol",
     "read_source_file",
@@ -744,8 +957,28 @@ def execute_all_code_tools_in_text(
 
     total_calls = len(unique_calls)
     per_call_cap = 36_000 if total_calls <= 1 else max(14_000, min(28_000, 56_000 // total_calls))
+    broad_search_names = {
+        "search_source_code",
+        "grep_source",
+        "search_source_regex",
+        "regex_source",
+        "grep_regex",
+    }
+    broad_search_count = 0
+    broad_search_chars = 0
+    skipped_broad_searches = 0
+    broad_search_cap = 16_000
     outputs: list[str] = []
     for idx_m, (t_name, t_file, t_query, t_start, t_end) in enumerate(unique_calls, 1):
+        is_broad_search = t_name.lower() in broad_search_names
+        if is_broad_search:
+            if broad_search_count >= 6:
+                skipped_broad_searches += 1
+                continue
+            broad_search_count += 1
+            if broad_search_chars >= broad_search_cap:
+                skipped_broad_searches += 1
+                continue
         out = execute_sandbox_tool(
             t_name,
             file_arg=t_file,
@@ -754,11 +987,25 @@ def execute_all_code_tools_in_text(
             end_line=t_end,
             sandbox_root=eff_sandbox,
         )
-        if len(out) > per_call_cap:
+        if is_broad_search:
+            remaining = broad_search_cap - broad_search_chars
+            if len(out) > remaining:
+                cut_idx = out.rfind("\n", 0, remaining)
+                if cut_idx < 1:
+                    ws_idx = max(out.rfind(" ", 0, remaining), out.rfind("\t", 0, remaining))
+                    cut_idx = ws_idx if ws_idx >= 1 else remaining
+                out = out[:cut_idx].rstrip()
+            broad_search_chars += len(out)
+        elif len(out) > per_call_cap:
             # Never middle-elide code! Truncate cleanly at a newline boundary at the end with an explicit continuation hint.
             cut_idx = out.rfind("\n", 0, per_call_cap)
             if cut_idx < per_call_cap // 2:
-                cut_idx = per_call_cap
+                whitespace_idx = max(
+                    out.rfind(" ", 0, per_call_cap),
+                    out.rfind("\t", 0, per_call_cap),
+                )
+                best_idx = max(cut_idx, whitespace_idx)
+                cut_idx = best_idx if best_idx >= 1 else per_call_cap
             kept = out[:cut_idx]
             last_ln_match = re.findall(r"(?m)^(\d+):", kept)
             next_start_hint = f" start={int(last_ln_match[-1]) + 1}" if last_ln_match else ""
@@ -768,6 +1015,10 @@ def execute_all_code_tools_in_text(
                 f'call [TOOL: read_source_file file="{t_file or "palace_gui.py"}"{next_start_hint}] for subsequent lines]'
             )
         outputs.append(f"[🛠 Tool #{idx_m}/{total_calls} `{t_name}` ({t_file or t_query}) result]:\n{out}")
+    if skipped_broad_searches:
+        outputs.append(
+            "[NOTICE: Extra broad searches were skipped in favor of targeted read_source_file or read_symbol calls.]"
+        )
     return "\n\n".join(outputs)
 
 
@@ -835,7 +1086,7 @@ def extract_patch_manifest_files(prompt_text: str) -> list[str]:
     )
     found: list[str] = []
     seen: set[str] = set()
-    for m in re.finditer(r'\b([A-Za-z0-9_./\\-]+\.py)\b', text):
+    for m in re.finditer(r'\b([A-Za-z0-9_./\\-]+\.(?:py|md))\b', text):
         prefix_ctx = text[max(0, m.start() - 90) : m.start()]
         if neg_re.search(prefix_ctx):
             continue

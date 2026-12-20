@@ -1189,6 +1189,17 @@ class ChatBrowser(QTextBrowser):
         self._backdrop_pix_cache = None
         self._backdrop_cache_key = None
         super().resizeEvent(event)
+        doc = self.document()
+        vp = self.viewport()
+        if doc is not None and vp is not None and vp.width() > 2:
+            doc.setTextWidth(float(vp.width()))
+            vp.update()
+        p = self.parentWidget()
+        while p is not None:
+            if isinstance(p, ChatSurroundPanel):
+                p.update()
+                break
+            p = p.parentWidget()
 
     def contextMenuEvent(self, event):
         import urllib.parse
@@ -1408,7 +1419,10 @@ class TaskThread(QThread):
             self.succeeded.emit(self.function())
         except Exception as exc:
             append_runtime_error_log("TaskThread", traceback.format_exc() or (str(exc) or type(exc).__name__))
-            self.failed.emit(str(exc) or type(exc).__name__)
+            exc_name = type(exc).__name__
+            exc_txt = str(exc) or exc_name
+            emit_msg = exc_txt if exc_name in exc_txt else f"{exc_name}: {exc_txt}"
+            self.failed.emit(emit_msg)
 
 
 class VoiceCompanionWorker(QThread):
@@ -2490,7 +2504,7 @@ class ManageAIsDialog(QDialog):
             'bg_image_placement': str(init_ui_snap.get('bg_image_placement') or 'chat_sidebar'),
             'bg_washout_percent': int(init_ui_snap.get('bg_washout_percent', 90)),
         }
-        self.setWindowTitle('Options — Fairybread')
+        self.setWindowTitle('Settings — Fairybread')
         _apply_windows_dialog_flags(self, resizable=True)
         self.resize(1040, 720)
         self.setMinimumSize(760, 460)
@@ -2981,9 +2995,9 @@ class ManageAIsDialog(QDialog):
             if active_child_label == active_group_name or any(
                 g == active_group_name and len(ch) == 1 for g, _t, ch in tree_groups
             ):
-                self.setWindowTitle(f'Options — Fairybread — {active_group_name}')
+                self.setWindowTitle(f'Settings — Fairybread — {active_group_name}')
             else:
-                self.setWindowTitle(f'Options — Fairybread — {active_group_name} — {active_child_label}')
+                self.setWindowTitle(f'Settings — Fairybread — {active_group_name} — {active_child_label}')
         finally:
             self.nav_list.blockSignals(False)
             self._nav_rebuilding = False
@@ -3025,9 +3039,9 @@ class ManageAIsDialog(QDialog):
             self._ensure_backup_storage_loaded()
         clean_lbl = raw_item_txt.strip()
         if is_hdr:
-            self.setWindowTitle(f'Options — Fairybread — {g_name}')
+            self.setWindowTitle(f'Settings — Fairybread — {g_name}')
         else:
-            self.setWindowTitle(f'Options — Fairybread — {g_name} — {clean_lbl}')
+            self.setWindowTitle(f'Settings — Fairybread — {g_name} — {clean_lbl}')
 
     def _on_nav_item_clicked(self, item: QTreeWidgetItem | None, _col: int = 0):
         if item is None or getattr(self, '_nav_rebuilding', False):
@@ -3133,6 +3147,7 @@ class ManageAIsDialog(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._voice_dlg_closed = False
         if not getattr(self, '_screen_clamped_once', False):
             self._screen_clamped_once = True
             self._fit_to_available_screen(only_if_overflow=True)
@@ -3260,14 +3275,60 @@ class ManageAIsDialog(QDialog):
             return
         guide_path = get_resource_path('USER_GUIDE.md')
         md_text = guide_path.read_text(encoding='utf-8', errors='replace') if guide_path.exists() else '# Fairybread User Guide'
+        guide_dir = guide_path.parent if guide_path.exists() else Path.cwd()
+
         dlg = QDialog(self)
         _apply_windows_dialog_flags(dlg, resizable=True)
         dlg.setWindowTitle('Fairybread — User Guide & Drawing Instructions')
-        dlg.resize(860, 680)
+        dlg.resize(900, 720)
+        dlg.setMinimumSize(620, 480)
+        dlg.setStyleSheet('background:#0d1117; color:#f0f6fc;')
         v = QVBoxLayout(dlg)
         browser = QTextBrowser(dlg)
         browser.setOpenExternalLinks(True)
         browser.setMarkdown(md_text)
+
+        def _resolve(src):
+            src = src.strip().strip('"')
+            if src.startswith(('http://', 'https://')):
+                return src
+            p = Path(src)
+            if not p.is_absolute():
+                p = guide_dir / src.lstrip('/\\')
+            try:
+                return p.resolve().as_uri()
+            except Exception:
+                return src
+
+        try:
+            html = browser.toHtml()
+
+            def _fix(match):
+                tag = match.group(0)
+                m_src = re.search(r'src="([^"]+)"', tag, re.I)
+                if not m_src:
+                    return tag
+                src = m_src.group(1)
+                url = _resolve(src)
+                size_attr = ''
+                if not url.startswith(('http://', 'https://')):
+                    try:
+                        p = Path(src)
+                        if not p.is_absolute():
+                            p = guide_dir / src.lstrip('/\\')
+                        img = QImage(str(p.resolve()))
+                        if not img.isNull() and img.width() > 380:
+                            new_h = max(1, int(round(img.height() * (380.0 / img.width()))))
+                            size_attr = f' width="380" height="{new_h}"'
+                    except Exception:
+                        pass
+                return f'<a href="{url}"><img src="{url}"{size_attr} /></a>'
+
+            html = re.sub(r'<img[^>]*/?>', _fix, html, flags=re.I)
+            browser.setHtml(html)
+        except Exception:
+            pass
+
         v.addWidget(browser, 1)
         close_btn = QPushButton('Close', dlg)
         close_btn.clicked.connect(dlg.accept)
@@ -3275,7 +3336,11 @@ class ManageAIsDialog(QDialog):
         row.addStretch(1)
         row.addWidget(close_btn)
         v.addLayout(row)
-        dlg.exec()
+        self._user_guide_dialog = dlg
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def _reset_current_page_to_saved(self):
         """Reload saved values from palace_config.json onto the active Options page."""
@@ -6112,14 +6177,14 @@ class ManageAIsDialog(QDialog):
         box2_left = QVBoxLayout()
         box2_left.setSpacing(3)
         self.highlight_spoken_fillers_check = QCheckBox(
-            'Show skipped fillers && noises\nin red strikethrough (Ctrl+Alt+F)',
+            'Show skipped fillers && noises\nas plain text (Ctrl+Alt+F)',
             checked=bool(v_cfg.get('highlight_spoken_fillers', True)),
         )
         self.highlight_spoken_fillers_check.setMinimumWidth(215)
         self.highlight_spoken_fillers_check.setToolTip(
-            'Shows skipped fillers & noises ("ummm", "cough", etc.) in muted red strikethrough above the box and in chat bubbles while stripping them from the AI prompt (Ctrl+Alt+F).'
+            'Shows skipped fillers & noises ("ummm", "cough", etc.) as plain text above the box and in chat bubbles; they remain stripped from the AI prompt (Ctrl+Alt+F).'
         )
-        box2_hint = QLabel('Shown struck-out when ON; always stripped from AI.\nSurround each filler word with "…":')
+        box2_hint = QLabel('Shown as plain text when ON; always stripped from AI.\nSurround each filler word with "…":')
         box2_hint.setObjectName('muted')
         box2_hint.setWordWrap(True)
         box2_left.addWidget(self.highlight_spoken_fillers_check)
@@ -13119,31 +13184,13 @@ class PalaceWindow(QMainWindow):
         layout.setContentsMargins(18, 10, 18, 10)
         layout.setSpacing(6)
 
-        # --- ULTRA-SLIM TOP SESSION STRIP (40px, Zero Crowding) ---
+        # --- LEGACY TOP SESSION STRIP (Hidden — Controls Now Docked in Menu Bar Right Corner) ---
         loaded_frame = QFrame()
         loaded_frame.setObjectName('loadedAIsBar')
+        loaded_frame.hide()
         top_strip = QHBoxLayout(loaded_frame)
-        top_strip.setContentsMargins(12, 5, 12, 5)
-        top_strip.setSpacing(8)
-
-        self.conversation_title = ResponsiveBarLabel('New conversation')
-        self.conversation_title.setStyleSheet('color: #c9d1d9; font-size: 12.5px; font-weight: 600;')
-        top_strip.addWidget(self.conversation_title)
-
-        self.attached_folder_chip = QPushButton()
-        self.attached_folder_chip.setIcon(folder_grey_qicon(True))
-        self.attached_folder_chip.setIconSize(QSize(14, 14))
-        self.attached_folder_chip.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.attached_folder_chip.setToolTip('Change attached Project folder')
-        self.attached_folder_chip.setStyleSheet(
-            'QPushButton { background: #0f2930; color: #06b6d4; border: 1px solid #06b6d4; '
-            'padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }'
-        )
-        self.attached_folder_chip.clicked.connect(self.attach_folder_to_current_project)
-        self.attached_folder_chip.hide()
-        top_strip.addWidget(self.attached_folder_chip)
-
-        top_strip.addStretch()
+        top_strip.setContentsMargins(0, 0, 0, 0)
+        top_strip.setSpacing(0)
 
         profile_caption = QLabel('Mode:')
         profile_caption.setObjectName('loadedAIsLabel')
@@ -13164,66 +13211,6 @@ class PalaceWindow(QMainWindow):
         self.profile_combo.currentTextChanged.connect(self._on_profile_changed)
         self.profile_combo.hide()
         top_strip.addWidget(self.profile_combo)
-
-        self.update_available_btn = QPushButton('⬆ Update Available')
-        self.update_available_btn.setObjectName('updateAvailableButton')
-        self.update_available_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.update_available_btn.setToolTip('A newer version of Fairybread is available — click to install, reset, or recover')
-        self.update_available_btn.setMinimumHeight(28)
-        self.update_available_btn.setMinimumWidth(152)
-        self.update_available_btn.setStyleSheet(
-            'QPushButton { background: #166534; color: #ffffff; border: 1.5px solid #22c55e; '
-            'padding: 4px 14px; border-radius: 7px; font-weight: 800; font-size: 12px; } '
-            'QPushButton:hover { background: #15803d; color: #ffffff; border-color: #4ade80; }'
-        )
-        self.update_available_btn.clicked.connect(self.show_update_available_dialog)
-        self.update_available_btn.hide()
-        top_strip.addWidget(self.update_available_btn)
-
-        self.no_history_btn = QPushButton(' History')
-        self.no_history_btn.setIcon(no_history_qicon(False))
-        self.no_history_btn.setIconSize(QSize(16, 16))
-        self.no_history_btn.setCheckable(True)
-        self.no_history_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.no_history_btn.setToolTip('History & Memory: ON by default (lit up). Click to turn OFF (RED ephemeral mode — does not save history).')
-        self.no_history_btn.setStyleSheet(
-            'QPushButton { background: #132238; color: #58a6ff; border: 1px solid #3b82f6; '
-            'padding: 4px 9px; border-radius: 6px; font-weight: 700; font-size: 11.5px; } '
-            'QPushButton:hover { background: #1a2f4c; color: #93c5fd; } '
-            'QPushButton:checked { background: #2c1517; color: #ef4444; border: 1px solid #ef4444; font-weight: 700; }'
-        )
-        self.no_history_btn.toggled.connect(self._on_no_history_toggled)
-        top_strip.addWidget(self.no_history_btn)
-
-        self.idle_switch_btn = QPushButton(' Experimental: OFF')
-        self.idle_switch_btn.setIcon(idle_moon_qicon(False))
-        self.idle_switch_btn.setIconSize(QSize(15, 15))
-        self.idle_switch_btn.setCheckable(True)
-        self.idle_switch_btn.setCursor(Qt.CursorShape.ArrowCursor)
-        self.idle_switch_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.idle_switch_btn.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.idle_switch_btn.setToolTip('Experimental Mode status notice (use Tools menu to launch or exit)')
-        self.idle_switch_btn.setStyleSheet(
-            'QPushButton { background: #161b22; color: #6e7681; border: 1px solid #21262d; '
-            'padding: 4px 10px; border-radius: 6px; font-weight: 600; font-size: 11.5px; } '
-            'QPushButton:checked { background: #3d1414; color: #ff4d4d; border: 1px solid #ef4444; font-weight: 700; }'
-        )
-        self.idle_switch_btn.toggled.connect(self._on_idle_switch_toggled)
-        self.idle_switch_btn.hide()
-        top_strip.addWidget(self.idle_switch_btn)
-
-        self.memory_button = QPushButton('Memory')
-        self.memory_button.setObjectName('topIconButton')
-        self.memory_button.setCheckable(True)
-        self.memory_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.memory_button.setToolTip('View & manage Shared Memory')
-        self.memory_button.setStyleSheet(
-            'QPushButton { background: #161b22; color: #6e7681; border: 1px solid #21262d; '
-            'padding: 4px 10px; border-radius: 6px; font-weight: 600; font-size: 11.5px; } '
-            'QPushButton:hover { color: #c9d1d9; } '
-            'QPushButton:checked { background: #132238; color: #58a6ff; border: 1px solid #3b82f6; font-weight: 700; }'
-        )
-        top_strip.addWidget(self.memory_button)
         layout.addWidget(loaded_frame)
 
         # --- STACKED WORKSPACE VIEWS (Tab Bar Hidden So Idle/Mail Only Show When Needed) ---
@@ -13236,7 +13223,7 @@ class PalaceWindow(QMainWindow):
         # ================= TAB 0: NORMAL PALACE =================
         normal_tab = QWidget(self.workspace_tabs)
         normal_lay = QVBoxLayout(normal_tab)
-        normal_lay.setContentsMargins(36, 6, 36, 2)
+        normal_lay.setContentsMargins(14, 6, 14, 2)
         normal_lay.setSpacing(6)
 
         self.no_history_banner = QFrame()
@@ -14493,16 +14480,15 @@ class PalaceWindow(QMainWindow):
         memory_note.setObjectName('muted')
         memory_layout.addWidget(memory_note)
 
-        self.open_memory_summary_btn = QPushButton('📝 Memory Summary (View && Edit)…')
+        self.open_memory_summary_btn = QPushButton('📝 Personal Memory Summary (View && Edit)…')
         self.open_memory_summary_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.open_memory_summary_btn.setToolTip('View & edit your personal Memory summary')
+        self.open_memory_summary_btn.setToolTip('View and edit your personal Memory Summary')
         self.open_memory_summary_btn.setStyleSheet(
             'QPushButton { background: #132238; color: #58a6ff; border: 1px solid #3b82f6; '
             'padding: 6px 10px; border-radius: 6px; font-weight: 700; font-size: 12px; } '
             'QPushButton:hover { background: #1f365c; }'
         )
         self.open_memory_summary_btn.clicked.connect(lambda _checked=False: self.show_memory_summary_dialog())
-        self.open_memory_summary_btn.hide()
         memory_layout.addWidget(self.open_memory_summary_btn)
 
         self.memory_search_edit = QLineEdit()
@@ -14842,7 +14828,8 @@ class PalaceWindow(QMainWindow):
             cont_task = consume_post_reboot_task()
             if cont_task and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
                 target_sid = str(cont_task.get('chat_session_id') or '').strip()
-                if target_sid and target_sid != self.session_id:
+                is_ext_target = bool(target_sid and self._is_external_agent_session(target_sid))
+                if target_sid and target_sid != self.session_id and not is_ext_target:
                     try:
                         self.store.select(target_sid)
                         self.session_id = self.store.selected
@@ -14864,10 +14851,27 @@ class PalaceWindow(QMainWindow):
                     f"Attempted: \"{attempted}\" for user request: \"{orig_req}\". "
                     f"{inst_joined}"
                 )
-                def _fire_post_reboot_continuation(prompt_txt=auto_prompt):
-                    if self.worker is None:
-                        self.composer.setPlainText(prompt_txt)
-                        self.send_message()
+                def _fire_post_reboot_continuation(prompt_txt=auto_prompt, ext_flag=is_ext_target, ext_sid=target_sid):
+                    if ext_flag:
+                        self._dispatch_external_prompt_isolated(prompt_txt, target_sid=ext_sid)
+                    elif self.worker is None and self.session_id not in getattr(self, '_session_turns', {}):
+                        foreground_session_id = self.session_id
+                        self._launch_session_turn(
+                            target_session_id=foreground_session_id,
+                            question=prompt_txt,
+                            prompt=prompt_txt,
+                            display_question=prompt_txt,
+                            save_history=True,
+                            use_history=True,
+                            is_tangent=False,
+                            selected_providers=[],
+                            rounds=1,
+                            use_palace_code=True,
+                            proj_folder='',
+                            project_name=self._current_project_name(),
+                            hide_user_bubble=True,
+                        )
+                        self.status_label.setText('⚡ Verifying applied update…')
                 QTimer.singleShot(1100, _fire_post_reboot_continuation)
         except Exception:
             pass
@@ -14890,6 +14894,10 @@ class PalaceWindow(QMainWindow):
 
     def _build_menu_bar(self):
         menubar = self.menuBar()
+        menubar.setStyleSheet(
+            'QMenuBar { min-height: 30px; padding: 1px 4px; } '
+            'QMenuBar::item { padding: 4px 10px; border-radius: 4px; }'
+        )
         store_packaged = is_msix_packaged()
 
         # 1. File menu
@@ -15002,7 +15010,7 @@ class PalaceWindow(QMainWindow):
         self.voice_avatar_menu.setToolTipsVisible(True)
         self.voice_avatar_menu.aboutToShow.connect(self._rebuild_voice_avatar_menu)
 
-        # 5. Tools menu (workspace mode switches, one-off commands + Options... Alt+F12)
+        # 5. Tools menu (workspace mode switches, one-off commands + Settings... Alt+F12)
         tools_menu = menubar.addMenu('Tools')
         tools_menu.setToolTipsVisible(True)
         normal_mode_act = QAction('💬 Normal AI Mode', tools_menu)
@@ -15011,7 +15019,7 @@ class PalaceWindow(QMainWindow):
         tools_menu.addAction(normal_mode_act)
         exp_mode_act = QAction('🧪 Experimental Mode', tools_menu)
         exp_mode_act.setToolTip('Switch to isolated Experimental / Idle multi-AI workshop mode')
-        exp_mode_act.triggered.connect(self._activate_experimental_mode_from_menu)
+        exp_mode_act.triggered.connect(lambda: self._activate_experimental_mode_from_menu() if hasattr(self, '_activate_experimental_mode_from_menu') else None)
         tools_menu.addAction(exp_mode_act)
         tools_menu.addSeparator()
         spend_act = QAction('API Usage & Spend Ledger…', self)
@@ -15027,11 +15035,11 @@ class PalaceWindow(QMainWindow):
         tools_studio_act.setToolTip('Open the floating Picture Studio workspace (Create & Edit modes)')
         tools_studio_act.triggered.connect(lambda: self.open_picture_studio())
         tools_menu.addAction(tools_studio_act)
-        open_options_act = QAction('Options…\tAlt+F12', self)
-        open_options_act.setShortcut(QKeySequence('Alt+F12'))
-        open_options_act.setToolTip('Open Options — Fairybread (Alt+F12)')
-        open_options_act.triggered.connect(lambda: self.open_manage_ais('Setup'))
-        tools_menu.addAction(open_options_act)
+        open_settings_act = QAction('Settings…\tAlt+F12', self)
+        open_settings_act.setShortcut(QKeySequence('Alt+F12'))
+        open_settings_act.setToolTip('Open Settings — Fairybread (Alt+F12)')
+        open_settings_act.triggered.connect(lambda: self.open_manage_ais('Setup'))
+        tools_menu.addAction(open_settings_act)
 
         # 6. Help menu
         help_menu = menubar.addMenu('Help')
@@ -15088,6 +15096,106 @@ class PalaceWindow(QMainWindow):
         about_act.setToolTip('View Fairybread version, edition, and license information')
         about_act.triggered.connect(self.show_about_dialog)
         help_menu.addAction(about_act)
+
+        # Right-docked top-bar controls (single source of truth; reclaims old 40px header strip)
+        top_dock_widget = QWidget(menubar)
+        top_dock_layout = QHBoxLayout(top_dock_widget)
+        top_dock_layout.setContentsMargins(6, 2, 8, 2)
+        top_dock_layout.setSpacing(6)
+
+        self.conversation_title = ResponsiveBarLabel('New conversation')
+        self.conversation_title.hide()
+
+        self.attached_folder_chip = QPushButton()
+        self.attached_folder_chip.setIcon(folder_grey_qicon(True))
+        self.attached_folder_chip.setIconSize(QSize(13, 13))
+        self.attached_folder_chip.setFixedHeight(24)
+        self.attached_folder_chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.attached_folder_chip.setToolTip('Change attached Project folder')
+        self.attached_folder_chip.setStyleSheet(
+            'QPushButton { background: #0f2930; color: #06b6d4; border: 1px solid #06b6d4; '
+            'padding: 1px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; }'
+        )
+        self.attached_folder_chip.clicked.connect(self.attach_folder_to_current_project)
+        self.attached_folder_chip.hide()
+        top_dock_layout.addWidget(self.attached_folder_chip)
+
+        self.update_available_btn = QPushButton('⬆ Update Available')
+        self.update_available_btn.setObjectName('updateAvailableButton')
+        self.update_available_btn.setFixedHeight(24)
+        self.update_available_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_available_btn.setToolTip('A newer version of Fairybread is available — click to install, reset, or recover')
+        self.update_available_btn.setStyleSheet(
+            'QPushButton { background: #166534; color: #ffffff; border: 1px solid #22c55e; '
+            'padding: 1px 10px; border-radius: 6px; font-weight: 700; font-size: 11px; } '
+            'QPushButton:hover { background: #15803d; color: #ffffff; border-color: #4ade80; }'
+        )
+        self.update_available_btn.clicked.connect(self.show_update_available_dialog)
+        self.update_available_btn.hide()
+        top_dock_layout.addWidget(self.update_available_btn)
+
+        self.idle_switch_btn = QPushButton(' Experimental: OFF')
+        self.idle_switch_btn.setIcon(idle_moon_qicon(False))
+        self.idle_switch_btn.setIconSize(QSize(13, 13))
+        self.idle_switch_btn.setFixedHeight(24)
+        self.idle_switch_btn.setCheckable(True)
+        self.idle_switch_btn.setCursor(Qt.CursorShape.ArrowCursor)
+        self.idle_switch_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.idle_switch_btn.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.idle_switch_btn.setToolTip('Experimental Mode status notice (use Tools menu to launch or exit)')
+        self.idle_switch_btn.setStyleSheet(
+            'QPushButton { background: #161b22; color: #6e7681; border: 1px solid #21262d; '
+            'padding: 1px 8px; border-radius: 6px; font-weight: 600; font-size: 11px; } '
+            'QPushButton:checked { background: #3d1414; color: #ff4d4d; border: 1px solid #ef4444; font-weight: 700; }'
+        )
+        self.idle_switch_btn.toggled.connect(self._on_idle_switch_toggled)
+        self.idle_switch_btn.hide()
+        top_dock_layout.addWidget(self.idle_switch_btn)
+
+        self.no_history_btn = QPushButton(' History')
+        self.no_history_btn.setIcon(no_history_qicon(False))
+        self.no_history_btn.setIconSize(QSize(14, 14))
+        self.no_history_btn.setFixedHeight(24)
+        self.no_history_btn.setCheckable(True)
+        self.no_history_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.no_history_btn.setToolTip('History & Memory: ON by default (lit up). Click to turn OFF (RED ephemeral mode — does not save history).')
+        self.no_history_btn.setStyleSheet(
+            'QPushButton { background: #132238; color: #58a6ff; border: 1px solid #2f81f7; '
+            'padding: 1px 9px; border-radius: 6px; font-weight: 700; font-size: 11px; } '
+            'QPushButton:hover { background: #1a2f4c; color: #93c5fd; } '
+            'QPushButton:checked { background: #2c1517; color: #ef4444; border: 1px solid #ef4444; font-weight: 700; }'
+        )
+        self.no_history_btn.toggled.connect(self._on_no_history_toggled)
+        top_dock_layout.addWidget(self.no_history_btn)
+
+        self.memory_split_frame = QFrame()
+        self.memory_split_frame.setObjectName('memorySplitFrame')
+        self.memory_split_frame.setFixedHeight(24)
+        self.memory_split_layout = QHBoxLayout(self.memory_split_frame)
+        self.memory_split_layout.setContentsMargins(0, 0, 0, 0)
+        self.memory_split_layout.setSpacing(0)
+
+        self.memory_button = QPushButton('● Memory')
+        self.memory_button.setObjectName('topIconButton')
+        self.memory_button.setFixedHeight(22)
+        self.memory_button.setCheckable(True)
+        self.memory_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.memory_split_layout.addWidget(self.memory_button)
+
+        self.memory_split_divider = QFrame()
+        self.memory_split_divider.setObjectName('memorySplitDivider')
+        self.memory_split_divider.setFixedSize(1, 14)
+        self.memory_split_layout.addWidget(self.memory_split_divider)
+
+        self.memory_menu_btn = QPushButton('▾')
+        self.memory_menu_btn.setFixedSize(22, 22)
+        self.memory_menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.memory_split_layout.addWidget(self.memory_menu_btn)
+        self.memory_menu_btn.clicked.connect(self._show_memory_split_menu)
+        top_dock_layout.addWidget(self.memory_split_frame)
+
+        self._refresh_memory_split_button_style()
+        menubar.setCornerWidget(top_dock_widget, Qt.Corner.TopRightCorner)
         self._top_menus = {
             'file': file_menu,
             'edit': edit_menu,
@@ -15252,10 +15360,10 @@ class PalaceWindow(QMainWindow):
         sq_menu.addAction(cfg_sq_act)
 
         self.audio_menu.addMenu(self.voice_avatar_menu)
-        show_skipped_act = QAction('Show Skipped Words (Red Strikethrough)\tCtrl+Alt+F', self.audio_menu)
+        show_skipped_act = QAction('Show Skipped Words (Plain Text)\tCtrl+Alt+F', self.audio_menu)
         show_skipped_act.setCheckable(True)
         show_skipped_act.setChecked(bool(v_cfg.get('show_skipped_fillers', True)))
-        show_skipped_act.setToolTip('Show skipped fillers & noises in muted red strikethrough (always stripped from AI prompt)')
+        show_skipped_act.setToolTip('Show skipped fillers & noises as plain text (always stripped from AI prompt)')
         show_skipped_act.triggered.connect(lambda checked=False: self._toggle_show_skipped_fillers(bool(checked)))
         self.audio_menu.addAction(show_skipped_act)
         self.audio_menu.addSeparator()
@@ -15554,12 +15662,27 @@ class PalaceWindow(QMainWindow):
 
     def show_drawing_guide_dialog(self):
         """Show the built-in Drawing Pictures & Prompting Guide (ChatGPT/Grok/Midjourney/Flux/Nano Banana best practices)."""
+        existing = getattr(self, '_drawing_guide_dialog', None)
+        if existing is not None:
+            try:
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return
+            except RuntimeError:
+                self._drawing_guide_dialog = None
         dlg = QDialog(self)
         dlg.setWindowTitle('Fairybread — Drawing Pictures Guide')
+        dlg.resize(720, 640)
         dlg.setMinimumSize(620, 560)
+        dlg.setStyleSheet('background:#0d1117; color:#f0f6fc;')
         lay = QVBoxLayout(dlg)
         tb = QTextBrowser(dlg)
         tb.setOpenExternalLinks(True)
+        tb.setStyleSheet(
+            'QTextBrowser { background:#131720; color:#e6edf3; border:1px solid #262c3a; '
+            'border-radius:8px; padding:14px; font-size:13px; }'
+        )
         tb.setHtml(
             "<h2>🎨 Drawing Pictures in Fairybread — Prompting Guide</h2>"
             "<p>Great images come from <b>clear photography &amp; art direction</b>, not generic buzzwords like <i>'8k ultra-realistic hyper-detailed'</i> (which often cause fake plastic textures and oversized CGI droplets).</p>"
@@ -15588,7 +15711,11 @@ class PalaceWindow(QMainWindow):
         close_btn = QPushButton('Close')
         close_btn.clicked.connect(dlg.accept)
         lay.addWidget(close_btn)
-        dlg.exec()
+        self._drawing_guide_dialog = dlg
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def import_custom_theme_file(self) -> str:
         path_str, _ = QFileDialog.getOpenFileName(
@@ -15790,14 +15917,90 @@ class PalaceWindow(QMainWindow):
             else '# Fairybread User Guide\n\nUser guide file (`USER_GUIDE.md`) not found.'
         )
         parent_w = parent_widget if isinstance(parent_widget, QWidget) else self
+
+        # Reuse an already-open guide window instead of opening duplicates.
+        existing = getattr(self, '_user_guide_dialog', None)
+        if existing is not None:
+            try:
+                existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return
+            except RuntimeError:
+                self._user_guide_dialog = None
+
+        guide_dir = guide_path.parent if guide_path.exists() else Path.cwd()
+
+        def _guide_img_to_file_url(src: str) -> str:
+            src = src.strip().strip('"')
+            if src.startswith(('http://', 'https://')):
+                return src
+            p = Path(src)
+            if not p.is_absolute():
+                p = guide_dir / src.lstrip('/\\')
+            try:
+                return p.resolve().as_uri()
+            except Exception:
+                return src
+
+        def _make_guide_html(md: str) -> str:
+            # Qt's Markdown parser can drop the remainder of a document when
+            # <br> appears inside a table cell. Replace those tags before parsing.
+            md = re.sub(r'<br\s*/?>', ' · ', md, flags=re.I)
+            temp = QTextBrowser()
+            temp.setMarkdown(md)
+            html = temp.toHtml()
+            temp.deleteLater()
+
+            def _fix(match):
+                tag = match.group(0)
+                m_src = re.search(r'src="([^"]+)"', tag, re.I)
+                if not m_src:
+                    return tag
+                src = m_src.group(1)
+                url = _guide_img_to_file_url(src)
+                size_attr = ''
+                if not url.startswith(('http://', 'https://')):
+                    try:
+                        p = Path(src)
+                        if not p.is_absolute():
+                            p = guide_dir / src.lstrip('/\\')
+                        img = QImage(str(p.resolve()))
+                        if not img.isNull() and img.width() > 380:
+                            new_h = max(1, int(round(img.height() * (380.0 / img.width()))))
+                            size_attr = f' width="380" height="{new_h}"'
+                    except Exception:
+                        pass
+                return f'<a href="{url}"><img src="{url}"{size_attr} /></a>'
+
+            return re.sub(r'<img[^>]*/?>', _fix, html, flags=re.I)
+
         dlg = QDialog(parent_w)
         _apply_windows_dialog_flags(dlg, resizable=True)
         dlg.setWindowTitle('Fairybread — User Guide & Drawing Instructions')
-        dlg.resize(860, 680)
+        screen = QApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen is not None else None
+        if avail is not None:
+            dlg.resize(min(900, max(620, avail.width() - 120)), min(720, max(480, avail.height() - 120)))
+        else:
+            dlg.resize(900, 720)
+        dlg.setMinimumSize(620, 480)
         dlg.setStyleSheet('background:#0d1117; color:#f0f6fc;')
         v = QVBoxLayout(dlg)
         browser = QTextBrowser(dlg)
-        browser.setOpenExternalLinks(True)
+        # Route clicked links through the OS. This is important for file:// image
+        # links, which should open in Windows' associated picture viewer.
+        browser.setOpenLinks(False)
+        browser.setOpenExternalLinks(False)
+
+        def _open_guide_link(url):
+            try:
+                from PySide6.QtGui import QDesktopServices
+                QDesktopServices.openUrl(url)
+            except Exception:
+                pass
+
+        browser.anchorClicked.connect(_open_guide_link)
         browser.setStyleSheet(
             'QTextBrowser { background:#131720; color:#e6edf3; border:1px solid #262c3a; '
             'border-radius:8px; padding:14px; font-size:13px; } '
@@ -15806,7 +16009,10 @@ class PalaceWindow(QMainWindow):
             'QScrollBar::handle:vertical:hover { background:#58a6ff; } '
             'QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0px; background:none; border:none; }'
         )
-        browser.setMarkdown(md_text)
+        try:
+            browser.setHtml(_make_guide_html(md_text))
+        except Exception:
+            browser.setMarkdown(re.sub(r'<br\s*/?>', ' · ', md_text, flags=re.I))
         v.addWidget(browser, 1)
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
@@ -15818,7 +16024,11 @@ class PalaceWindow(QMainWindow):
         close_btn.clicked.connect(dlg.accept)
         btn_row.addWidget(close_btn)
         v.addLayout(btn_row)
-        dlg.exec()
+        self._user_guide_dialog = dlg
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def show_privacy_policy_dialog(self, parent_widget: QWidget | None = None):
         priv_path = get_resource_path('PRIVACY.md')
@@ -18757,14 +18967,14 @@ class PalaceWindow(QMainWindow):
             suffix = ' …' if status == 'Working' else ''
             chip_text = f' {display_name}{suffix}'
             label.setText(chip_text)
-            est_w = max(int(len(chip_text.strip()) * 6.5 + 16), 24)
             label.setFixedHeight(22)
-            label.setMinimumWidth(est_w)
+            label.setMinimumWidth(0)
             label.setMaximumWidth(16777215)
             label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             label.setStyleSheet(
                 f'QPushButton {{ background: transparent; color: {fg}; border: none; '
-                f'padding: 2px 6px; border-radius: 4px; font-size: 11.5px; font-weight: 600; }} '
+                f'padding: 2px 6px; border-radius: 4px; font-size: 11.5px; font-weight: 600; '
+                f'text-align: left; }} '
                 f'QPushButton:hover {{ background: #1c2128; }}'
             )
             detail_txt = str(detail or '').strip()
@@ -18784,14 +18994,14 @@ class PalaceWindow(QMainWindow):
             label.setIconSize(QSize(13, 13))
             chip_text = f' {display_name}{suffix}'
             label.setText(chip_text)
-            est_w = max(int(len(chip_text.strip()) * 6.5 + 16), 24)
             label.setFixedHeight(22)
-            label.setMinimumWidth(est_w)
+            label.setMinimumWidth(0)
             label.setMaximumWidth(16777215)
             label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             label.setStyleSheet(
                 f'QPushButton {{ background: transparent; color: {chip_col}; border: none; '
-                f'padding: 2px 6px; border-radius: 4px; font-size: 11.5px; font-weight: {chip_weight}; }} '
+                f'padding: 2px 6px; border-radius: 4px; font-size: 11.5px; font-weight: {chip_weight}; '
+                f'text-align: left; }} '
                 f'QPushButton:hover {{ background: #1c2128; }}'
             )
             label.setToolTip(self._format_human_agent_issue_tooltip(display_name, status, detail))
@@ -18803,7 +19013,10 @@ class PalaceWindow(QMainWindow):
         """Keep the window title bar and menu bar in normal dark theme; highlight only the Experimental notice badge."""
         try:
             self.setWindowTitle('Fairybread')
-            self.menuBar().setStyleSheet('')
+            self.menuBar().setStyleSheet(
+                'QMenuBar { min-height: 30px; padding: 1px 4px; } '
+                'QMenuBar::item { padding: 4px 10px; border-radius: 4px; }'
+            )
         except Exception:
             pass
         if sys.platform == 'win32':
@@ -20508,6 +20721,95 @@ class PalaceWindow(QMainWindow):
         t_dict = load_theme_dict(clean_tid)
         self.status_label.setText(f'Theme applied: {t_dict.get("name", clean_tid)}')
 
+    def _context_memory_enabled(self) -> bool:
+        try:
+            from palace_config import is_context_memory_enabled
+            return is_context_memory_enabled(self.config_path)
+        except Exception:
+            return True
+
+    def _refresh_memory_split_button_style(self) -> None:
+        if not hasattr(self, 'memory_button') or not hasattr(self, 'memory_menu_btn'):
+            return
+        enabled = self._context_memory_enabled()
+        if enabled:
+            self.memory_button.setText('● Memory')
+            self.memory_button.setToolTip(
+                'Left-click opens the Shared Memory drawer. Click ▾ to switch Context Memory OFF for lean coding.'
+            )
+            bg, hover_bg, fg, bd, div = '#132238', '#1a304d', '#79c0ff', '#2f81f7', '#264e82'
+        else:
+            self.memory_button.setText('● Memory: Off')
+            self.memory_button.setToolTip(
+                'Context & Personal Memory: OFF (Coder Token-Saver — Core Rules Active). '
+                'Click ▾ to turn back ON.'
+            )
+            bg, hover_bg, fg, bd, div = '#241e14', '#302617', '#e3b341', '#b08828', '#6e561c'
+        if hasattr(self, 'memory_split_frame'):
+            self.memory_split_frame.setStyleSheet(
+                f'QFrame#memorySplitFrame {{ background: {bg}; border: 1px solid {bd}; border-radius: 6px; }}'
+            )
+        if hasattr(self, 'memory_split_divider'):
+            self.memory_split_divider.setStyleSheet(
+                f'QFrame#memorySplitDivider {{ background: {div}; border: none; }}'
+            )
+        self.memory_button.setStyleSheet(
+            f'QPushButton {{ background: transparent; color: {fg}; border: none; '
+            'border-top-left-radius: 5px; border-bottom-left-radius: 5px; '
+            'padding: 1px 9px; font-weight: 700; font-size: 11px; } '
+            f'QPushButton:hover {{ background: {hover_bg}; }} '
+            f'QPushButton:checked {{ background: {hover_bg}; color: {fg}; }}'
+        )
+        self.memory_menu_btn.setStyleSheet(
+            f'QPushButton {{ background: transparent; color: {fg}; border: none; '
+            'border-top-right-radius: 5px; border-bottom-right-radius: 5px; '
+            'padding: 0px; font-weight: 700; font-size: 11px; } '
+            f'QPushButton:hover {{ background: {hover_bg}; }}'
+        )
+
+    def _show_memory_split_menu(self) -> None:
+        from palace_config import set_context_memory_enabled
+
+        cur = self._context_memory_enabled()
+        menu = QMenu(self)
+        menu.setStyleSheet(
+            'QMenu { background: #161b22; color: #e6edf3; border: 1px solid #30363d; padding: 5px; } '
+            'QMenu::item { padding: 8px 12px; border-radius: 4px; } '
+            'QMenu::item:selected { background: #1f6feb; color: #ffffff; } '
+            'QMenu::separator { height: 1px; background: #30363d; margin: 5px 8px; }'
+        )
+        toggle_label = (
+            '✓ Context & Personal Memory: ON (Click to switch OFF — Saves ~1,800+ tok/turn)'
+            if cur else
+            '○ Context & Personal Memory: OFF — Coder Mode (Click to switch ON)'
+        )
+        toggle_action = menu.addAction(toggle_label)
+
+        def _toggle_context_memory():
+            enabled = not cur
+            set_context_memory_enabled(enabled, self.config_path)
+            self._refresh_memory_split_button_style()
+            self.show_notice(
+                'Context & Personal Memory ON — Full ChatGPT-style recall active'
+                if enabled else
+                'Context & Personal Memory OFF — Core coding rules remain active'
+            )
+
+        toggle_action.triggered.connect(_toggle_context_memory)
+        menu.addSeparator()
+        menu.addAction('Open / Close Shared Memory Panel', self.memory_button.click)
+        menu.addAction('Personal Living Profile (View & Edit)…', self.show_memory_summary_dialog)
+
+        def _open_memory_settings():
+            dlg = ManageAIsDialog(
+                config_path=self.config_path,
+                initial_page='Memory & Personalization',
+            )
+            dlg.exec()
+
+        menu.addAction('Memory & Context Depth Settings…', _open_memory_settings)
+        menu.popup(self.memory_split_frame.mapToGlobal(QPoint(0, self.memory_split_frame.height())))
+
     def _apply_theme_widget_styles(self, t_dict: dict):
         is_light = _is_light_theme(t_dict)
         bg_card = str(t_dict.get('bg_card') or ('#f3f4f6' if is_light else '#161b22'))
@@ -20529,13 +20831,7 @@ class PalaceWindow(QMainWindow):
                 f'QPushButton:checked {{ background: {off_bg}; color: {off_fg}; border: 1px solid {off_bd}; font-weight: 700; }}'
             )
         if hasattr(self, 'memory_button'):
-            chk_bg, chk_fg, chk_bd = ('#ddf4ff', '#0969da', '#3b82f6') if is_light else ('#132238', '#58a6ff', '#3b82f6')
-            self.memory_button.setStyleSheet(
-                f'QPushButton {{ background: {bg_card}; color: {txt_mut}; border: 1px solid {border}; '
-                f'padding: 4px 10px; border-radius: 6px; font-weight: 600; font-size: 11.5px; }} '
-                f'QPushButton:hover {{ background: {bg_hover}; color: {txt_pri}; }} '
-                f'QPushButton:checked {{ background: {chk_bg}; color: {chk_fg}; border: 1px solid {chk_bd}; font-weight: 700; }}'
-            )
+            self._refresh_memory_split_button_style()
         for btn_attr in ('slash_cmd_btn', 'search_depth_btn'):
             b_w = getattr(self, btn_attr, None)
             if b_w is not None:
@@ -20872,19 +21168,42 @@ class PalaceWindow(QMainWindow):
             else (self.bottom_token_label.text() if hasattr(self, 'bottom_token_label') else '')
         )
 
-        # Layout up to MAX_COLS=4 AI chips per row consistently across all window widths
-        MAX_COLS = 4
         chip_widths = [
-            max(int(len(btn.text().strip()) * 6.5 + 16), 24) if btn.text().strip() else 24
+            max(
+                QFontMetrics(btn.font()).horizontalAdvance(btn.text().strip()) + 13 + 16,
+                24,
+            ) if btn.text().strip() else 24
             for _, btn in visible
         ]
-        max_chip_px = max([w for w in chip_widths] or [64])
         col_gap = 6
-        left_block_px = 58 + min(len(visible), MAX_COLS) * (max_chip_px + col_gap) + 8
+        n_vis = max(1, len(visible))
+
+        def _columns_width(cols):
+            cols = max(1, int(cols))
+            used_cols = min(len(chip_widths), cols)
+            return (
+                sum(
+                    max(
+                        (chip_widths[i] for i in range(col, len(chip_widths), cols)),
+                        default=0,
+                    )
+                    for col in range(used_cols)
+                )
+                + max(0, used_cols - 1) * col_gap
+            )
 
         # Right status + token labels width on 1 row
         right_normal_1row_px = (len(status_plain) * 7.0 + 14) + (len(token_plain) * 7.2 + 16) + 16
         right_compact_1row_px = (len(status_plain) * 5.8 + 10) + (len(token_plain) * 6.0 + 12) + 12
+
+        cols_2row = max(4, (n_vis + 1) // 2)
+        if (58 + _columns_width(n_vis) + 8 + right_compact_1row_px) <= bar_w:
+            MAX_COLS = n_vis
+        elif (58 + _columns_width(cols_2row) + 8 + min(right_compact_1row_px, 260)) <= bar_w:
+            MAX_COLS = cols_2row
+        else:
+            MAX_COLS = 4
+        left_block_px = 58 + _columns_width(MAX_COLS) + 8
 
         chip_rows = max(1, (len(visible) + MAX_COLS - 1) // MAX_COLS)
         fits_normal = (left_block_px + right_normal_1row_px) <= bar_w
@@ -20910,6 +21229,15 @@ class PalaceWindow(QMainWindow):
         pad = '1px 4px' if compact else '2px 6px'
         btn_h = 19 if compact else 22
         icon_sz = 11 if compact else 13
+        chip_widths = [
+            max(
+                QFontMetrics(btn.font()).horizontalAdvance(btn.text().strip())
+                + icon_sz + (12 if compact else 16),
+                24,
+            ) if btn.text().strip() else 24
+            for _, btn in visible
+        ]
+        left_block_px = 58 + _columns_width(MAX_COLS) + 8
 
         styled_chips = []
         for idx, (name, btn) in enumerate(visible):
@@ -20931,12 +21259,13 @@ class PalaceWindow(QMainWindow):
             est_w = chip_widths[idx]
             btn.setIconSize(QSize(icon_sz, icon_sz))
             btn.setFixedHeight(btn_h)
-            btn.setMinimumWidth(est_w)
+            btn.setMinimumWidth(0)
             btn.setMaximumWidth(16777215)
             btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             btn.setStyleSheet(
                 f'QPushButton {{ background: transparent; color: {fg}; border: none; '
-                f'padding: {pad}; border-radius: 4px; font-size: {font_sz}; font-weight: {weight}; }} '
+                f'padding: {pad}; border-radius: 4px; font-size: {font_sz}; font-weight: {weight}; '
+                f'text-align: left; }} '
                 f'QPushButton:hover {{ background: #1c2128; }}'
             )
             if btn.parent() is None and hasattr(self, 'agent_chips_host'):
@@ -21095,6 +21424,12 @@ class PalaceWindow(QMainWindow):
         super().resizeEvent(event)
         self._relayout_agent_bar()
         self._relayout_composer_toolbar()
+        if hasattr(self, 'chat_panel') and self.chat_panel is not None:
+            self.chat_panel.update()
+        if hasattr(self, 'chat') and self.chat is not None and self.chat.viewport() is not None:
+            if self.chat.document() is not None and self.chat.viewport().width() > 2:
+                self.chat.document().setTextWidth(float(self.chat.viewport().width()))
+                self.chat.viewport().update()
 
     def update_privacy_label(self):
         if self.history_toggle.isChecked():
@@ -23793,21 +24128,12 @@ class PalaceWindow(QMainWindow):
 
     @staticmethod
     def _format_skipped_fillers_html(text: str) -> str:
-        """Render `~~skipped~~` words (and legacy short `[um]` brackets) in muted red strikethrough."""
+        """Render skipped voice words as plain text, without red highlighting."""
         safe = html.escape(str(text or '')).replace('\n', '<br>')
-        tip = 'Skipped by voice cleanup — not sent to AI (tell the AI in plain English to keep this word)'
-        span_open = (
-            '<span style="color:#f87171; text-decoration:line-through; opacity:0.88;" '
-            f'title="{tip}">'
-        )
-        safe = re.sub(
-            r'~~([^~\n]{1,45})~~',
-            lambda m: f'{span_open}{m.group(1)}</span>',
-            safe,
-        )
+        safe = re.sub(r'~~([^~\n]{1,45})~~', lambda m: m.group(1), safe)
         safe = re.sub(
             r'\[((?:u+m+|u+h+|a+h+|e+r+m*|h+m+|eh+|mm+|cough|coughing|sniff|sniffle|sigh|clears?\s+throat))\]',
-            lambda m: f'{span_open}{m.group(1)}</span>',
+            lambda m: m.group(1),
             safe,
             flags=re.IGNORECASE,
         )
@@ -23833,7 +24159,7 @@ class PalaceWindow(QMainWindow):
         self.voice_heard_strip.show()
 
     def _toggle_show_skipped_fillers(self, enabled: bool | None = None) -> bool:
-        """Toggle muted-red strikethrough display for skipped fillers & noises (Ctrl+Alt+F / ▾ menu / Settings)."""
+        """Toggle plain-text display for skipped fillers & noises (Ctrl+Alt+F / ▾ menu / Settings)."""
         from voice_service import load_voice_settings, save_voice_settings
         try:
             cur = bool(load_voice_settings(self.config_path).get('highlight_spoken_fillers', True))
@@ -23851,7 +24177,7 @@ class PalaceWindow(QMainWindow):
                 self.voice_heard_strip.clear()
                 self.voice_heard_strip.hide()
         self.show_notice(
-            f'Skipped Fillers & Noises (Red Strikethrough): {"ON" if new_val else "OFF"} · Ctrl+Alt+F'
+            f'Skipped Fillers & Noises (Plain Text): {"ON" if new_val else "OFF"} · Ctrl+Alt+F'
         )
         return new_val
 
@@ -23950,11 +24276,11 @@ class PalaceWindow(QMainWindow):
         menu.addAction(act_input)
 
         menu.addSeparator()
-        act_show_skipped = QAction('Show Skipped Words (Red Strikethrough)\tCtrl+Alt+F', menu)
+        act_show_skipped = QAction('Show Skipped Words (Plain Text)\tCtrl+Alt+F', menu)
         act_show_skipped.setCheckable(True)
         act_show_skipped.setChecked(show_skipped_on)
         act_show_skipped.setToolTip(
-            'Show skipped fillers & noises ("ummm", "cough", etc.) in muted red strikethrough above the box and in chat bubbles (always stripped from AI prompt)'
+            'Show skipped fillers & noises ("ummm", "cough", etc.) as plain text above the box and in chat bubbles (always stripped from AI prompt)'
         )
         act_show_skipped.triggered.connect(lambda checked=False: self._toggle_show_skipped_fillers(bool(checked)))
         menu.addAction(act_show_skipped)
@@ -24256,7 +24582,7 @@ class PalaceWindow(QMainWindow):
                     parts_msg.append(f'Ignore vocal noises → {"ON" if updated_v_cfg["ignore_vocal_noises"] else "OFF"}')
                 if 'highlight_spoken_fillers' in updated_v_cfg:
                     _hsf = bool(updated_v_cfg['highlight_spoken_fillers'])
-                    parts_msg.append(f'Red-strikethrough skipped words → {"ON" if _hsf else "OFF"}')
+                    parts_msg.append(f'Plain-text skipped words → {"ON" if _hsf else "OFF"}')
                     if hasattr(self, 'voice_heard_strip') and not _hsf:
                         self.voice_heard_strip.clear()
                         self.voice_heard_strip.hide()
@@ -24431,7 +24757,11 @@ class PalaceWindow(QMainWindow):
 
     def _schedule_voice_profile_evolution(self, user_text: str, decisions: list[Any]) -> None:
         """Enrich Living User Profile & Cognitive Signature asynchronously after a spoken/voice-chat turn."""
-        if not user_text or not any(bool(getattr(d, 'evolve_user_profile', True)) for d in decisions):
+        if (
+            not user_text
+            or not self._context_memory_enabled()
+            or not any(bool(getattr(d, 'evolve_user_profile', True)) for d in decisions)
+        ):
             return
         self._voice_turn_counter = int(getattr(self, '_voice_turn_counter', 0)) + 1
         turn_no = self._voice_turn_counter
@@ -24552,8 +24882,8 @@ class PalaceWindow(QMainWindow):
 
     def _handle_voice_input_only_transcript(self, raw_transcript: str) -> None:
         """Stream clean spoken text into `self.composer` while showing skipped fillers & noises
-        (`~~um~~`, `~~cough~~`) in muted-red strikethrough in `voice_heard_strip` (when ON),
-        and execute 2+ word vocal commands (`submit query`, `scratch that last`, `clear input box`, `insert new line`).
+        as plain text in `voice_heard_strip` (when ON), and execute 2+ word vocal commands
+        (`submit query`, `scratch that last`, `clear input box`, `insert new line`).
         """
         from voice_service import (
             match_voice_input_command,
@@ -24936,7 +25266,16 @@ class PalaceWindow(QMainWindow):
                         self.conversation_contributors.append(c)
 
                 if role == 'user':
-                    self.append_message('user', message['content'], timestamp=message.get('timestamp'), render=False)
+                    u_txt = str(message.get('content') or '')
+                    if '[POST-REBOOT CONTINUATION' in u_txt:
+                        continue
+                    self.append_message(
+                        'user',
+                        u_txt,
+                        timestamp=message.get('timestamp'),
+                        render=False,
+                        is_steer=u_txt.lstrip().startswith('[LIVE STEER #'),
+                    )
                 elif phase in {'initial', 'peer_reply'} and speaker not in {'assistant', 'palace'}:
                     pending_speakers.append(message)
                 else:
@@ -25083,9 +25422,28 @@ class PalaceWindow(QMainWindow):
             self._render_chat_items()
         return item_idx
 
+    def _stamp_active_session_mtime(self, sid: str | None = None) -> None:
+        """Stamp `_last_session_mtime` after local GUI turn persistence so `external_sync_timer` never reloads and wipes active UI state."""
+        try:
+            target_sid = str(sid or getattr(self, 'session_id', '') or '').strip()
+            if not target_sid or target_sid != str(getattr(self, 'session_id', '') or '').strip():
+                return
+            ctx = self.store.context(target_sid)
+            path = getattr(ctx, 'path', None)
+            if path and path.exists():
+                self._last_session_mtime = path.stat().st_mtime
+        except Exception:
+            pass
+
     def _check_external_session_updates(self):
         """Watch active session file on disk so external Foreman/CLI prompts appear live in the open GUI."""
-        if self.worker is not None or bool(getattr(self, 'active_jobs', None)) or bool(getattr(self, '_voice_threads', None)):
+        if (
+            self.worker is not None
+            or bool(getattr(self, '_session_turns', None))
+            or bool(getattr(self, '_bg_session_workers', None))
+            or bool(getattr(self, 'active_jobs', None))
+            or bool(getattr(self, '_voice_threads', None))
+        ):
             return
         try:
             ctx = self.store.context(self.session_id)
@@ -25106,6 +25464,161 @@ class PalaceWindow(QMainWindow):
                     self.status_label.setText('Live update received from AI Squad.')
         except Exception:
             pass
+
+    def _is_external_agent_session(self, sid: str) -> bool:
+        sid = str(sid or '').strip()
+        if not sid:
+            return False
+        for session in self.store.data.get('sessions', []) or []:
+            if isinstance(session, dict) and str(session.get('id') or '') == sid:
+                return str(session.get('title') or '').startswith('🤖 External Agent')
+        return False
+
+    def _get_or_create_external_agent_session_id(self, preferred_sid: str = '') -> str:
+        sessions = self.store.data.get('sessions', []) or []
+        preferred_sid = str(preferred_sid or '').strip()
+
+        external_candidates = []
+        for session in sessions:
+            if not isinstance(session, dict):
+                continue
+            sid = str(session.get('id') or '').strip()
+            if (
+                sid
+                and not session.get('archived', False)
+                and (sid != self.session_id or self._is_external_agent_session(sid))
+                and str(session.get('title') or '').startswith('🤖 External Agent')
+            ):
+                external_candidates.append((sid, session))
+
+        if external_candidates:
+            primary_sid, _primary_session = external_candidates[0]
+            extras = external_candidates[1:]
+            if extras:
+                for _extra_sid, extra_session in extras:
+                    extra_session['archived'] = True
+                try:
+                    if hasattr(self.store, 'save'):
+                        self.store.save()
+                except Exception:
+                    pass
+                try:
+                    self.refresh_sessions()
+                except Exception:
+                    pass
+            return str(primary_sid or '')
+
+        new_sid = ''
+        if hasattr(self.store, 'create_background_session'):
+            try:
+                new_sid = self.store.create_background_session(
+                    project_id=None,
+                    title='🤖 External Agent',
+                )
+            except Exception:
+                new_sid = ''
+
+        if not new_sid:
+            prev_sel = self.session_id
+            try:
+                new_sid = self.store.create(project_id=None)
+                self.store.rename_session(new_sid, '🤖 External Agent')
+            except Exception:
+                new_sid = ''
+            finally:
+                if prev_sel and hasattr(self.store, 'select'):
+                    try:
+                        self.store.select(prev_sel)
+                    except Exception:
+                        pass
+
+        if new_sid:
+            self.refresh_sessions()
+        return str(new_sid or '')
+
+    def _dispatch_external_prompt_isolated(
+        self,
+        prompt_text: str,
+        *,
+        target_sid: str = '',
+        thinking_tier: str = '',
+        model_overrides: dict[str, str] | None = None,
+    ) -> str | None:
+        p_txt = str(prompt_text or '').strip()
+        if not p_txt:
+            return None
+
+        ext_sid = self._get_or_create_external_agent_session_id(preferred_sid=target_sid)
+        if not ext_sid:
+            return None
+
+        if ext_sid in (getattr(self, '_session_turns', None) or {}):
+            q_list = getattr(self, 'queued_prompts', None)
+            if not isinstance(q_list, list):
+                q_list = []
+                self.queued_prompts = q_list
+            q_list.append({
+                'session_id': ext_sid,
+                'text': p_txt,
+                'is_external_ipc': True,
+                'thinking_tier': str(thinking_tier or ''),
+                'model_overrides': dict(model_overrides or {}),
+            })
+            return ext_sid
+
+        selected_providers = [
+            name for name, enabled in (getattr(self, 'provider_states', {}) or {}).items()
+            if enabled is True
+        ]
+        max_ais = getattr(self, 'max_ais_per_turn', 0)
+        if max_ais > 0 and len(selected_providers) > max_ais:
+            selected_providers = selected_providers[:max_ais]
+
+        ext_ov: dict[str, str] = {}
+        t_clean = str(thinking_tier or '').strip().lower()
+        if t_clean:
+            try:
+                from palace_config import resolve_model_for_tier
+                _mapped = {'light': 'light', 'balanced': 'intermediate', 'deep': 'heavy', 'max': 'heavy', 'heavy': 'heavy', 'pro': 'heavy'}.get(t_clean, t_clean)
+                for _pn in (selected_providers or [n for n, en in (getattr(self, 'provider_states', {}) or {}).items() if en is True]):
+                    try:
+                        _m = resolve_model_for_tier(_pn, _mapped)
+                    except Exception:
+                        _m = ''
+                    if _m:
+                        ext_ov[_pn] = _m
+            except Exception:
+                pass
+        if isinstance(model_overrides, dict):
+            for _mk, _mv in model_overrides.items():
+                if str(_mk).strip() and str(_mv or '').strip():
+                    ext_ov[str(_mk).strip().lower()] = str(_mv).strip()
+
+        rounds = (
+            (getattr(self, 'deliberation_round_cap', 2) or 6)
+            if (hasattr(self, 'peer_rounds_toggle') and self.peer_rounds_toggle.isChecked())
+            else 1
+        )
+        self._launch_session_turn(
+            target_session_id=ext_sid,
+            question=p_txt,
+            prompt=p_txt,
+            save_history=True,
+            use_history=True,
+            is_tangent=False,
+            selected_providers=selected_providers,
+            rounds=rounds,
+            use_palace_code=(
+                p_txt.lstrip().lower().startswith('/code')
+                or bool(hasattr(self, 'palace_code_btn') and self.palace_code_btn.isChecked())
+            ),
+            proj_folder='',
+            project_name='',
+            explicit_model_overrides=ext_ov or None,
+        )
+        self.refresh_sessions()
+        self.show_notice('🤖 External Agent task running in "🤖 External Agent" sidebar tab.')
+        return ext_sid
 
     def handle_external_ipc_payload(self, raw_line: str | dict) -> None:
         """Execute or display external Foreman/MCP inputs directly inside the currently open chat window."""
@@ -25129,20 +25642,23 @@ class PalaceWindow(QMainWindow):
             a_txt = str(payload.get('assistant_text') or payload.get('answer') or '').strip()
             contribs = list(payload.get('contributors') or ['palace'])
             if u_txt and a_txt:
+                ext_sid = self._get_or_create_external_agent_session_id()
+                if not ext_sid:
+                    return
                 try:
-                    ctx = self.store.context(self.session_id)
+                    ctx = self.store.context(ext_sid)
                     ctx.append_exchange(u_txt, a_txt, contributors=contribs)
-                    self.store.rename_from_question(self.session_id, u_txt.replace('🤖 [External Foreman Query]:', '').replace('🤖 [External Foreman Drawing Request]:', '').strip() or u_txt)
                     self.store.save()
                     path = getattr(ctx, 'path', None)
-                    if path and path.exists():
+                    if path and path.exists() and self.session_id == ext_sid:
                         self._last_session_mtime = path.stat().st_mtime
                 except Exception:
                     pass
                 self.refresh_projects()
                 self.refresh_sessions()
-                self.load_history()
-                self.show_notice('🤖 Live External Foreman exchange rendered in active chat.')
+                if self.session_id == ext_sid:
+                    self.load_history()
+                self.show_notice('🤖 Live External Foreman exchange rendered in External Agent session.')
         elif cmd == 'INSTALL_SKIN':
             skin_p = str(payload.get('path') or '').strip()
             if skin_p:
@@ -25150,12 +25666,10 @@ class PalaceWindow(QMainWindow):
                 self.install_and_activate_fbskin(skin_p)
         elif cmd == 'EXTERNAL_PROMPT':
             p_txt = str(payload.get('prompt') or '').strip()
+            t_tier = str(payload.get('thinking_tier') or '').strip().lower()
+            m_ov = payload.get('model_overrides') if isinstance(payload.get('model_overrides'), dict) else None
             if p_txt:
-                self.composer.setPlainText(p_txt)
-                if self.worker is None:
-                    self.send_message()
-                else:
-                    self.send_parallel_message()
+                self._dispatch_external_prompt_isolated(p_txt, thinking_tier=t_tier, model_overrides=m_ov)
 
     def _render_single_chat_item(self, item: dict, *, theme_dict: dict | None = None) -> str:
         role = item['role']
@@ -25267,7 +25781,7 @@ class PalaceWindow(QMainWindow):
             ts_row = f'<tr><td align="right" style="color:#8b949e; font-size:11px; padding-top:4px; padding-right:2px;">{ts_str}</td></tr>' if ts_str else ''
             return (
                 f'<table width="100%" cellspacing="0" cellpadding="0" style="margin-top:20px; margin-bottom:16px;">'
-                f'<tr><td width="26%"></td>'
+                f'<tr><td width="14%"></td>'
                 f'<td align="right">'
                 f'<table cellspacing="0" cellpadding="0" style="background:transparent; border:none;">'
                 f'{user_tag_row}'
@@ -25481,6 +25995,13 @@ class PalaceWindow(QMainWindow):
         self._cached_status_style = style
         return style
 
+    def _pin_chat_scroll_to_bottom(self):
+        if not hasattr(self, 'chat') or self.chat is None:
+            return
+        sb = self.chat.verticalScrollBar()
+        if sb is not None:
+            sb.setValue(sb.maximum())
+
     def _render_chat_items(self, scroll_to_bottom: bool = True):
         self._update_inline_status_banner()
         self._cached_status_style = self._get_cached_status_style()
@@ -25491,9 +26012,16 @@ class PalaceWindow(QMainWindow):
         scrollbar = self.chat.verticalScrollBar()
         prev_val = scrollbar.value() if scrollbar else 0
         html_blocks = []
+        last_visible_ts = None
         for i, item in enumerate(self.chat_items):
+            if (
+                item.get('role') == 'user'
+                and '[POST-REBOOT CONTINUATION' in str(item.get('content') or '')
+            ):
+                continue
             curr_ts = item.get('timestamp')
-            prev_ts = self.chat_items[i - 1].get('timestamp') if i > 0 else None
+            prev_ts = last_visible_ts
+            last_visible_ts = curr_ts
             if curr_ts:
                 try:
                     dt_curr = _parse_local_naive_dt(curr_ts)
@@ -25547,8 +26075,10 @@ class PalaceWindow(QMainWindow):
                 html_blocks.append(rendered_item)
         self.chat.setHtml(''.join(html_blocks))
         if scroll_to_bottom:
-            # Scroll to the top of the latest card so the user reads from the beginning of the new reply
             self.chat.moveCursor(QTextCursor.MoveOperation.End)
+            self._pin_chat_scroll_to_bottom()
+            QTimer.singleShot(0, self._pin_chat_scroll_to_bottom)
+            QTimer.singleShot(45, self._pin_chat_scroll_to_bottom)
         elif scrollbar is not None:
             scrollbar.setValue(prev_val)
 
@@ -25839,7 +26369,7 @@ class PalaceWindow(QMainWindow):
         explicit_path = str(image_path or '').strip()
         target = explicit_path or str(getattr(self, '_last_studio_image_path', '') or '').strip()
         mode_norm = str(mode or '').strip().lower()
-        want_edit = (mode_norm == 'edit') or (not explicit_path and mode_norm != 'create')
+        want_edit = (mode_norm == 'edit') or (bool(explicit_path) and mode_norm != 'create')
         try:
             win.show()
             win.raise_()
@@ -25856,12 +26386,14 @@ class PalaceWindow(QMainWindow):
                     pass
             except Exception:
                 pass
-            try:
-                if want_edit:
-                    win.set_mode('edit')
-            except Exception:
-                pass
             self._last_studio_image_path = target
+        try:
+            if want_edit:
+                win.set_mode('edit')
+            elif mode_norm == 'create':
+                win.set_mode('create')
+        except Exception:
+            pass
         return win
 
     def _notify_picture_studio_new_image(self, img_path: str):
@@ -25874,16 +26406,12 @@ class PalaceWindow(QMainWindow):
         if win is None:
             return
         try:
-            win.load_image_path(p, auto_switch_edit=True)
+            win.load_image_path(p, auto_switch_edit=False)
         except TypeError:
             try:
                 win.load_image_path(p)
             except Exception:
                 pass
-        except Exception:
-            pass
-        try:
-            win.set_mode('edit')
         except Exception:
             pass
 
@@ -25934,6 +26462,14 @@ class PalaceWindow(QMainWindow):
             return
         next_entry = q_list.pop(match_idx)
         self._refresh_busy_mode_controls()
+        if isinstance(next_entry, dict) and next_entry.get('is_external_ipc'):
+            self._dispatch_external_prompt_isolated(
+                str(next_entry.get('text') or ''),
+                target_sid=str(next_entry.get('session_id') or ''),
+                thinking_tier=str(next_entry.get('thinking_tier') or ''),
+                model_overrides=next_entry.get('model_overrides') if isinstance(next_entry.get('model_overrides'), dict) else None,
+            )
+            return
         QTimer.singleShot(40, lambda e=next_entry: self.send_message(_from_queue_entry=e))
 
     def _background_active_worker(self):
@@ -27827,22 +28363,74 @@ class PalaceWindow(QMainWindow):
 
     @Slot()
     def steer_active_turn(self):
-        if self.worker is None:
+        fg_ctx = (getattr(self, '_session_turns', None) or {}).get(getattr(self, 'session_id', ''))
+        if self.worker is None and fg_ctx is None:
             return
+
         note = self.composer.toPlainText().strip()
+        has_att = bool(getattr(self, 'attachments', None))
+        if not note and has_att:
+            has_img_att = any(getattr(a, 'kind', '') == 'image' for a in self.attachments)
+            note = (
+                'Please inspect this attached image and factor it into your active response.'
+                if has_img_att
+                else 'Please inspect this attached file and factor it into your active response.'
+            )
+
         if getattr(self, 'active_steering_state', None) is None:
-            self.active_steering_state = {'notes': [], 'include_palace_code': self.palace_code_btn.isChecked()}
+            if fg_ctx is not None:
+                if getattr(fg_ctx, 'steering_state', None) is None:
+                    fg_ctx.steering_state = {'notes': [], 'include_palace_code': self.palace_code_btn.isChecked()}
+                self.active_steering_state = fg_ctx.steering_state
+            else:
+                self.active_steering_state = {'notes': [], 'include_palace_code': self.palace_code_btn.isChecked()}
         if self.palace_code_btn.isChecked():
             self.active_steering_state['include_palace_code'] = True
+        if fg_ctx is not None:
+            if getattr(fg_ctx, 'steering_state', None) is None:
+                fg_ctx.steering_state = self.active_steering_state
+            elif fg_ctx.steering_state is not self.active_steering_state:
+                fg_ctx.steering_state['include_palace_code'] = self.active_steering_state.get('include_palace_code', False)
+
         if note:
-            self.active_steering_state.setdefault('notes', []).append(note)
+            steered_payload = note
+            if has_att:
+                try:
+                    steered_payload = compose_question(note, self.attachments, allow_unlimited=True)
+                except ValueError as exc:
+                    self.show_notice(str(exc))
+                    return
+                try:
+                    from memory_service import MemoryService
+                    _mem_up = MemoryService(db_path=self._memory_db_path())
+                    for _att_item in self.attachments:
+                        _att_p = getattr(_att_item, 'stored_path', None) or getattr(_att_item, 'path', None)
+                        if _att_p and Path(str(_att_p)).is_file():
+                            _ap = Path(str(_att_p))
+                            _akind = getattr(_att_item, 'kind', '')
+                            _mem_up.register_media_asset(
+                                _ap,
+                                origin='upload' if _akind == 'image' else 'document',
+                                session_id=str(self.session_id or ''),
+                                title=getattr(_att_item, 'name', '') or _ap.name,
+                                sha256=str(getattr(_att_item, 'sha256', '') or ''),
+                                extracted_text=(str(getattr(_att_item, 'text', '') or '') if _akind != 'image' else ''),
+                            )
+                except Exception:
+                    pass
+                self.attachments = []
+                self.refresh_attachments()
+
+            self.active_steering_state.setdefault('notes', []).append(steered_payload)
+            if fg_ctx is not None and getattr(fg_ctx, 'steering_state', None) is not None and fg_ctx.steering_state is not self.active_steering_state:
+                fg_ctx.steering_state.setdefault('notes', []).append(steered_payload)
+
             self.composer.clear()
             count = len(self.active_steering_state['notes'])
             self._refresh_busy_mode_controls()
-            # Display the steer comment in chat stream immediately so the user can see it!
             self.append_message(
                 'user',
-                f"[LIVE STEER #{count}]: {note}",
+                f"[LIVE STEER #{count}]: {steered_payload}",
                 render=True,
                 is_steer=True,
             )
@@ -28537,6 +29125,8 @@ class PalaceWindow(QMainWindow):
         is_live_voice: bool = False,
         silent_screen_only: bool = False,
         delegated_from_voice: bool = False,
+        hide_user_bubble: bool = False,
+        explicit_model_overrides: dict[str, str] | None = None,
     ) -> TurnContext | None:
         if not target_session_id:
             return None
@@ -28594,6 +29184,8 @@ class PalaceWindow(QMainWindow):
                         model_ov[_pn] = _m
             except Exception:
                 pass
+        if explicit_model_overrides:
+            model_ov.update(explicit_model_overrides)
 
         turn_gen = self._clear_primary_telemetry_and_bump_gen() if is_fg else int(getattr(self, '_primary_turn_gen', 0))
         ai_states: dict[str, dict[str, Any]] = {}
@@ -28637,7 +29229,7 @@ class PalaceWindow(QMainWindow):
             self._ephemeral_session_messages.setdefault(target_session_id, []).append(
                 {'role': 'user', 'content': user_disp_content, 'timestamp': datetime.now().isoformat()}
             )
-        if save_history and not automation_id:
+        if save_history and not automation_id and not hide_user_bubble and '[POST-REBOOT CONTINUATION' not in str(question or ''):
             try:
                 self.store.rename_from_question(target_session_id, question)
             except OSError:
@@ -28675,7 +29267,7 @@ class PalaceWindow(QMainWindow):
             if promoted_queued_item:
                 self._item_html_cache.clear()
                 self._render_chat_items()
-            else:
+            elif not hide_user_bubble and '[POST-REBOOT CONTINUATION' not in str(user_disp_content or ''):
                 self.append_message('user', user_disp_content)
             self._update_inline_status_banner()
 
@@ -28994,7 +29586,7 @@ class PalaceWindow(QMainWindow):
                         self.refresh_memory_review(True)
                     else:
                         self._update_durable_memory_count()
-                    if os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+                    if os.environ.get('QT_QPA_PLATFORM') != 'offscreen' and self._context_memory_enabled():
                         import threading
                         from memory_service import auto_evolve_user_profile_from_turn, evolve_conversational_signature_from_turns
                         q_snap = str(self.last_question or '')
@@ -29063,6 +29655,8 @@ class PalaceWindow(QMainWindow):
             restored_retry = self._clean_composer_restore_text(getattr(self, 'last_question', '') or self.pending_prompt)
             if restored_retry and not self.composer.toPlainText().strip():
                 self.composer.setPlainText(restored_retry)
+        self._stamp_active_session_mtime(self.session_id)
+        turn_has_answer = bool(getattr(result, 'final_answer', '') and str(result.final_answer).strip())
         failed_notes: list[str] = []
         for name, enabled in self.provider_states.items():
             if not enabled:
@@ -29089,7 +29683,7 @@ class PalaceWindow(QMainWindow):
             syn_err_short = format_inline_provider_error(str(result.synthesis.error or "error"), max_len=160)
             failed_notes.append(f'Synthesizer fallback ({syn_err_short})')
             append_runtime_error_log('synthesis', str(result.synthesis.error or 'Unknown synthesis error'))
-        if failed_notes:
+        if failed_notes and not turn_has_answer:
             self.append_status_message(
                 'Status: ' + ' · '.join(failed_notes),
                 severity='error',
@@ -29105,36 +29699,42 @@ class PalaceWindow(QMainWindow):
         ap_sum = str(getattr(result, 'autopatch_reboot_summary', '') or '')
         if applied_ap and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
             self.show_notice(f'⚡ Self-Patch Verified & Staged ({", ".join(applied_ap)}): {ap_sum} — Hot-Rebooting in 1.5s…')
-            try:
-                import re
-                from palace_ouroboros import write_post_reboot_task
-                last_q = self.last_question or ''
-                chain_match = re.search(r'\(Chain:\s*(\d+)/(\d+)\)', last_q)
-                cur_depth = int(chain_match.group(1)) if chain_match else (1 if '[POST-REBOOT CONTINUATION' in last_q else 0)
-                next_depth = cur_depth + 1
-                if next_depth <= 3:
-                    if next_depth < 3:
-                        instructions = [
-                            'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
-                            'Verify that the latest patch is working cleanly.',
-                            'If there are remaining planned improvements in your sequence, proceed autonomously WITHOUT pausing for user confirmation and apply the next planned patch directly through the Consensus Gate.',
-                            'If all planned improvements are complete, or if you hit any blocker/ambiguity, confirm to the user and report completion.',
-                        ]
-                    else:
-                        instructions = [
-                            'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
-                            'All chained patches in this sequence (up to 3) are complete. Confirm to the user that all updates are live and working.',
-                        ]
-                    write_post_reboot_task(
-                        origin='autopatch_hot_reboot',
-                        chat_session_id=self.session_id,
-                        user_request_summary=last_q,
-                        what_was_attempted=ap_sum or f'Modified {", ".join(applied_ap)}',
-                        instructions_for_agents=instructions,
-                        chain_depth=next_depth,
-                    )
-            except Exception:
-                pass
+            _seq_done = '[ALL TASKS COMPLETED' in str(getattr(result, 'final_answer', '') or '').upper()
+            if not _seq_done:
+                try:
+                    import re
+                    from palace_ouroboros import write_post_reboot_task
+                    last_q = self.last_question or ''
+                    chain_match = re.search(r'\(Chain:\s*(\d+)/(\d+)\)', last_q)
+                    cur_depth = int(chain_match.group(1)) if chain_match else (1 if '[POST-REBOOT CONTINUATION' in last_q else 0)
+                    next_depth = cur_depth + 1
+                    if '[POST-REBOOT CONTINUATION' in last_q:
+                        _ur_m = re.findall(r'for user request:\s*"([^"]+)"', last_q)
+                        if _ur_m:
+                            last_q = _ur_m[-1]
+                    if next_depth <= 3:
+                        if next_depth < 3:
+                            instructions = [
+                                'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
+                                'Verify that the latest patch is working cleanly.',
+                                'If there are remaining planned improvements in your sequence, proceed autonomously WITHOUT pausing for user confirmation and apply the next planned patch directly through the Consensus Gate.',
+                                'If all planned improvements are complete, or if you hit any blocker/ambiguity, confirm to the user and report completion.',
+                            ]
+                        else:
+                            instructions = [
+                                'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
+                                'All chained patches in this sequence (up to 3) are complete. Confirm to the user that all updates are live and working.',
+                            ]
+                        write_post_reboot_task(
+                            origin='autopatch_hot_reboot',
+                            chat_session_id=self.session_id,
+                            user_request_summary=last_q,
+                            what_was_attempted=ap_sum or f'Modified {", ".join(applied_ap)}',
+                            instructions_for_agents=instructions,
+                            chain_depth=next_depth,
+                        )
+                except Exception:
+                    pass
             if not is_frozen_app() and IS_DEVELOPER_EDITION:
                 QTimer.singleShot(1500, lambda s=ap_sum: self._schedule_autopatch_watchdog_reboot(s))
 
@@ -29394,7 +29994,7 @@ class PalaceWindow(QMainWindow):
                             self.refresh_memory_review(True)
                         else:
                             self._update_durable_memory_count()
-                    if os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+                    if os.environ.get('QT_QPA_PLATFORM') != 'offscreen' and self._context_memory_enabled():
                         import threading
                         from memory_service import auto_evolve_user_profile_from_turn
                         q_snap = str(ctx.question or '')
@@ -29423,6 +30023,46 @@ class PalaceWindow(QMainWindow):
             self.refresh_projects()
             self.refresh_sessions()
             self._sync_sidebar_working_indicator()
+
+            applied_ap = getattr(result, 'applied_autopatch_files', None) or []
+            ap_sum = str(getattr(result, 'autopatch_reboot_summary', '') or '')
+            if applied_ap and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+                if '[ALL TASKS COMPLETED' not in ans_text.upper():
+                    try:
+                        import re
+                        from palace_ouroboros import write_post_reboot_task
+                        last_q = ctx.question or ''
+                        chain_match = re.search(r'\(Chain:\s*(\d+)/(\d+)\)', last_q)
+                        cur_depth = int(chain_match.group(1)) if chain_match else (
+                            1 if '[POST-REBOOT CONTINUATION' in last_q else 0
+                        )
+                        next_depth = cur_depth + 1
+                        if '[POST-REBOOT CONTINUATION' in last_q:
+                            _ur_m = re.findall(r'for user request:\s*"([^"]+)"', last_q)
+                            if _ur_m:
+                                last_q = _ur_m[-1]
+                        if next_depth <= 3:
+                            instructions = [
+                                'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
+                                'Verify that the latest patch is working cleanly.',
+                                'If there are remaining planned improvements in your sequence, proceed autonomously WITHOUT pausing for user confirmation and apply the next planned patch directly through the Consensus Gate.',
+                                'If all planned improvements are complete, or if you hit any blocker/ambiguity, confirm to the user and report completion.',
+                            ]
+                            write_post_reboot_task(
+                                origin='autopatch_hot_reboot',
+                                chat_session_id=ctx.session_id,
+                                user_request_summary=last_q,
+                                what_was_attempted=ap_sum or f'Modified {", ".join(applied_ap)}',
+                                instructions_for_agents=instructions,
+                                chain_depth=next_depth,
+                            )
+                    except Exception:
+                        pass
+                if not is_frozen_app() and IS_DEVELOPER_EDITION:
+                    QTimer.singleShot(
+                        1500,
+                        lambda s=ap_sum: self._schedule_autopatch_watchdog_reboot(s),
+                    )
             return
 
         # Foreground UI update (ctx.session_id == self.session_id)
@@ -29579,6 +30219,8 @@ class PalaceWindow(QMainWindow):
             if restored_retry and not self.composer.toPlainText().strip():
                 self.composer.setPlainText(restored_retry)
 
+        self._stamp_active_session_mtime(getattr(ctx, 'session_id', None) or self.session_id)
+        turn_has_answer = bool(ans_text and ans_text.strip())
         failed_notes: list[str] = []
         for name, enabled in self.provider_states.items():
             if not enabled:
@@ -29604,7 +30246,7 @@ class PalaceWindow(QMainWindow):
             syn_err_short = format_inline_provider_error(str(result.synthesis.error or "error"), max_len=160)
             failed_notes.append(f'Synthesizer fallback ({syn_err_short})')
             append_runtime_error_log('synthesis', str(result.synthesis.error or 'Unknown synthesis error'))
-        if failed_notes:
+        if failed_notes and not turn_has_answer:
             self.append_status_message(
                 'Status: ' + ' · '.join(failed_notes),
                 severity='error',
@@ -29620,40 +30262,68 @@ class PalaceWindow(QMainWindow):
         ap_sum = str(getattr(result, 'autopatch_reboot_summary', '') or '')
         if applied_ap and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
             self.show_notice(f'⚡ Self-Patch Verified & Staged ({", ".join(applied_ap)}): {ap_sum} — Hot-Rebooting in 1.5s…')
-            try:
-                from palace_ouroboros import write_post_reboot_task
-                last_q = ctx.question or ''
-                chain_match = re.search(r'\(Chain:\s*(\d+)/(\d+)\)', last_q)
-                cur_depth = int(chain_match.group(1)) if chain_match else (1 if '[POST-REBOOT CONTINUATION' in last_q else 0)
-                next_depth = cur_depth + 1
-                if next_depth <= 3:
-                    if next_depth < 3:
-                        instructions = [
-                            'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
-                            'Verify that the latest patch is working cleanly.',
-                            'If there are remaining planned improvements in your sequence, proceed autonomously WITHOUT pausing for user confirmation and apply the next planned patch directly through the Consensus Gate.',
-                            'If all planned improvements are complete, or if you hit any blocker/ambiguity, confirm to the user and report completion.',
-                        ]
-                    else:
-                        instructions = [
-                            'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
-                            'All chained patches in this sequence (up to 3) are complete. Confirm to the user that all updates are live and working.',
-                        ]
-                    write_post_reboot_task(
-                        origin='autopatch_hot_reboot',
-                        chat_session_id=ctx.session_id,
-                        user_request_summary=last_q,
-                        what_was_attempted=ap_sum or f'Modified {", ".join(applied_ap)}',
-                        instructions_for_agents=instructions,
-                        chain_depth=next_depth,
-                    )
-            except Exception:
-                pass
+            _seq_done = '[ALL TASKS COMPLETED' in str(getattr(result, 'final_answer', '') or '').upper()
+            if not _seq_done:
+                try:
+                    import re
+                    from palace_ouroboros import write_post_reboot_task
+                    last_q = ctx.question or ''
+                    chain_match = re.search(r'\(Chain:\s*(\d+)/(\d+)\)', last_q)
+                    cur_depth = int(chain_match.group(1)) if chain_match else (1 if '[POST-REBOOT CONTINUATION' in last_q else 0)
+                    next_depth = cur_depth + 1
+                    if '[POST-REBOOT CONTINUATION' in last_q:
+                        _ur_m = re.findall(r'for user request:\s*"([^"]+)"', last_q)
+                        if _ur_m:
+                            last_q = _ur_m[-1]
+                    if next_depth <= 3:
+                        if next_depth < 3:
+                            instructions = [
+                                'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
+                                'Verify that the latest patch is working cleanly.',
+                                'If there are remaining planned improvements in your sequence, proceed autonomously WITHOUT pausing for user confirmation and apply the next planned patch directly through the Consensus Gate.',
+                                'If all planned improvements are complete, or if you hit any blocker/ambiguity, confirm to the user and report completion.',
+                            ]
+                        else:
+                            instructions = [
+                                'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
+                                'All chained patches in this sequence (up to 3) are complete. Confirm to the user that all updates are live and working.',
+                            ]
+                        write_post_reboot_task(
+                            origin='autopatch_hot_reboot',
+                            chat_session_id=ctx.session_id,
+                            user_request_summary=last_q,
+                            what_was_attempted=ap_sum or f'Modified {", ".join(applied_ap)}',
+                            instructions_for_agents=instructions,
+                            chain_depth=next_depth,
+                        )
+                except Exception:
+                    pass
             if not is_frozen_app() and IS_DEVELOPER_EDITION:
                 QTimer.singleShot(1500, lambda s=ap_sum: self._schedule_autopatch_watchdog_reboot(s))
         self.refresh_projects()
         self.refresh_sessions()
         self._sync_sidebar_working_indicator()
+
+    @staticmethod
+    def _is_internal_app_error(error: str) -> bool:
+        """Return True when a turn exception came from Fairybread's own local Python code rather than an AI outage."""
+        err_s = str(error or '')
+        err_low = err_s.lower()
+        internal_tokens = (
+            'unboundlocalerror', 'nameerror', 'typeerror', 'attributeerror',
+            'keyerror', 'indexerror', 'valueerror', 'zerodivisionerror',
+            'importerror', 'modulenotfounderror', 'syntaxerror', 'assertionerror',
+            'recursionerror', 'notimplementederror', 'cannot access local variable',
+            'traceback (most recent call last)',
+        )
+        if any(tok in err_low for tok in internal_tokens):
+            return True
+        outage_tokens = (
+            'no active provider', 'no provider', 'offline', 'connection refused',
+            'connection reset', 'connectionerror', 'timed out', 'timeout',
+            'dns', 'getaddrinfo', 'sslerror', 'network is unreachable', 'socket',
+        )
+        return not any(tok in err_low for tok in outage_tokens)
 
     def _on_turn_failed(self, ctx: TurnContext, error: str):
         append_runtime_error_log('turn_failed', str(error or 'Request failed'))
@@ -29681,13 +30351,23 @@ class PalaceWindow(QMainWindow):
         self._update_inline_status_banner()
         self._render_chat_items()
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.status_label.setText(f'Could not complete the request: {error}')
+        is_internal = self._is_internal_app_error(error)
+        if is_internal:
+            self.status_label.setText(f'⚠ Internal Fairybread error (your AI agents are still online): {error}')
+            self.show_notice(
+                f'Internal Fairybread error (all AI providers are still online — your prompt was restored for retry):\n{error}'
+            )
+        else:
+            self.status_label.setText(f'Could not complete the request: {error}')
         restored_err = self._clean_composer_restore_text(ctx.question or ctx.pending_prompt)
         if restored_err and not self.composer.toPlainText().strip():
             self.composer.setPlainText(restored_err)
         for name, enabled in self.provider_states.items():
             if enabled is True:
-                self.set_provider_status(name, 'Unavailable', '#e2b96b', error)
+                if is_internal:
+                    self.set_provider_status(name, 'Enabled', provider_color(name))
+                else:
+                    self.set_provider_status(name, 'Unavailable', '#e2b96b', error)
         self.refresh_sessions()
         self._sync_sidebar_working_indicator()
 
@@ -29817,13 +30497,23 @@ class PalaceWindow(QMainWindow):
         self._update_inline_status_banner()
         self._render_chat_items()
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
-        self.status_label.setText(f'Could not complete the request: {error}')
+        is_internal = self._is_internal_app_error(error)
+        if is_internal:
+            self.status_label.setText(f'⚠ Internal Fairybread error (your AI agents are still online): {error}')
+            self.show_notice(
+                f'Internal Fairybread error (all AI providers are still online — your prompt was restored for retry):\n{error}'
+            )
+        else:
+            self.status_label.setText(f'Could not complete the request: {error}')
         restored_err = self._clean_composer_restore_text(getattr(self, 'last_question', '') or self.pending_prompt)
         if restored_err and not self.composer.toPlainText().strip():
             self.composer.setPlainText(restored_err)
         for name, enabled in self.provider_states.items():
             if enabled is True:
-                self.set_provider_status(name, 'Unavailable', '#e2b96b', error)
+                if is_internal:
+                    self.set_provider_status(name, 'Enabled', provider_color(name))
+                else:
+                    self.set_provider_status(name, 'Unavailable', '#e2b96b', error)
 
     @Slot()
     def task_finished(self):

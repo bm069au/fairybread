@@ -245,6 +245,7 @@ def write_pyinstaller_spec(
         "atlas_service",
         "runtime_policy",
         "waiting_jobs",
+        "license_service",
         "cerebras.cloud.sdk",
         "PIL.Image",
         "PIL.ImageDraw",

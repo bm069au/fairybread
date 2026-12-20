@@ -1345,7 +1345,7 @@ class WindowTests(unittest.TestCase):
         from palace_config import FAIRYBREAD_VERSION, bump_minor_letter_version
         from search_service import is_terse_patch_confirmation, parse_turn_commands
 
-        self.assertEqual(FAIRYBREAD_VERSION, '0.97a')
+        self.assertEqual(FAIRYBREAD_VERSION, '0.98')
         gui_src = Path(__file__).with_name('palace_gui.py').read_text(encoding='utf-8')
         self.assertIn('Proprietary Source-Available Donationware (NOT Open Source)', gui_src)
         self.assertNotIn('open-source', gui_src.lower())
@@ -2577,7 +2577,7 @@ class VoiceUpgradeTests(unittest.TestCase):
             tools_menus = [a.menu() for a in win.menuBar().actions() if a.text() == 'Tools' and a.menu() is not None]
             self.assertEqual(len(tools_menus), 1)
             exec_acts = [a.text() for a in tools_menus[0].actions() if not a.isSeparator() and a.text().strip()]
-            self.assertTrue(any('Options' in t for t in exec_acts), msg=f'Expected Options... in Tools menu, got: {exec_acts}')
+            self.assertTrue(any('Settings' in t for t in exec_acts), msg=f'Expected Settings... in Tools menu, got: {exec_acts}')
             self.assertFalse(any('Memory Palace Manager' in t or 'Standing Memory Fact' in t for t in exec_acts))
         finally:
             win._force_quit = True
@@ -3757,28 +3757,32 @@ class VoiceUpgradeTests(unittest.TestCase):
                 self.assertLess(idx_send, idx_live)
                 self.assertLess(idx_live, idx_exp)
 
-                # Test red strikethrough HTML formatting (keeps regular code brackets safe)
+                # Skipped-word markers render as plain text; code brackets stay intact.
                 html_out = win._format_skipped_fillers_html('Check dict[key] ~~ummm~~ ~~cough~~ now')
-                self.assertIn('text-decoration:line-through', html_out)
-                self.assertIn('#f87171', html_out)
-                self.assertIn('dict[key]', html_out)
-                self.assertNotIn('text-decoration:line-through;">key', html_out)
+                self.assertEqual(html_out, 'Check dict[key] ummm cough now')
+                self.assertNotIn('line-through', html_out)
+                self.assertNotIn('#f87171', html_out)
 
-                # Speak Only keeps composer clean while showing muted red strikethrough in voice_heard_strip
+                # Speak Only keeps the composer clean and shows skipped words as plain text.
                 save_voice_settings({'spoken_fillers_list': '"um", "uh", "ahh"'}, config_path=cfg)
                 win._activate_voice_input_only_mode(auto_start_live_voice=False)
                 win._handle_voice_input_only_transcript('Uh [sniff] check my calendar')
                 self.assertEqual(win.composer.toPlainText(), 'check my calendar')
-                self.assertIn('line-through', win.voice_heard_strip.text())
+                self.assertIn('Uh', win.voice_heard_strip.text())
                 self.assertIn('sniff', win.voice_heard_strip.text())
+                self.assertNotIn('line-through', win.voice_heard_strip.text())
+                self.assertNotIn('#f87171', win.voice_heard_strip.text())
 
-                # Toggle shortcut/menu action hides & persists highlight_spoken_fillers=False, then restores True
+                # Toggle hides the preview when off and restores it without red formatting when on.
                 self.assertFalse(win._toggle_show_skipped_fillers())
                 self.assertEqual(win.voice_heard_strip.text(), '')
+                self.assertNotIn('#f87171', win.voice_heard_strip.text())
+                self.assertNotIn('line-through', win.voice_heard_strip.text())
                 self.assertFalse(bool(load_voice_settings(config_path=cfg).get('highlight_spoken_fillers', True)))
                 self.assertTrue(win._toggle_show_skipped_fillers())
                 self.assertTrue(bool(load_voice_settings(config_path=cfg).get('highlight_spoken_fillers', False)))
-                self.assertIn('line-through', win.voice_heard_strip.text())
+                self.assertNotIn('line-through', win.voice_heard_strip.text())
+                self.assertNotIn('#f87171', win.voice_heard_strip.text())
             finally:
                 win._force_quit = True
                 win.close()

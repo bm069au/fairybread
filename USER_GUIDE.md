@@ -1,4 +1,4 @@
-# Fairybread (Beta v0.97a) — User Guide & Setup Handbook
+# Fairybread (Beta v0.98) — User Guide & Setup Handbook
 
 **Created by Brett Martin Moore (`bm069au@gmail.com`)** · Official site: [fairybread.me](https://fairybread.me) · **Live IRC Support:** [**`#Fairybread` on Rizon IRC**](https://qchat.rizon.net/?channels=Fairybread) (`irc.rizon.net:+6697`)
 
@@ -38,19 +38,23 @@ If you want to kick the tires without entering a card, start with just **2 free 
 
 ---
 
-### Setup 2 *(Recommended)* — OpenRouter + Top-Tier Voice + Good Graphics (The Real Fairybread Experience)
+### Setup 2 *(Recommended)* — Connect the Main AI Providers Directly (BYOK — Best Quality & Value)
 
-This is the sweet spot for almost everyone: **just 2 keys total** gives you balanced thinking models, high-resolution graphics, and natural human voice chat without managing ten different accounts or monthly subscriptions.
+This is the primary recommended path for the real Fairybread experience: connect a few top providers directly with your own API keys. You stay in full control, pay only for what you actually use, and avoid middleman markup. Start with **2 direct keys**, then add a 3rd only if you want the fastest flagship graphics.
 
-#### Step 1: Balanced Thinking Models (and Graphics!) via OpenRouter (`1 Key`)
-1. Go to [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys), create an account, and click **Create API Key**.
-2. Add **`$5–$10` USD** in prepaid credits (for personal everyday chat that usually lasts weeks or months—and you can set a hard dollar cap directly on the key so there are never surprise charges).
-3. Paste that single key into **Settings → AI Providers & Keys → OpenRouter** and select the **Balanced** preset tier (or **Flagship** for heavyweight models).
-4. Immediately unlocks balanced thinking models from **Claude**, **ChatGPT/GPT**, **Gemini**, **DeepSeek**, **Mistral**, **Qwen**, **Grok**, and **Cohere** side by side.
+#### Step 1: Balanced Thinking Models — Direct Key (`2 Keys`)
+1. Pick any two from the main AI providers below and paste their keys into **Settings → AI Providers & Keys**:
+   - **OpenAI** ([platform.openai.com/api-keys](https://platform.openai.com/api-keys)) — ChatGPT/GPT family.
+   - **Anthropic** ([console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys)) — Claude family.
+   - **Google Gemini** ([aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)) — Gemini family.
+   - **DeepSeek** ([platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys)) — excellent affordable reasoning.
+2. Set each provider’s default tier to **Balanced** (or **Flagship** for heavyweight models) in **Settings**.
+3. Fairybread automatically unlocks top models from **OpenAI**, **Claude**, **Gemini**, and **DeepSeek** side by side, with automatic fallbacks if one provider ever throttles.
 
-#### Step 2: Good Graphics (Included via OpenRouter, or Direct Flagship Upgrade)
-- **With OpenRouter alone (zero extra keys):** Open **Settings → Agent Defaults → Graphics & Image Engine** and select **`OpenRouter → OpenAI GPT-5.4 Image 2`** as your Primary Image Engine so that single OpenRouter key handles high-resolution image generation right away.
-- **Optional Direct Graphics Upgrade (`3rd Key`):** If you want Fairybread's fastest default flagship + draft image pair (**`gpt-image-2.6-sunburst` / `gpt-image-2.6-flare`** or **`gemini-3-pro-image` / `gemini-3.1-flash-image`**), add a direct **OpenAI** or **Google Gemini** key.
+#### Step 2: Good Graphics — Direct Flagship Engines (Included with OpenAI or Google Gemini)
+- If you already added an **OpenAI** key above, open **Settings → Agent Defaults → Graphics & Image Engine** and choose **`gpt-image-2.6-sunburst` / `gpt-image-2.6-flare`** as your Primary + Draft pair.
+- If you already added a **Google Gemini** key, choose **`gemini-3-pro-image` / `gemini-3.1-flash-image`** instead.
+- Either way your existing direct key handles high-resolution image generation and pixel-anchored editing right away — no extra account needed.
 
 #### Step 3: Good Voice Chat — Pick 1 Top-Tier Voice Engine *(Inexpensive & Starts Free)*
 Dedicated voice engines cost very little for personal use, give **free starter credits** so you can try them first, and transform voice chat from robotic to natural conversation. Open **Settings → Voice & Audio** and pick **just one**:
@@ -60,6 +64,25 @@ Dedicated voice engines cost very little for personal use, give **free starter c
 - **ElevenLabs *(Studio Realism & Voice Cloning)*:** **`10,000` free characters/month** to test; Starter is **`$5/month`** (`30,000` chars) for studio acting and custom cloned voices. Portal: [elevenlabs.io/app/settings/api-keys](https://elevenlabs.io/app/settings/api-keys).
 
 *(Voice input / dictation works automatically through `OpenRouter Audio`—or add a free **Groq** key for ultra-fast free Whisper dictation. You can also test `OpenRouter Audio` for speech output first before adding a specialist voice key.)*
+
+---
+
+### Setup 3 — OpenRouter Single-Account Convenience (One Key for Many Models)
+
+If you'd rather manage just **one account and one prepaid balance** instead of multiple provider dashboards, use **OpenRouter** in place of Step 1 above. This is the single-account convenience option, not the primary recommended path for best pricing/quality.
+
+#### Step 1: Balanced Thinking Models via OpenRouter (`1 Key`)
+1. Go to [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys), create an account, and click **Create API Key**.
+2. Add **`$5–$10` USD** in prepaid credits (for personal everyday chat that usually lasts weeks or months—and you can set a hard dollar cap directly on the key so there are never surprise charges).
+3. Paste that single key into **Settings → AI Providers & Keys → OpenRouter** and select the **Balanced** preset tier (or **Flagship** for heavyweight models).
+4. Immediately unlocks balanced thinking models from **Claude**, **ChatGPT/GPT**, **Gemini**, **DeepSeek**, **Mistral**, **Qwen**, **Grok**, and **Cohere** side by side.
+
+#### Step 2: Good Graphics via OpenRouter
+- Open **Settings → Agent Defaults → Graphics & Image Engine** and select **`OpenRouter → OpenAI GPT-5.4 Image 2`** as your Primary Image Engine so that single OpenRouter key handles high-resolution image generation right away.
+- For Fairybread's fastest flagship + draft pair (**`gpt-image-2.6-sunburst` / `gpt-image-2.6-flare`** or **`gemini-3-pro-image` / `gemini-3.1-flash-image`**), add a direct **OpenAI** or **Google Gemini** key instead.
+
+#### Step 3: Good Voice Chat
+Use **Step 3 from Setup 2** above — the voice engine choices are identical, and microphone dictation works through `OpenRouter Audio` or a free **Groq** key.
 
 ---
 

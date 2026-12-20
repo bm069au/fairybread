@@ -49,6 +49,7 @@ EXCLUDED_FILES = {
     "palace_config.json",
     "credentials.json",
     "ask_gpt_WORKING_BACKUP.py",
+    "owner_keygen.py",
 }
 
 

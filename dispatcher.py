@@ -79,8 +79,18 @@ def _notify(callback: Callable[..., Any] | None, *args: Any) -> None:
     if callback is not None:
         try:
             callback(*args)
-        except Exception:
-            pass
+        except Exception as exc:
+            try:
+                from palace_config import append_runtime_error_log
+
+                cb_name = getattr(callback, "__qualname__", getattr(callback, "__name__", type(callback).__name__))
+                err_msg = str(exc).replace("\r", " ").replace("\n", " ")[:500]
+                append_runtime_error_log(
+                    "dispatcher.notify",
+                    f"{cb_name}: {type(exc).__name__}: {err_msg}",
+                )
+            except Exception:
+                pass
 
 def _positive(value: Any) -> float:
     try:
@@ -112,6 +122,27 @@ def _resolve_override(name: str, provider: Any, override: str | None) -> str | N
         ) or None
     except Exception:
         return str(override).strip() or None
+
+def _override_model_tick(provider: str, model_id: str | None) -> int:
+    if not model_id:
+        return 0
+    m_clean = str(model_id).strip()
+    p_clean = str(provider or "").strip().lower()
+    try:
+        from streaming.capability_matrix import MODEL_CAPABILITY_MATRIX
+        rec = MODEL_CAPABILITY_MATRIX.get((p_clean, m_clean))
+        if isinstance(rec, dict) and rec.get("max_capability_tick"):
+            return int(rec["max_capability_tick"])
+    except Exception:
+        pass
+    try:
+        from palace_config import PROVIDER_MODEL_LADDER
+        for entry in PROVIDER_MODEL_LADDER.get(p_clean, ()) or ():
+            if str(entry.get("model", "")) == m_clean:
+                return int(entry.get("tick", 0) or 0)
+    except Exception:
+        pass
+    return 0
 
 def _legacy_kwargs(generate: Callable[..., Any], values: dict[str, Any]) -> dict[str, Any]:
     try:
@@ -708,6 +739,13 @@ class ProviderDispatcher:
             candidate for candidate in dict.fromkeys([name, *self.registry.names()])
             if callable(getattr(self.registry.get(candidate), "generate_stream", None))
         ]
+        if override:
+            ov_tick = _override_model_tick(name, override)
+            if ov_tick > ctx.target:
+                ctx = _Round(
+                    ctx.stage, ctx.health, ov_tick, ctx.floor,
+                    ctx.domains, ctx.on_telemetry, ctx.cancel_event,
+                )
         catalog = self._catalog(ctx, names)
         route, probe = self._primary(self._route(name, override, force=False), catalog, ctx)
         if route is None:
@@ -1046,8 +1084,18 @@ class ProviderDispatcher:
         if not names or _cancelled(cancel_event):
             return {}
 
+        eff_target_tick = int(target_tick)
+        if isinstance(model_overrides, dict) and model_overrides:
+            for _ov_p, _ov_m in model_overrides.items():
+                if _ov_p in names and _ov_m:
+                    try:
+                        _prov_obj = self.registry.get(_ov_p)
+                    except Exception:
+                        _prov_obj = None
+                    _resolved_m = _resolve_override(_ov_p, _prov_obj, _ov_m) or str(_ov_m)
+                    eff_target_tick = max(eff_target_tick, _override_model_tick(_ov_p, _resolved_m))
         ctx = _Round(
-            stage, health_registry, target_tick, hard_floor_tick,
+            stage, health_registry, eff_target_tick, hard_floor_tick,
             tuple(required_domains), on_telemetry, cancel_event,
         )
         seats: dict[str, _Seat] = {}
