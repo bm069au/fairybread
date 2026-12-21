@@ -1198,6 +1198,7 @@ def validate_staged_palace(run_unit_tests: bool = True) -> dict[str, Any]:
             capture_output=True,
             text=True,
             timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         output = (proc.stdout + "\n" + proc.stderr).strip()
         passed = proc.returncode == 0

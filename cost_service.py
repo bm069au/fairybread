@@ -23,10 +23,11 @@ from palace_config import PROVIDER_TOKEN_RATES_PER_1M, get_appdata_root
 MODEL_TOKEN_RATES_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-4-carbon": (2.00, 10.00),
     "gemini-4-neon": (0.50, 3.00),
+    "gemini-helium": (1.50, 7.50),
     "gemini-4-hydrogen": (0.15, 0.60),
     "gemini-3.8-flash": (0.15, 0.60),
     "gemini-3.5-flash": (0.15, 0.60),
-    "gemini-3.5-flash-lite": (0.075, 0.30),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-2.5-pro": (1.25, 10.00),
     "gemini-2.5-flash-lite": (0.075, 0.30),
     "gemini-2.5-flash": (0.15, 0.60),

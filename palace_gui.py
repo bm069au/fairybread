@@ -83,12 +83,19 @@ from palace_config import (
     PRIMARY_IMAGE_ENGINE_CHOICES,
     PROVIDER_CATALOG,
     PROVIDER_CEILING_GROUPS,
+    SOLO_TIER_COLORS,
+    SOLO_TIER_META,
     SQUAD_ICON_CHOICES,
     VIDEO_ENGINE_CHOICES,
     append_runtime_error_log,
     assess_squad_readiness,
+    build_dynamic_solo_presets,
+    build_dynamic_squad_presets,
     clean_given_name,
+    clone_preset_to_custom_profile,
     combine_squad_icon_and_name,
+    provider_supports_dual_gear,
+    resolve_dual_gear_models,
     format_inline_provider_error,
     get_app_install_dir,
     get_appdata_root,
@@ -9169,6 +9176,104 @@ class ManageAIsDialog(QDialog):
         except Exception:
             self._deleted_builtin_squads = set()
 
+        # Native Windows 11 dark-charcoal Preset Tiers banner (built-in defaults are locked; Clone... creates a custom profile)
+        _preset_banner = QFrame()
+        _preset_banner.setObjectName('presetTiersBanner')
+        _preset_banner.setStyleSheet(
+            'QFrame#presetTiersBanner { background: #1e1e1e; border: 1px solid #2e3138; border-radius: 8px; }'
+        )
+        _pb_lay = QVBoxLayout(_preset_banner)
+        _pb_lay.setContentsMargins(10, 8, 10, 8)
+        _pb_lay.setSpacing(6)
+        _primary_preset_prov = 'gemini'
+        for _pk_cand in ('gemini', 'openai', 'deepseek', 'mistral', 'qwen', 'groq', 'cohere', 'cerebras'):
+            if (getattr(self, 'provider_states', {}) or {}).get(_pk_cand) is True:
+                _primary_preset_prov = _pk_cand
+                break
+        _pb_hdr = QLabel(
+            f'<b>Preset Tiers — {provider_display_name(_primary_preset_prov)}</b> '
+            '<span style="color:#8b949e; font-size:11px;">(Flagship MAX is default · Built-in tiers are locked; click Clone… to customize)</span>'
+        )
+        _pb_hdr.setWordWrap(True)
+        _pb_lay.addWidget(_pb_hdr)
+        _preset_rows_box = QVBoxLayout()
+        _preset_rows_box.setSpacing(4)
+        for _pr_dict in build_dynamic_solo_presets(_primary_preset_prov):
+            _t_col = str(_pr_dict.get('color') or SOLO_TIER_COLORS.get(str(_pr_dict.get('tier_key') or ''), '#dc3545'))
+            _is_def = bool(_pr_dict.get('default', False))
+            _pr_row = QFrame()
+            _pr_row.setStyleSheet(
+                f'QFrame {{ background: #171717; border: 1px solid {"#0078d4" if _is_def else "#2b2e35"}; '
+                f'border-left: 4px solid {_t_col}; border-radius: 5px; }}'
+            )
+            _pr_hl = QHBoxLayout(_pr_row)
+            _pr_hl.setContentsMargins(8, 4, 8, 4)
+            _pr_hl.setSpacing(8)
+            _badge = str(_pr_dict.get('badge') or '').upper()
+            _m_hint = str(_pr_dict.get('model') or '')
+            _ex_hint = str(_pr_dict.get('executor_model') or '')
+            _pair_txt = f'{_m_hint} + {_ex_hint}' if _ex_hint else _m_hint
+            _pr_txt = QLabel(
+                f'<b>{html.escape(str(_pr_dict.get("label") or ""))}</b> '
+                f'<span style="color:{_t_col}; font-weight:700; font-size:10px;">[{html.escape(_badge)}]</span> '
+                f'<span style="color:#8b949e; font-size:11px;">{html.escape(_pair_txt)} — {html.escape(str(_pr_dict.get("description") or ""))}</span>'
+            )
+            _pr_txt.setWordWrap(True)
+            _pr_hl.addWidget(_pr_txt, 1)
+            _lock_lbl = QLabel('Locked')
+            _lock_lbl.setStyleSheet('color:#8b949e; font-size:10px; border:none; background:transparent;')
+            _pr_hl.addWidget(_lock_lbl, 0)
+            _clone_btn = QPushButton('Clone…')
+            _clone_btn.setStyleSheet(
+                'QPushButton { background:#2b2d30; color:#f0f6fc; border:1px solid #3c4048; '
+                'border-radius:4px; padding:2px 8px; font-size:11px; } '
+                'QPushButton:hover { background:#383b40; border-color:#0078d4; }'
+            )
+            def _on_clone_preset(_c=False, pd=dict(_pr_dict)):
+                _def_name = f"{pd.get('label', 'Preset')} Custom"
+                _cname, _ok = QInputDialog.getText(w, 'Clone Preset to Custom Profile', 'Custom profile name:', text=_def_name)
+                _cname = str(_cname or '').strip()
+                if not _ok or not _cname:
+                    return
+                _cloned = clone_preset_to_custom_profile(pd, _cname)
+                _base_slug = re.sub(r'[^a-z0-9_]+', '_', str(_cloned.get('id') or _cname).lower()).strip('_') or 'custom_profile'
+                _slug = _base_slug
+                _n_idx = 2
+                while _slug in self._squads_data:
+                    _slug = f'{_base_slug}_{_n_idx}'
+                    _n_idx += 1
+                _prov = str(pd.get('provider') or _primary_preset_prov)
+                self._squads_data[_slug] = {
+                    'label': _cname,
+                    'icon': '⚙',
+                    'providers': [_prov],
+                    'profile_kind': 'single',
+                    'max_ais': 1,
+                    'deliberation_rounds': 1,
+                    'deliberate': False,
+                    'model_overrides': {_prov: str(pd.get('model') or '')} if pd.get('model') else {},
+                    'dual_gear_mode': str(pd.get('dual_gear_mode') or ''),
+                    'tier_key': str(pd.get('tier_key') or 'flagship'),
+                    'show_in_quick_list': True,
+                    'context_depth': 'standard',
+                    'category': 'text',
+                    'locked': False,
+                }
+                try:
+                    save_ai_squads(
+                        self._squads_data,
+                        config_path=self.config_path,
+                        deleted_builtin_squads=sorted(getattr(self, '_deleted_builtin_squads', set())),
+                    )
+                except Exception:
+                    pass
+                _populate_squad_list(_slug)
+            _clone_btn.clicked.connect(_on_clone_preset)
+            _pr_hl.addWidget(_clone_btn, 0)
+            _preset_rows_box.addWidget(_pr_row)
+        _pb_lay.addLayout(_preset_rows_box)
+        lay.addWidget(_preset_banner)
+
         split_row = QHBoxLayout()
         split_row.setSpacing(14)
 
@@ -9322,6 +9427,22 @@ class ManageAIsDialog(QDialog):
             'Optional per-profile model overrides (provider=model, comma-separated). Automatically translates for OpenRouter seats.'
         )
         form.addRow('Model Overrides:', self.squad_overrides_edit)
+        try:
+            _dg_sup = bool(provider_supports_dual_gear(_primary_preset_prov))
+            if _dg_sup:
+                _dg_p, _dg_e = resolve_dual_gear_models(_primary_preset_prov, 'high')
+                _dg_txt = f'Dual-Gear Coding: Supported for {provider_display_name(_primary_preset_prov)} ({_dg_p} planner + {_dg_e} executor)'
+                _dg_col = '#2ea043'
+            else:
+                _dg_txt = f'Dual-Gear Coding: Not supported for {provider_display_name(_primary_preset_prov)} (single model used)'
+                _dg_col = '#8b949e'
+        except Exception:
+            _dg_txt = 'Dual-Gear Coding: Check provider settings'
+            _dg_col = '#8b949e'
+        self.squad_dual_gear_info_lbl = QLabel(_dg_txt)
+        self.squad_dual_gear_info_lbl.setWordWrap(True)
+        self.squad_dual_gear_info_lbl.setStyleSheet(f'color:{_dg_col}; font-size:11px;')
+        form.addRow('', self.squad_dual_gear_info_lbl)
         right_lay.addLayout(form)
 
         self.squad_rounds_row_widget = QWidget()
@@ -14783,6 +14904,15 @@ class PalaceWindow(QMainWindow):
             )
             write_ready_heartbeat(os.getpid(), status='READY')
             try:
+                import parked_work_service as _pws_boot
+                _pws_boot.recover_interrupted_jobs()
+            except Exception:
+                pass
+            try:
+                self._refresh_parked_work_pill()
+            except Exception:
+                pass
+            try:
                 ensure_golden_baseline_edition()
             except Exception:
                 pass
@@ -15110,7 +15240,7 @@ class PalaceWindow(QMainWindow):
         # Right-docked top-bar controls (single source of truth; reclaims old 40px header strip)
         top_dock_widget = QWidget(menubar)
         top_dock_layout = QHBoxLayout(top_dock_widget)
-        top_dock_layout.setContentsMargins(6, 2, 8, 2)
+        top_dock_layout.setContentsMargins(6, 2, 32, 2)
         top_dock_layout.setSpacing(6)
 
         self.conversation_title = ResponsiveBarLabel('New conversation')
@@ -15161,6 +15291,15 @@ class PalaceWindow(QMainWindow):
         self.idle_switch_btn.toggled.connect(self._on_idle_switch_toggled)
         self.idle_switch_btn.hide()
         top_dock_layout.addWidget(self.idle_switch_btn)
+
+        self.parked_work_btn = QPushButton('⚠ 0 Parked')
+        self.parked_work_btn.setObjectName('parkedWorkButton')
+        self.parked_work_btn.setFixedHeight(24)
+        self.parked_work_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.parked_work_btn.setToolTip('View failed or interrupted jobs safely parked in Memory Palace')
+        self.parked_work_btn.clicked.connect(self.show_parked_work_dialog)
+        self.parked_work_btn.hide()
+        top_dock_layout.addWidget(self.parked_work_btn)
 
         self.no_history_btn = QPushButton(' History')
         self.no_history_btn.setIcon(no_history_qicon(False))
@@ -15922,7 +16061,347 @@ class PalaceWindow(QMainWindow):
             self.show_notice(f'Failed to open Live Support window: {err}')
             return None
 
-    def show_user_guide_dialog(self, parent_widget: QWidget | None = None):
+    def _refresh_parked_work_pill(self) -> None:
+        btn = getattr(self, 'parked_work_btn', None)
+        if btn is None:
+            return
+        try:
+            import parked_work_service as _pws
+            total, critical = _pws.counts()
+        except Exception:
+            total, critical = 0, 0
+        if total <= 0:
+            btn.setVisible(False)
+            return
+        btn.setText(f'⚠ {total} Parked')
+        if critical > 0:
+            btn.setStyleSheet(
+                'QPushButton { background: #3a1c1e; color: #ff8a80; border: 1px solid #dc3545; '
+                'padding: 1px 9px; border-radius: 6px; font-weight: 700; font-size: 11px; } '
+                'QPushButton:hover { background: #4e2326; color: #ffb3ac; }'
+            )
+            btn.setToolTip(f'{total} parked job(s) waiting ({critical} critical Fairybread bug) — click for summary')
+        else:
+            btn.setStyleSheet(
+                'QPushButton { background: #342a16; color: #f0b849; border: 1px solid #d29922; '
+                'padding: 1px 9px; border-radius: 6px; font-weight: 700; font-size: 11px; } '
+                'QPushButton:hover { background: #46381d; color: #ffd070; }'
+            )
+            btn.setToolTip(f'{total} parked job(s) waiting — click for summary')
+        btn.setVisible(True)
+
+    def show_parked_work_dialog(self, parent_widget: QWidget | None = None):
+        """Two-step Zero-Loss Parked Work Library viewer (Summary first, Full Record on demand)."""
+        try:
+            import parked_work_service as _pws
+        except Exception as exc:
+            self.show_notice(f'Parked Work Library unavailable: {exc}')
+            return
+        parent_w = parent_widget if isinstance(parent_widget, QWidget) else self
+        dlg = QDialog(parent_w)
+        _apply_windows_dialog_flags(dlg, resizable=True)
+        dlg.setWindowTitle('Parked Work Library')
+        dlg.resize(780, 580)
+        dlg.setMinimumSize(620, 440)
+        dlg.setStyleSheet('QDialog { background:#1e1e1e; color:#f0f6fc; } QLabel { color:#e6edf3; background:transparent; }')
+        root = QVBoxLayout(dlg)
+        root.setContentsMargins(14, 14, 14, 14)
+        root.setSpacing(10)
+
+        from PySide6.QtWidgets import QStackedWidget
+        stack = QStackedWidget(dlg)
+        root.addWidget(stack, 1)
+
+        # Page 0: Summary View
+        summary_page = QWidget()
+        sum_lay = QVBoxLayout(summary_page)
+        sum_lay.setContentsMargins(0, 0, 0, 0)
+        sum_lay.setSpacing(8)
+        sum_hdr = QLabel('<b>Parked Work Library</b> — Summary View')
+        sum_hdr.setStyleSheet('font-size:15px; color:#f0f6fc;')
+        sum_lay.addWidget(sum_hdr)
+        sum_sub = QLabel('New tabs see only a 1-line flag so zero tokens are wasted. Click View Full Details to inspect preserved input, logs, and unapplied patches.')
+        sum_sub.setWordWrap(True)
+        sum_sub.setStyleSheet('font-size:12px; color:#9da5b4;')
+        sum_lay.addWidget(sum_sub)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet('QScrollArea { background:#1e1e1e; border:none; }')
+        cards_host = QWidget()
+        cards_lay = QVBoxLayout(cards_host)
+        cards_lay.setContentsMargins(0, 0, 4, 0)
+        cards_lay.setSpacing(10)
+        scroll.setWidget(cards_host)
+        sum_lay.addWidget(scroll, 1)
+
+        # Page 1: Full Record View
+        detail_page = QWidget()
+        det_lay = QVBoxLayout(detail_page)
+        det_lay.setContentsMargins(0, 0, 0, 0)
+        det_lay.setSpacing(8)
+        det_title = QLabel('<b>Full Record</b>')
+        det_title.setStyleSheet('font-size:14px; color:#f0f6fc;')
+        det_lay.addWidget(det_title)
+        det_inp_lbl = QLabel('<b>1. Original Human Input (verbatim)</b>')
+        det_lay.addWidget(det_inp_lbl)
+        det_inp_box = QTextEdit()
+        det_inp_box.setReadOnly(True)
+        det_inp_box.setMaximumHeight(110)
+        det_inp_box.setStyleSheet('background:#171717; color:#e6edf3; border:1px solid #333740; border-radius:6px; padding:6px;')
+        det_lay.addWidget(det_inp_box)
+        det_log_lbl = QLabel('<b>2. Failure Summary &amp; Process Log</b>')
+        det_lay.addWidget(det_log_lbl)
+        det_log_box = QTextEdit()
+        det_log_box.setReadOnly(True)
+        det_log_box.setMaximumHeight(140)
+        det_log_box.setStyleSheet('background:#171717; color:#d2d8e0; border:1px solid #333740; border-radius:6px; padding:6px; font-family:Consolas, monospace; font-size:11.5px;')
+        det_lay.addWidget(det_log_box)
+        det_code_lbl = QLabel('<b>3. Preserved Unapplied Patches / Code</b>')
+        det_lay.addWidget(det_code_lbl)
+        det_code_box = QTextEdit()
+        det_code_box.setReadOnly(True)
+        det_code_box.setStyleSheet('background:#111317; color:#a8d1ff; border:1px solid #333740; border-radius:6px; padding:6px; font-family:Consolas, monospace; font-size:11.5px;')
+        det_lay.addWidget(det_code_box, 1)
+
+        cur_rec_id = {'id': '', 'input': '', 'target': 'external'}
+        det_btns = QHBoxLayout()
+        det_fix_btn = QPushButton('Fix Bug First / Retry')
+        det_fix_btn.setStyleSheet('background:#0078d4; color:#ffffff; border:1px solid #1a8be0; border-radius:5px; padding:5px 14px; font-weight:600;')
+        det_copy_btn = QPushButton('Copy All')
+        det_copy_btn.setStyleSheet('background:#2b2d30; color:#f0f6fc; border:1px solid #3c4048; border-radius:5px; padding:5px 12px;')
+        det_clear_btn = QPushButton('Clear')
+        det_clear_btn.setStyleSheet('background:#2b2d30; color:#f0f6fc; border:1px solid #3c4048; border-radius:5px; padding:5px 12px;')
+        det_back_btn = QPushButton('Back')
+        det_back_btn.setStyleSheet('background:#2b2d30; color:#f0f6fc; border:1px solid #3c4048; border-radius:5px; padding:5px 12px;')
+        det_btns.addWidget(det_fix_btn)
+        det_btns.addWidget(det_copy_btn)
+        det_btns.addStretch(1)
+        det_btns.addWidget(det_clear_btn)
+        det_btns.addWidget(det_back_btn)
+        det_lay.addLayout(det_btns)
+
+        stack.addWidget(summary_page)
+        stack.addWidget(detail_page)
+
+        def _send_to_composer(txt: str):
+            if hasattr(self, 'composer') and txt:
+                self.composer.setPlainText(txt)
+            dlg.accept()
+
+        def _open_details(jid: str):
+            rec = _pws.full_record(jid)
+            if not rec:
+                self.show_notice('That parked record is no longer present.')
+                _rebuild_cards()
+                return
+            cur_rec_id['id'] = jid
+            cur_rec_id['input'] = str(rec.get('original_input') or '')
+            cur_rec_id['target'] = str(rec.get('target') or 'external')
+            is_crit = bool(rec.get('critical'))
+            det_title.setText(f'<b>{html.escape(str(rec.get("title") or "Parked Job"))}</b>')
+            det_inp_box.setPlainText(cur_rec_id['input'])
+            log_lines = [
+                f"TARGET    : {'Fairybread Internal (CRITICAL)' if is_crit else 'External App (Flag Only)'}",
+                f"UPDATED   : {rec.get('updated') or ''}",
+                f"PROVIDERS : {', '.join(rec.get('providers') or []) or 'n/a'}",
+                f"SUMMARY   : {rec.get('summary') or ''}",
+                "",
+                str(rec.get('failure') or ''),
+            ]
+            code_parts = []
+            for ev in rec.get('events') or []:
+                ek = str(ev.get('kind') or '')
+                if ek in ('patch', 'code'):
+                    code_parts.append(f"--- [{ek.upper()}] {ev.get('stamp') or ''} ({ev.get('provider') or ''}) ---\n{ev.get('body') or ''}")
+                else:
+                    log_lines.append(f"[{ev.get('stamp') or ''}] ({ek}) {str(ev.get('body') or '')[:400]}")
+            det_log_box.setPlainText('\n'.join(log_lines).strip())
+            det_code_box.setPlainText('\n\n'.join(code_parts) if code_parts else '(No patch or code blocks were captured before exit.)')
+            det_fix_btn.setText('Fix Fairybread Bug' if is_crit else 'Retry / Load Prompt')
+            stack.setCurrentIndex(1)
+
+        def _rebuild_cards():
+            while cards_lay.count():
+                item = cards_lay.takeAt(0)
+                if item.widget() is not None:
+                    item.widget().deleteLater()
+            rows = _pws.list_parked()
+            sum_hdr.setText(f'<b>Parked Work Library</b> ({len(rows)} item{"s" if len(rows) != 1 else ""})')
+            self._refresh_parked_work_pill()
+            if not rows:
+                empty_lbl = QLabel('No parked jobs waiting. The top-bar alert pill is hidden.')
+                empty_lbl.setStyleSheet('color:#8b949e; padding:24px; font-size:13px;')
+                cards_lay.addWidget(empty_lbl)
+                cards_lay.addStretch(1)
+                return
+            for r in rows:
+                is_crit = bool(r.get('critical'))
+                bar_col = '#dc3545' if is_crit else '#d29922'
+                badge_txt = 'CRITICAL · FAIRYBREAD BUG' if is_crit else 'EXTERNAL APP'
+                badge_fg = '#ff8a80' if is_crit else '#f0b849'
+                badge_bg = '#3e1d20' if is_crit else '#342a16'
+                card = QFrame()
+                card.setStyleSheet(
+                    f'QFrame {{ background:#171717; border:1px solid #333740; border-left:4px solid {bar_col}; border-radius:6px; }}'
+                )
+                cl = QVBoxLayout(card)
+                cl.setContentsMargins(12, 10, 12, 10)
+                cl.setSpacing(6)
+                top_r = QHBoxLayout()
+                b_lbl = QLabel(badge_txt)
+                b_lbl.setStyleSheet(f'background:{badge_bg}; color:{badge_fg}; border:1px solid {bar_col}; border-radius:4px; padding:2px 8px; font-size:10.5px; font-weight:700;')
+                top_r.addWidget(b_lbl, 0)
+                top_r.addStretch(1)
+                ts_lbl = QLabel(str(r.get('updated') or ''))
+                ts_lbl.setStyleSheet('color:#8b949e; font-size:11px; border:none;')
+                top_r.addWidget(ts_lbl, 0)
+                cl.addLayout(top_r)
+                t_lbl = QLabel(f'<b>{html.escape(str(r.get("title") or "Parked Job"))}</b>')
+                t_lbl.setWordWrap(True)
+                t_lbl.setStyleSheet('font-size:13.5px; border:none;')
+                cl.addWidget(t_lbl)
+                s_lbl = QLabel(html.escape(str(r.get('summary') or '')))
+                s_lbl.setWordWrap(True)
+                s_lbl.setStyleSheet('color:#c9d1d9; font-size:12px; border:none;')
+                cl.addWidget(s_lbl)
+                b_row = QHBoxLayout()
+                det_b = QPushButton('View Full Details')
+                det_b.setStyleSheet('background:#0078d4; color:#ffffff; border:1px solid #1a8be0; border-radius:4px; padding:4px 12px; font-weight:600; font-size:11.5px;')
+                det_b.clicked.connect(lambda _c=False, j=r['id']: _open_details(j))
+                act_b = QPushButton('Fix Bug First' if is_crit else 'Retry')
+                act_b.setStyleSheet(f'background:{badge_bg}; color:{badge_fg}; border:1px solid {bar_col}; border-radius:4px; padding:4px 12px; font-size:11.5px;')
+                act_b.clicked.connect(lambda _c=False, j=r['id'], crit=is_crit: _send_to_composer(
+                    f"Investigate and fix the parked Fairybread bug ({j[:8]}) first, preserving its original work."
+                    if crit else str((_pws.full_record(j) or {}).get('original_input') or '')
+                ))
+                clr_b = QPushButton('Clear')
+                clr_b.setStyleSheet('background:#2b2d30; color:#c9d1d9; border:1px solid #3c4048; border-radius:4px; padding:4px 10px; font-size:11.5px;')
+                clr_b.clicked.connect(lambda _c=False, j=r['id']: (_pws.clear_parked(j, confirmed=True), _rebuild_cards()))
+                b_row.addWidget(det_b)
+                b_row.addWidget(act_b)
+                b_row.addStretch(1)
+                b_row.addWidget(clr_b)
+                cl.addLayout(b_row)
+                cards_lay.addWidget(card)
+            cards_lay.addStretch(1)
+
+        det_back_btn.clicked.connect(lambda: stack.setCurrentIndex(0))
+        det_copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(
+            f"=== INPUT ===\n{det_inp_box.toPlainText()}\n\n=== LOG ===\n{det_log_box.toPlainText()}\n\n=== CODE/PATCHES ===\n{det_code_box.toPlainText()}"
+        ))
+        det_clear_btn.clicked.connect(lambda: (_pws.clear_parked(cur_rec_id['id'], confirmed=True), stack.setCurrentIndex(0), _rebuild_cards()))
+        det_fix_btn.clicked.connect(lambda: _send_to_composer(
+            f"Investigate and fix the parked Fairybread bug ({cur_rec_id['id'][:8]}) first, preserving its original work."
+            if cur_rec_id['target'] == 'fairybread' else cur_rec_id['input']
+        ))
+
+        foot = QHBoxLayout()
+        foot.addStretch(1)
+        close_btn = QPushButton('Close', dlg)
+        close_btn.setStyleSheet('background:#2b2d30; color:#f0f6fc; border:1px solid #3c4048; border-radius:5px; padding:5px 16px;')
+        close_btn.clicked.connect(dlg.accept)
+        foot.addWidget(close_btn)
+        root.addLayout(foot)
+
+        _rebuild_cards()
+        dlg.exec()
+        self._refresh_parked_work_pill()
+
+    def show_first_time_guide(self, mode_key: str, parent_widget: QWidget | None = None) -> None:
+        """Show a dismissable capability-first guide once per mode (solo, squad, picture, speech)."""
+        if os.environ.get('QT_QPA_PLATFORM') == 'offscreen':
+            return
+        mk = str(mode_key or '').strip().lower()
+        guides = {
+            'solo': ('Solo AI Mode', 'solo-mode', [
+                'Talk directly to one AI with zero multi-AI overhead.',
+                'Full access to local tools, web search, memory, and your standing rules.',
+                'Defaults to Flagship [MAX] for best quality right out of the box.',
+                'Pick Dual-Gear [HIGH] or [MED] for coding with a fast executor pairing.',
+                'Click Clone… in Settings → Profiles to save custom tweaks without losing defaults.',
+            ]),
+            'squad': ('Multi-AI Squad Mode', 'squad-mode', [
+                'Run 2, 3, or all configured AIs in parallel for broader perspective.',
+                'Round 1 gathers independent answers, then Round 2 critiques and catches blind spots.',
+                'Code edits pass through independent reviewer sign-off before promoting.',
+                'Automatic failover keeps background steps running if a provider drops out.',
+                'Bottom status chips show live health for every AI at a glance.',
+            ]),
+            'picture': ('Picture Studio', 'picture-studio', [
+                'Renders at highest quality by default unless you ask for quick drafts.',
+                'Ask in plain English for YouTube banners, Facebook covers, wallpapers, or 300-DPI prints.',
+                'Edit any previous image by describing the change — pixel anchoring keeps the rest intact.',
+                'Request 3 draft ideas anytime to compare options side by side.',
+                'Click any image to view full size, copy to clipboard, or save locally.',
+            ]),
+            'speech': ('Voice Mode', 'voice-mode', [
+                'Defaults to top-tier heavy voice quality for natural conversation.',
+                'Use dictation or hands-free live voice conversation with natural barge-in.',
+                'Built-in noise and filler filter ignores coughs, breaths, and ums.',
+                'Pairs fastest with Solo AI for ~1–2s conversational replies.',
+                'Optional specialist voice engines (Deepgram, Cartesia, ElevenLabs) live in Settings.',
+            ]),
+        }
+        if mk not in guides:
+            return
+        try:
+            ui_cfg = load_ui_settings(self.config_path)
+            dismissed = dict(ui_cfg.get('first_time_guides_dismissed') or {})
+            if bool(dismissed.get(mk, False)):
+                return
+        except Exception:
+            dismissed = {}
+        title, anchor, bullets = guides[mk]
+        parent_w = parent_widget if isinstance(parent_widget, QWidget) else self
+        dlg = QDialog(parent_w)
+        _apply_windows_dialog_flags(dlg, resizable=False)
+        dlg.setWindowTitle(f'First-Time Use Instructions — {title}')
+        dlg.setMinimumWidth(460)
+        dlg.setStyleSheet('QDialog { background:#1e1e1e; color:#f0f6fc; } QLabel { color:#e6edf3; background:transparent; }')
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(10)
+        hdr = QLabel(f'<b>First-Time Use Instructions — {html.escape(title)}</b>')
+        hdr.setStyleSheet('font-size:14px; color:#f0f6fc;')
+        lay.addWidget(hdr)
+        card = QFrame()
+        card.setStyleSheet('QFrame { background:#171717; border:1px solid #30343c; border-radius:6px; }')
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(12, 10, 12, 10)
+        cl.setSpacing(5)
+        for b in bullets:
+            bl = QLabel(f'• {html.escape(b)}')
+            bl.setWordWrap(True)
+            bl.setStyleSheet('font-size:12.5px; border:none;')
+            cl.addWidget(bl)
+        lay.addWidget(card)
+        dont_chk = QCheckBox("Don't show this message again")
+        dont_chk.setStyleSheet('color:#c9d1d9; font-size:12px;')
+        lay.addWidget(dont_chk)
+        row = QHBoxLayout()
+        help_btn = QPushButton('Open in Help')
+        help_btn.setStyleSheet('background:#2b2d30; color:#f0f6fc; border:1px solid #3c4048; border-radius:5px; padding:5px 14px;')
+        ok_btn = QPushButton('OK')
+        ok_btn.setStyleSheet('background:#0078d4; color:#ffffff; border:1px solid #1a8be0; border-radius:5px; padding:5px 18px; font-weight:600;')
+        def _persist_dismiss():
+            if dont_chk.isChecked():
+                try:
+                    cur_ui = load_ui_settings(self.config_path)
+                    d_map = dict(cur_ui.get('first_time_guides_dismissed') or {})
+                    d_map[mk] = True
+                    save_ui_settings({'first_time_guides_dismissed': d_map}, config_path=self.config_path)
+                except Exception:
+                    pass
+        help_btn.clicked.connect(lambda: (_persist_dismiss(), dlg.accept(), self.show_user_guide_dialog(anchor=anchor)))
+        ok_btn.clicked.connect(lambda: (_persist_dismiss(), dlg.accept()))
+        row.addWidget(help_btn)
+        row.addStretch(1)
+        row.addWidget(ok_btn)
+        lay.addLayout(row)
+        dlg.exec()
+
+    def show_user_guide_dialog(self, parent_widget: QWidget | None = None, anchor: str = ''):
         guide_path = get_resource_path('USER_GUIDE.md')
         md_text = (
             guide_path.read_text(encoding='utf-8', errors='replace')
@@ -15931,13 +16410,14 @@ class PalaceWindow(QMainWindow):
         )
         parent_w = parent_widget if isinstance(parent_widget, QWidget) else self
 
-        # Reuse an already-open guide window instead of opening duplicates.
         existing = getattr(self, '_user_guide_dialog', None)
         if existing is not None:
             try:
                 existing.show()
                 existing.raise_()
                 existing.activateWindow()
+                if anchor and hasattr(existing, '_guide_browser'):
+                    existing._guide_browser.scrollToAnchor(str(anchor))
                 return
             except RuntimeError:
                 self._user_guide_dialog = None
@@ -15957,13 +16437,20 @@ class PalaceWindow(QMainWindow):
                 return src
 
         def _make_guide_html(md: str) -> str:
-            # Qt's Markdown parser can drop the remainder of a document when
-            # <br> appears inside a table cell. Replace those tags before parsing.
+            # Preserve explicit <a name="..."></a> anchors while stripping table <br> tags
             md = re.sub(r'<br\s*/?>', ' · ', md, flags=re.I)
+            anchors: list[tuple[str, str]] = []
+            def _stash_anchor(m):
+                tok = f'FAIRYBREADANCHOR{len(anchors)}TOKEN'
+                anchors.append((tok, m.group(0)))
+                return tok
+            md_safe = re.sub(r'<a\s+name="[^"]+"\s*>\s*</a>', _stash_anchor, md, flags=re.I)
             temp = QTextBrowser()
-            temp.setMarkdown(md)
-            html = temp.toHtml()
+            temp.setMarkdown(md_safe)
+            out_html = temp.toHtml()
             temp.deleteLater()
+            for tok, raw_a in anchors:
+                out_html = out_html.replace(tok, raw_a)
 
             def _fix(match):
                 tag = match.group(0)
@@ -15986,28 +16473,85 @@ class PalaceWindow(QMainWindow):
                         pass
                 return f'<a href="{url}"><img src="{url}"{size_attr} /></a>'
 
-            return re.sub(r'<img[^>]*/?>', _fix, html, flags=re.I)
+            return re.sub(r'<img[^>]*/?>', _fix, out_html, flags=re.I)
 
         dlg = QDialog(parent_w)
         _apply_windows_dialog_flags(dlg, resizable=True)
-        dlg.setWindowTitle('Fairybread — User Guide & Drawing Instructions')
+        dlg.setWindowTitle('Fairybread — User Guide & Help')
         screen = QApplication.primaryScreen()
         avail = screen.availableGeometry() if screen is not None else None
         if avail is not None:
-            dlg.resize(min(900, max(620, avail.width() - 120)), min(720, max(480, avail.height() - 120)))
+            dlg.resize(min(1040, max(720, avail.width() - 100)), min(760, max(500, avail.height() - 100)))
         else:
-            dlg.resize(900, 720)
-        dlg.setMinimumSize(620, 480)
-        dlg.setStyleSheet('background:#0d1117; color:#f0f6fc;')
-        v = QVBoxLayout(dlg)
+            dlg.resize(1040, 760)
+        dlg.setMinimumSize(720, 500)
+        dlg.setStyleSheet('QDialog { background:#1e1e1e; color:#f0f6fc; }')
+        outer = QVBoxLayout(dlg)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(8)
+
+        body = QHBoxLayout()
+        body.setSpacing(10)
+
+        # Left Topic Sidebar (#171717)
+        sidebar = QFrame(dlg)
+        sidebar.setFixedWidth(230)
+        sidebar.setStyleSheet('QFrame { background:#171717; border:1px solid #2e3138; border-radius:6px; }')
+        sb_lay = QVBoxLayout(sidebar)
+        sb_lay.setContentsMargins(8, 8, 8, 8)
+        sb_lay.setSpacing(6)
+
+        search_edit = QLineEdit(sidebar)
+        search_edit.setPlaceholderText('Type to search…')
+        search_edit.setStyleSheet('QLineEdit { background:#24262b; color:#f0f6fc; border:1px solid #3c4048; border-radius:4px; padding:4px 8px; }')
+        sb_lay.addWidget(search_edit)
+
+        nav_row = QHBoxLayout()
+        nav_row.setSpacing(4)
+        prev_btn = QPushButton('Prev', sidebar)
+        next_btn = QPushButton('Next', sidebar)
+        for _nb in (prev_btn, next_btn):
+            _nb.setStyleSheet('QPushButton { background:#2b2d30; color:#f0f6fc; border:1px solid #3c4048; border-radius:4px; padding:2px 8px; font-size:11px; }')
+        match_lbl = QLabel('0 matches', sidebar)
+        match_lbl.setStyleSheet('color:#8b949e; font-size:11px; border:none;')
+        nav_row.addWidget(prev_btn)
+        nav_row.addWidget(next_btn)
+        nav_row.addStretch(1)
+        nav_row.addWidget(match_lbl)
+        sb_lay.addLayout(nav_row)
+
+        topics = [
+            ('1. Quick Setup', 'setup'),
+            ('2. Solo AI Mode', 'solo-mode'),
+            ('3. Multi-AI Squads', 'squad-mode'),
+            ('4. Voice Mode', 'voice-mode'),
+            ('5. Picture Studio', 'picture-studio'),
+            ('6. Memory Palace', 'memory-palace'),
+            ('7. Coding & Failsafe', 'coding-failsafe'),
+            ('8. Troubleshooting', 'troubleshooting'),
+        ]
+        topic_list = QListWidget(sidebar)
+        topic_list.setStyleSheet(
+            'QListWidget { background:transparent; color:#e6edf3; border:none; font-size:12.5px; } '
+            'QListWidget::item { padding:6px 8px; border-radius:4px; } '
+            'QListWidget::item:selected { background:#0078d4; color:#ffffff; }'
+        )
+        for t_label, t_anchor in topics:
+            it = QListWidgetItem(t_label)
+            it.setData(Qt.ItemDataRole.UserRole, t_anchor)
+            topic_list.addItem(it)
+        sb_lay.addWidget(topic_list, 1)
+        body.addWidget(sidebar, 0)
+
         browser = QTextBrowser(dlg)
-        # Route clicked links through the OS. This is important for file:// image
-        # links, which should open in Windows' associated picture viewer.
         browser.setOpenLinks(False)
         browser.setOpenExternalLinks(False)
 
         def _open_guide_link(url):
             try:
+                if url.scheme() in ('', 'file') and url.fragment():
+                    browser.scrollToAnchor(url.fragment())
+                    return
                 from PySide6.QtGui import QDesktopServices
                 QDesktopServices.openUrl(url)
             except Exception:
@@ -16015,28 +16559,72 @@ class PalaceWindow(QMainWindow):
 
         browser.anchorClicked.connect(_open_guide_link)
         browser.setStyleSheet(
-            'QTextBrowser { background:#131720; color:#e6edf3; border:1px solid #262c3a; '
-            'border-radius:8px; padding:14px; font-size:13px; } '
-            'QScrollBar:vertical { background:#0d1117; width:12px; margin:2px; border-radius:6px; } '
-            'QScrollBar::handle:vertical { background:#3b4658; min-height:28px; border-radius:5px; } '
-            'QScrollBar::handle:vertical:hover { background:#58a6ff; } '
+            'QTextBrowser { background:#1e1e1e; color:#e6edf3; border:1px solid #2e3138; '
+            'border-radius:6px; padding:14px; font-size:13px; } '
+            'QScrollBar:vertical { background:#171717; width:12px; margin:2px; border-radius:6px; } '
+            'QScrollBar::handle:vertical { background:#3c4048; min-height:28px; border-radius:5px; } '
+            'QScrollBar::handle:vertical:hover { background:#0078d4; } '
             'QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0px; background:none; border:none; }'
         )
         try:
             browser.setHtml(_make_guide_html(md_text))
         except Exception:
             browser.setMarkdown(re.sub(r'<br\s*/?>', ' · ', md_text, flags=re.I))
-        v.addWidget(browser, 1)
+        dlg._guide_browser = browser
+        body.addWidget(browser, 1)
+        outer.addLayout(body, 1)
+
+        from PySide6.QtGui import QTextDocument
+        def _count_matches(q: str) -> int:
+            if not q:
+                return 0
+            return browser.toPlainText().lower().count(q.lower())
+
+        def _do_find(backward: bool = False):
+            q = search_edit.text().strip()
+            tot = _count_matches(q)
+            match_lbl.setText(f'{tot} match{"es" if tot != 1 else ""}')
+            if not q:
+                return
+            flags = QTextDocument.FindFlag.FindBackward if backward else QTextDocument.FindFlag(0)
+            if not browser.find(q, flags):
+                cur = browser.textCursor()
+                cur.movePosition(cur.MoveOperation.End if backward else cur.MoveOperation.Start)
+                browser.setTextCursor(cur)
+                browser.find(q, flags)
+
+        search_edit.textChanged.connect(lambda _t: _do_find(False))
+        search_edit.returnPressed.connect(lambda: _do_find(False))
+        prev_btn.clicked.connect(lambda: _do_find(True))
+        next_btn.clicked.connect(lambda: _do_find(False))
+        topic_list.currentItemChanged.connect(
+            lambda cur, _prev: browser.scrollToAnchor(str(cur.data(Qt.ItemDataRole.UserRole) or '')) if cur is not None else None
+        )
+
+        if anchor:
+            for idx_t in range(topic_list.count()):
+                if str(topic_list.item(idx_t).data(Qt.ItemDataRole.UserRole) or '') == str(anchor):
+                    topic_list.setCurrentRow(idx_t)
+                    break
+            QTimer.singleShot(50, lambda a=str(anchor): browser.scrollToAnchor(a))
+
         btn_row = QHBoxLayout()
+        reset_tips_btn = QPushButton('Reset First-Time Tips', dlg)
+        reset_tips_btn.setStyleSheet('background:#2b2d30; color:#f0f6fc; border:1px solid #3c4048; border-radius:5px; padding:5px 14px;')
+        def _reset_tips():
+            try:
+                save_ui_settings({'first_time_guides_dismissed': {}}, config_path=self.config_path)
+                self.show_notice('First-time mode tips reset — they will show again next time you enter each mode.')
+            except Exception:
+                pass
+        reset_tips_btn.clicked.connect(_reset_tips)
+        btn_row.addWidget(reset_tips_btn)
         btn_row.addStretch(1)
         close_btn = QPushButton('Close', dlg)
-        close_btn.setStyleSheet(
-            'background:#21262d; color:#f0f6fc; border:1px solid #30363d; '
-            'border-radius:6px; padding:6px 18px; font-weight:600;'
-        )
+        close_btn.setStyleSheet('background:#0078d4; color:#ffffff; border:1px solid #1a8be0; border-radius:5px; padding:5px 18px; font-weight:600;')
         close_btn.clicked.connect(dlg.accept)
         btn_row.addWidget(close_btn)
-        v.addLayout(btn_row)
+        outer.addLayout(btn_row)
         self._user_guide_dialog = dlg
         dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
         dlg.show()
@@ -16933,7 +17521,16 @@ class PalaceWindow(QMainWindow):
                 self._refresh_chat_model_control_pill()
             except Exception:
                 pass
+        cur_pill_ss = self.ai_pill_button.styleSheet() or ''
+        clean_pill_ss = re.sub(
+            r'\s*/\*solo_tier_accent_start\*/.*?/\*solo_tier_accent_end\*/',
+            '',
+            cur_pill_ss,
+            flags=re.DOTALL,
+        ).strip()
         if getattr(self, '_talk_only_mode', False):
+            if cur_pill_ss != clean_pill_ss:
+                self.ai_pill_button.setStyleSheet(clean_pill_ss)
             self.ai_pill_button.setText('🎙️ Talk ▾')
             self.ai_pill_button.setToolTip(
                 'Talk Mode Only active — 1 fast voice AI, zero council/tools/delegation (click to switch modes)'
@@ -16944,14 +17541,36 @@ class PalaceWindow(QMainWindow):
         cap_suffix = f'/{self.max_ais_per_turn}' if self.max_ais_per_turn and self.max_ais_per_turn < active_count else ''
         disp_names = ', '.join(provider_display_name(n, config_path=self.config_path) for n in active_names) if active_names else 'None'
         squad_tip = f' ({self.current_squad_label})' if self.current_squad_label else ''
-        self.ai_pill_button.setToolTip(
-            f'Select active AIs or Squad{squad_tip} — Currently active ({active_count}): {disp_names}'
-        )
+        is_solo_mode = (active_count == 1) and not bool(self.current_squad_label)
+        tier_key = str(getattr(self, '_active_solo_tier_key', 'flagship') or 'flagship').strip().lower() or 'flagship'
+        tier_color = SOLO_TIER_COLORS.get(tier_key, '#dc3545')
+        tier_meta = SOLO_TIER_META.get(tier_key) or {}
+        tier_badge = str(tier_meta.get('badge') or '').strip()
+        if is_solo_mode:
+            if clean_pill_ss and '{' not in clean_pill_ss:
+                accent_ss = f"{clean_pill_ss.rstrip(';')}; /*solo_tier_accent_start*/border-left: 4px solid {tier_color};/*solo_tier_accent_end*/"
+            elif clean_pill_ss:
+                accent_ss = f"{clean_pill_ss}\n/*solo_tier_accent_start*/QPushButton {{ border-left: 4px solid {tier_color}; }}/*solo_tier_accent_end*/"
+            else:
+                accent_ss = f"/*solo_tier_accent_start*/QPushButton {{ border-left: 4px solid {tier_color}; }}/*solo_tier_accent_end*/"
+            if cur_pill_ss != accent_ss:
+                self.ai_pill_button.setStyleSheet(accent_ss)
+            tier_tip = f' [{tier_badge}]' if tier_badge else ''
+            self.ai_pill_button.setToolTip(
+                f'Select active AIs or Squad — Solo AI{tier_tip}: {disp_names}'
+            )
+        else:
+            if cur_pill_ss != clean_pill_ss:
+                self.ai_pill_button.setStyleSheet(clean_pill_ss)
+            self.ai_pill_button.setToolTip(
+                f'Select active AIs or Squad{squad_tip} — Currently active ({active_count}): {disp_names}'
+            )
         if self.current_squad_label:
             self.ai_pill_button.setText(f'{self.current_squad_label} ▾')
         elif active_count == 1:
             only = active_names[0]
-            self.ai_pill_button.setText(f'{provider_icon(only)} {provider_display_name(only, config_path=self.config_path)} ▾')
+            badge_hint = f' [{tier_badge}]' if tier_badge else ''
+            self.ai_pill_button.setText(f'{provider_icon(only)} {provider_display_name(only, config_path=self.config_path)}{badge_hint} ▾')
         elif active_count > 0:
             self.ai_pill_button.setText(f'{active_count}{cap_suffix} AIs ▾')
         else:
@@ -17084,6 +17703,71 @@ class PalaceWindow(QMainWindow):
                 )
             menu.addAction(sq_act)
 
+        ready_provider_list = [
+            n for n in all_names if str(n).strip().lower() in configured_menu_set
+        ] or list(all_names)
+        existing_sq_ids = {str(k).strip().lower() for k, _ in shown_squads}
+        existing_sq_labels = set()
+        for _sk, _sv in shown_squads:
+            _raw_lbl = str(_sv.get('label') or _sk).strip()
+            existing_sq_labels.add(_raw_lbl.lower())
+            existing_sq_labels.add(
+                combine_squad_icon_and_name(str(_sv.get('icon') or ''), _raw_lbl).strip().lower()
+            )
+        try:
+            dyn_squad_presets = build_dynamic_squad_presets(ready_provider_list) or []
+        except Exception:
+            dyn_squad_presets = []
+        for dsq in dyn_squad_presets:
+            if not isinstance(dsq, dict):
+                continue
+            dsq_id = str(dsq.get('id') or '').strip()
+            dsq_label = str(dsq.get('label') or dsq_id).strip()
+            dsq_badge = str(dsq.get('badge') or '').strip().upper()
+            dsq_provs = [p for p in (dsq.get('providers') or []) if p in all_names] or list(dsq.get('providers') or [])
+            if not dsq_provs:
+                continue
+            if not dsq_badge:
+                if len(dsq_provs) == 2:
+                    dsq_badge = '2-AI'
+                elif len(dsq_provs) == 3:
+                    dsq_badge = '3-AI'
+                else:
+                    dsq_badge = 'ALL'
+            if dsq_id.lower() in existing_sq_ids or dsq_label.lower() in existing_sq_labels:
+                continue
+            dsq_title = f'[{dsq_badge}] {dsq_label}' if dsq_badge and f'[{dsq_badge}]' not in dsq_label.upper() else dsq_label
+            dsq_menu_txt = _esc_amp(f'[{dsq_badge}]  {dsq_label}' if dsq_badge and f'[{dsq_badge}]' not in dsq_label.upper() else dsq_label)
+            dsq_models = dict(dsq.get('models') or {})
+            dsq_desc = str(dsq.get('description') or '').strip()
+            dsq_lead = str(dsq.get('lead_provider') or '').strip()
+            dsq_max_cap = 0 if dsq_badge == 'ALL' else len(dsq_provs)
+            prov_plain = ', '.join(provider_display_name(m, config_path=self.config_path) for m in dsq_provs)
+            lead_note = f' · Lead: {provider_display_name(dsq_lead, config_path=self.config_path)}' if dsq_lead else ''
+            dsq_tip = (
+                f'[{dsq_badge}] {dsq_desc} — Active AIs: {prov_plain}{lead_note}'
+                if dsq_desc
+                else f'Activate {dsq_label} [{dsq_badge}]: {prov_plain}{lead_note}'
+            )
+            dsq_code = bool(getattr(self, 'palace_code_btn', None) and self.palace_code_btn.isChecked())
+            dsq_act = QAction(dsq_menu_txt, menu)
+            dsq_act.setCheckable(True)
+            dsq_act.setChecked((not talk_active) and (cur_squad_norm == dsq_title.strip()))
+            dsq_act.setToolTip(dsq_tip)
+            dsq_act.triggered.connect(
+                lambda _c=False, st=dsq_title, ms=dsq_provs, dc=dsq_code, mc=dsq_max_cap, ov=dsq_models:
+                self._apply_squad_preset(
+                    st,
+                    ms,
+                    deliberate=True,
+                    palace_code=dc,
+                    max_ais=mc,
+                    model_overrides=ov,
+                    context_depth='standard',
+                )
+            )
+            menu.addAction(dsq_act)
+
         menu.addSeparator()
         council_hdr = QAction('Multi-AI Selection', menu)
         council_hdr.setEnabled(False)
@@ -17120,6 +17804,47 @@ class PalaceWindow(QMainWindow):
         menu.addAction(solo_hdr)
 
         live_reg = self.registry.all() if hasattr(self, 'registry') and self.registry is not None else {}
+        active_solo_prov = active_names_now[0] if ((not talk_active) and len(active_names_now) == 1) else ''
+        if active_solo_prov:
+            try:
+                solo_tier_presets = build_dynamic_solo_presets(active_solo_prov) or []
+            except Exception:
+                solo_tier_presets = []
+            if solo_tier_presets:
+                solo_prov_disp = provider_display_name(active_solo_prov, config_path=self.config_path)
+                tier_sub_hdr = QAction(_esc_amp(f'  {solo_prov_disp} — Solo Preset Tiers'), menu)
+                tier_sub_hdr.setEnabled(False)
+                menu.addAction(tier_sub_hdr)
+                cur_solo_tier = str(getattr(self, '_active_solo_tier_key', 'flagship') or 'flagship').strip().lower()
+                for sp in solo_tier_presets:
+                    if not isinstance(sp, dict):
+                        continue
+                    sp_tier = str(sp.get('tier_key') or 'flagship').strip()
+                    sp_label = str(sp.get('label') or sp_tier).strip()
+                    sp_badge = str(sp.get('badge') or '').strip()
+                    sp_model = str(sp.get('model') or '').strip()
+                    sp_exec = str(sp.get('executor_model') or '').strip()
+                    sp_dg = str(sp.get('dual_gear_mode') or '').strip()
+                    sp_color = str(sp.get('color') or SOLO_TIER_COLORS.get(sp_tier, '#dc3545')).strip() or '#dc3545'
+                    sp_desc = str(sp.get('description') or '').strip()
+                    sw_pix = QPixmap(12, 12)
+                    sw_pix.fill(QColor(sp_color))
+                    sw_icon = QIcon(sw_pix)
+                    model_summary = f'{sp_model} + {sp_exec}' if (sp_dg and sp_exec) else sp_model
+                    badge_tag = f' [{sp_badge}]' if sp_badge else ''
+                    model_tag = f'  ({model_summary})' if model_summary else ''
+                    is_active_tier = (not cur_squad_norm) and (cur_solo_tier == sp_tier.lower())
+                    prefix_mark = '✓ ' if is_active_tier else '    '
+                    sp_act = QAction(sw_icon, _esc_amp(f'{prefix_mark}{sp_label}{badge_tag}{model_tag}'), menu)
+                    if sp_desc:
+                        sp_act.setToolTip(f'{solo_prov_disp} · {sp_label}{badge_tag}: {sp_desc}')
+                    sp_act.triggered.connect(
+                        lambda _checked=False, p=active_solo_prov, tk=sp_tier, dg=sp_dg, mo=sp_model:
+                        self._select_single_provider(p, tier_key=tk, dual_gear_mode=dg, model_override=mo)
+                    )
+                    menu.addAction(sp_act)
+                menu.addSeparator()
+
         for name in all_names:
             is_solo_selected = (not talk_active) and len(active_names_now) == 1 and active_names_now[0] == name
             pcfg_menu = configs.get(name, {}) if isinstance(configs.get(name), dict) else {}
@@ -17650,6 +18375,10 @@ class PalaceWindow(QMainWindow):
             self._tab_rounds_override = None
         except Exception:
             pass
+        self._active_solo_tier_key = 'flagship'
+        self._active_dual_gear_mode = ''
+        if len(active_list or []) >= 2:
+            QTimer.singleShot(80, lambda: self.show_first_time_guide('squad'))
         self.active_model_overrides = {
             str(k).strip().lower(): str(v).strip()
             for k, v in (model_overrides or {}).items()
@@ -17739,6 +18468,8 @@ class PalaceWindow(QMainWindow):
             chosen = dlg.selected_providers()
             self.max_ais_per_turn = dlg.selected_max_ais()
             self.current_squad_label = '✋ Custom'
+            self._active_solo_tier_key = 'flagship'
+            self._active_dual_gear_mode = ''
             self.active_model_overrides = {}
             self.active_context_depth = 'standard'
             for name, en in chosen.items():
@@ -17789,7 +18520,13 @@ class PalaceWindow(QMainWindow):
             return
         self._toggle_provider_quick(name, not cur_active)
 
-    def _select_single_provider(self, name: str):
+    def _select_single_provider(
+        self,
+        name: str,
+        tier_key: str = 'flagship',
+        dual_gear_mode: str = '',
+        model_override: str = '',
+    ):
         """Exclusive Solo-AI selector for menus: activates ONLY `name` and unselects all other AIs."""
         from local_cli_provider import CLI_PROVIDER_TO_PLATFORM
         if getattr(self, '_talk_only_mode', False) or (hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked()):
@@ -17797,7 +18534,12 @@ class PalaceWindow(QMainWindow):
         self._talk_only_mode = False
         self.current_squad_label = ''
         self.max_ais_per_turn = 1
-        self.active_model_overrides = {}
+        clean_tier = 'flagship' if isinstance(tier_key, bool) else (str(tier_key or 'flagship').strip().lower() or 'flagship')
+        clean_dg = '' if isinstance(dual_gear_mode, bool) else str(dual_gear_mode or '').strip().lower()
+        clean_mo = '' if isinstance(model_override, bool) else str(model_override or '').strip()
+        self._active_solo_tier_key = clean_tier
+        self._active_dual_gear_mode = clean_dg
+        self.active_model_overrides = {name: clean_mo} if clean_mo else {}
         self.active_context_depth = 'standard'
         if self.idle_switch_btn.isChecked():
             self.idle_switch_btn.setChecked(False)
@@ -17828,10 +18570,17 @@ class PalaceWindow(QMainWindow):
         self._reset_provider_health(name)
         if hasattr(self, 'peer_rounds_toggle'):
             self.peer_rounds_toggle.setChecked(False)
+        from palace_config import SOLO_TIER_META
         self._relayout_agent_bar()
         self._update_ai_pill_text()
+        tier_meta = SOLO_TIER_META.get(getattr(self, '_active_solo_tier_key', 'flagship'), {})
+        badge_txt = str(tier_meta.get('badge') or '').strip()
+        tier_suffix = f' [{html.escape(badge_txt)}]' if badge_txt else ''
+        dg_mode = str(getattr(self, '_active_dual_gear_mode', '') or '').strip()
+        dg_suffix = f' · Dual-Gear ({html.escape(dg_mode.upper())})' if dg_mode else ''
         self.status_label.setTextFormat(Qt.TextFormat.RichText)
-        self.status_label.setText(f'Solo AI: {format_ai_badge_html(name)} · Direct (1-Round)')
+        self.status_label.setText(f'Solo AI: {format_ai_badge_html(name)}{tier_suffix} · Direct (1-Round){dg_suffix}')
+        QTimer.singleShot(80, lambda: self.show_first_time_guide('solo'))
 
     def _toggle_provider_quick(self, name: str, enabled: bool):
         from local_cli_provider import CLI_PROVIDER_TO_PLATFORM
@@ -23287,9 +24036,9 @@ class PalaceWindow(QMainWindow):
         p_cfgs = load_provider_configs(self.config_path)
         cred = CredentialStore()
         cur_p, cur_m, _pill = self._active_brain_and_model_summary()
-        cur_tier = str(v_cfg.get('voice_model_tier') or 'intermediate').strip().lower()
+        cur_tier = str(v_cfg.get('voice_model_tier') or 'heavy').strip().lower()
         if cur_tier not in {'light', 'intermediate', 'heavy'}:
-            cur_tier = 'intermediate'
+            cur_tier = 'heavy'
         cur_auto = bool(v_cfg.get('auto_model_tiering', False))
 
         parent_win = anchor_widget.window() if isinstance(anchor_widget, QWidget) else self
@@ -24812,6 +25561,7 @@ class PalaceWindow(QMainWindow):
     def _toggle_live_voice_mode(self, active: bool):
         from voice_service import LiveAudioSession, get_voice_command_phrases_map, is_loopback_audio_device, stop_speaking
         if active:
+            self.show_first_time_guide('speech')
             # Always tear down any existing voice/mic session cleanly first so two listeners never coexist
             prev_s = getattr(self, '_active_voice_session', None)
             if prev_s is not None:
@@ -26106,6 +26856,21 @@ class PalaceWindow(QMainWindow):
             if (hasattr(self, 'peer_rounds_toggle') and self.peer_rounds_toggle.isChecked())
             else 1
         )
+        self._write_foreman_job_state({
+            'status': 'running',
+            'session_id': ext_sid,
+            'prompt_preview': p_txt[:220],
+            'active_providers': list(selected_providers),
+            'model_overrides': dict(ext_ov),
+            'phase': 'starting',
+            'phase_detail': 'Dispatching turn…',
+            'pct': 0,
+            'started_at': time.time(),
+            'finished_at': None,
+            'error': '',
+            'provider_errors': {},
+            'final_reply': '',
+        })
         self._launch_session_turn(
             target_session_id=ext_sid,
             question=p_txt,
@@ -26177,6 +26942,11 @@ class PalaceWindow(QMainWindow):
             m_ov = payload.get('model_overrides') if isinstance(payload.get('model_overrides'), dict) else None
             if p_txt:
                 self._dispatch_external_prompt_isolated(p_txt, thinking_tier=t_tier, model_overrides=m_ov)
+        elif cmd == 'EXTERNAL_INSPECT_TAB':
+            self._write_foreman_tab_snapshot(
+                target_sid=str(payload.get('session_id') or '').strip(),
+                title_query=str(payload.get('title') or '').strip(),
+            )
 
     def _render_single_chat_item(self, item: dict, *, theme_dict: dict | None = None) -> str:
         role = item['role']
@@ -26902,6 +27672,7 @@ class PalaceWindow(QMainWindow):
                 win.set_mode('create')
         except Exception:
             pass
+        QTimer.singleShot(80, lambda: self.show_first_time_guide('picture'))
         return win
 
     def _notify_picture_studio_new_image(self, img_path: str):
@@ -27075,6 +27846,31 @@ class PalaceWindow(QMainWindow):
             self.set_busy(True)
             self.status_label.setTextFormat(Qt.TextFormat.PlainText)
             self.status_label.setText(self.pending_status_text)
+            _in_flight_q = str(ctx.question or ctx.pending_prompt or '').strip()
+            if _in_flight_q:
+                _items_now = getattr(self, 'chat_items', None)
+                if not isinstance(_items_now, list):
+                    _items_now = []
+                    self.chat_items = _items_now
+                _last_user_txt = ''
+                for _m_it in reversed(_items_now):
+                    if isinstance(_m_it, dict) and _m_it.get('role') == 'user':
+                        _last_user_txt = str(_m_it.get('content') or '').strip()
+                        break
+                if _last_user_txt != _in_flight_q:
+                    _items_now.append({
+                        'idx': len(_items_now),
+                        'role': 'user',
+                        'content': _in_flight_q,
+                        'speaker': 'You',
+                        'phase': 'prompt',
+                        'timestamp': datetime.fromtimestamp(float(ctx.start_time or time.time())).isoformat(),
+                        'contributors': [],
+                    })
+                    try:
+                        self._render_chat_items()
+                    except Exception:
+                        pass
             self._sync_sidebar_working_indicator()
             return
         if sid in getattr(self, '_bg_session_workers', {}):
@@ -28492,6 +29288,7 @@ class PalaceWindow(QMainWindow):
                 'model_overrides': model_ov,
                 'context_depth': ctx_depth,
                 'timing_profile': tim_prof,
+                'dual_gear_mode': str(getattr(self, '_active_dual_gear_mode', '') or ''),
             }
             try:
                 sig = inspect.signature(palace.run)
@@ -29813,6 +30610,7 @@ class PalaceWindow(QMainWindow):
                 'context_depth': ctx_depth,
                 'timing_profile': timing_profile,
                 'control_coordinator': ctrl_coord,
+                'dual_gear_mode': str(getattr(self, '_active_dual_gear_mode', '') or ''),
             }
             if sr_override is not None:
                 all_kwargs['smart_routing_override'] = sr_override
@@ -30258,6 +31056,11 @@ class PalaceWindow(QMainWindow):
                 | getattr(subprocess, 'DETACHED_PROCESS', 0)
                 | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
             )
+            self._write_foreman_job_state({
+                'status': 'rebooting',
+                'phase': 'hot_reboot',
+                'phase_detail': f'Hot-rebooting: {summary or "Normal Mode Self-Patch"}',
+            })
             subprocess.Popen(
                 [sys.executable, str(wd_script), '--skip-tests', '--summary', summary or 'Normal Mode Self-Patch'],
                 creationflags=flags,
@@ -30359,6 +31162,139 @@ class PalaceWindow(QMainWindow):
         self.set_busy(True)
         self.worker.start()
 
+    def _write_foreman_job_state(self, updates: dict) -> None:
+        """Atomically persist live Foreman telemetry so external Foremen see exact turn state."""
+        try:
+            sb_dir = Path(r'C:\Palace_Idle_Sandbox')
+            sb_dir.mkdir(parents=True, exist_ok=True)
+            state_path = sb_dir / 'foreman_job_state.json'
+            state: dict = {}
+            if state_path.exists():
+                try:
+                    loaded = json.loads(state_path.read_text(encoding='utf-8'))
+                    if isinstance(loaded, dict):
+                        state = loaded
+                except Exception:
+                    state = {}
+            if isinstance(updates, dict):
+                state.update(updates)
+            state['updated_at'] = time.time()
+            state['pid'] = os.getpid()
+            state['selected_session_id'] = str(getattr(self, 'session_id', '') or '')
+            state['history_enabled'] = not bool(
+                hasattr(self, 'no_history_btn') and self.no_history_btn.isChecked()
+            )
+            try:
+                state['composer_text'] = str(self.composer.toPlainText() or '')[:2000] if hasattr(self, 'composer') else ''
+            except Exception:
+                pass
+            try:
+                state['status_bar_text'] = str(self.status_label.text() or '')[:400] if hasattr(self, 'status_label') else ''
+            except Exception:
+                pass
+            tmp_path = sb_dir / f'.foreman_job_state.{os.getpid()}.tmp'
+            tmp_path.write_text(json.dumps(state, indent=2, ensure_ascii=False, default=str), encoding='utf-8')
+            os.replace(tmp_path, state_path)
+        except Exception:
+            pass
+
+    def _write_foreman_tab_snapshot(self, target_sid: str = '', title_query: str = '') -> None:
+        """Atomically write the complete contents of the active or requested tab for Foreman inspection."""
+        try:
+            sb_dir = Path(r'C:\Palace_Idle_Sandbox')
+            sb_dir.mkdir(parents=True, exist_ok=True)
+            snap_path = sb_dir / 'foreman_tab_snapshot.json'
+
+            raw_sessions = []
+            try:
+                s_data = getattr(self.store, 'data', None)
+                if isinstance(s_data, dict) and isinstance(s_data.get('sessions'), list):
+                    raw_sessions = list(s_data.get('sessions') or [])
+            except Exception:
+                raw_sessions = []
+
+            all_tabs = [
+                {
+                    'id': str(it.get('id') or ''),
+                    'title': str(it.get('title') or ''),
+                    'archived': bool(it.get('archived', False)),
+                    'project_id': it.get('project_id'),
+                }
+                for it in raw_sessions
+                if isinstance(it, dict) and it.get('id')
+            ]
+            tab_map = {t['id']: t for t in all_tabs}
+
+            resolved_sid = str(target_sid or '').strip()
+            tq = str(title_query or '').strip().lower()
+            if not resolved_sid and tq:
+                non_arch = [t for t in all_tabs if not t['archived'] and tq in t['title'].lower()]
+                arch = [t for t in all_tabs if t['archived'] and tq in t['title'].lower()]
+                pick = (non_arch or arch or [None])[0]
+                if pick is not None:
+                    resolved_sid = pick['id']
+            cur_sid = str(getattr(self, 'session_id', '') or '')
+            if not resolved_sid:
+                resolved_sid = cur_sid
+
+            messages: list = []
+            if resolved_sid and resolved_sid == cur_sid and getattr(self, 'chat_items', None):
+                messages = list(self.chat_items)
+            elif resolved_sid:
+                try:
+                    if hasattr(self.store, 'messages'):
+                        saved = self.store.messages(resolved_sid)
+                        if isinstance(saved, list):
+                            messages = list(saved)
+                except Exception:
+                    messages = []
+                try:
+                    eph = (getattr(self, '_ephemeral_session_messages', None) or {}).get(resolved_sid)
+                    if isinstance(eph, list) and eph:
+                        messages.extend(eph)
+                except Exception:
+                    pass
+
+            clean_msgs = []
+            for m in messages:
+                if not isinstance(m, dict):
+                    continue
+                clean_msgs.append({
+                    'role': str(m.get('role') or ''),
+                    'speaker': str(m.get('speaker') or m.get('provider_id') or ''),
+                    'phase': str(m.get('phase') or ''),
+                    'timestamp': str(m.get('timestamp') or ''),
+                    'contributors': list(m.get('contributors') or []) if isinstance(m.get('contributors'), list) else [],
+                    'content': str(m.get('content') or ''),
+                })
+
+            active_provs = [
+                k for k, v in (getattr(self, 'provider_states', None) or {}).items()
+                if v is True
+            ]
+            snap = {
+                'updated_at': time.time(),
+                'pid': os.getpid(),
+                'selected_session_id': cur_sid,
+                'target_session_id': resolved_sid,
+                'target_title': tab_map.get(resolved_sid, {}).get('title', ''),
+                'target_archived': bool(tab_map.get(resolved_sid, {}).get('archived', False)),
+                'history_enabled': not bool(
+                    hasattr(self, 'no_history_btn') and self.no_history_btn.isChecked()
+                ),
+                'active_providers': active_provs,
+                'composer_text': str(self.composer.toPlainText() or '')[:2000] if hasattr(self, 'composer') else '',
+                'status_bar_text': str(self.status_label.text() or '')[:400] if hasattr(self, 'status_label') else '',
+                'all_tabs': all_tabs,
+                'message_count': len(clean_msgs),
+                'messages': clean_msgs,
+            }
+            tmp_path = sb_dir / f'.foreman_tab_snapshot.{os.getpid()}.tmp'
+            tmp_path.write_text(json.dumps(snap, indent=2, ensure_ascii=False, default=str), encoding='utf-8')
+            os.replace(tmp_path, snap_path)
+        except Exception:
+            pass
+
     @Slot(object)
     def _on_turn_progress(self, ctx: TurnContext, ev):
         if not isinstance(ev, dict):
@@ -30404,6 +31340,14 @@ class PalaceWindow(QMainWindow):
                 self._primary_turn_pct = ctx.pct
                 self._update_inline_status_banner()
                 self._rebuild_parallel_ops_bar()
+            self._write_foreman_job_state({
+                'status': 'running',
+                'session_id': ctx.session_id,
+                'phase': 'provider_done',
+                'phase_detail': ctx.status_text,
+                'pct': ctx.pct,
+                'ai_states': dict(ctx.ai_states),
+            })
         elif kind == 'phase':
             txt = str(ev.get('text', '')).strip()
             for r_prov in ev.get('reset_working', []) or []:
@@ -30419,6 +31363,14 @@ class PalaceWindow(QMainWindow):
                     self._primary_turn_pct = ctx.pct
                     self._update_inline_status_banner()
                     self._rebuild_parallel_ops_bar()
+                self._write_foreman_job_state({
+                    'status': 'running',
+                    'session_id': ctx.session_id,
+                    'phase': 'phase',
+                    'phase_detail': txt,
+                    'pct': ctx.pct,
+                    'ai_states': dict(ctx.ai_states),
+                })
         elif kind in ('credit_warning', 'credit_paused'):
             if kind == 'credit_paused':
                 self.refresh_waiting_jobs()
@@ -30459,6 +31411,45 @@ class PalaceWindow(QMainWindow):
             ok=bool(ans_text),
             error='' if ans_text else 'No provider returned an answer.',
         )
+        try:
+            _prov_errs = {
+                str(k): str(getattr(v, 'error', '') or '')
+                for k, v in (getattr(result, 'provider_results', None) or {}).items()
+                if not getattr(v, 'succeeded', True)
+            }
+            if ans_text:
+                _is_reboot_ans = ('[AUTOPATCH STAGED' in ans_text.upper()) or ('Applied:' in ans_text)
+                self._write_foreman_job_state({
+                    'status': 'rebooting' if _is_reboot_ans else 'succeeded',
+                    'session_id': ctx.session_id,
+                    'phase': 'rebooting' if _is_reboot_ans else 'complete',
+                    'phase_detail': 'Autopatch staged — hot-rebooting…' if _is_reboot_ans else 'Turn complete.',
+                    'pct': 100,
+                    'contributors': list(getattr(result, 'contributors', []) or []),
+                    'error': '',
+                    'provider_errors': _prov_errs,
+                    'final_reply': ans_text[:24000],
+                    'finished_at': time.time(),
+                })
+            else:
+                self._write_foreman_job_state({
+                    'status': 'restored_to_composer',
+                    'session_id': ctx.session_id,
+                    'phase': 'failed',
+                    'phase_detail': 'No provider returned an answer. Restored to composer.',
+                    'pct': 0,
+                    'error': 'No provider returned an answer. Your message has been restored for retry.',
+                    'provider_errors': _prov_errs,
+                    'final_reply': '',
+                    'finished_at': time.time(),
+                })
+            self._write_foreman_tab_snapshot(target_sid=ctx.session_id)
+        except Exception:
+            pass
+        try:
+            self._refresh_parked_work_pill()
+        except Exception:
+            pass
 
         is_fg = ctx.session_id == self.session_id
         if is_fg:
@@ -30840,6 +31831,24 @@ class PalaceWindow(QMainWindow):
             turns.pop(ctx.session_id, None)
         getattr(self, '_bg_session_workers', {}).pop(ctx.session_id, None)
         self._finalize_automation_ctx(ctx, ok=False, error=str(error or 'Request failed'))
+        try:
+            self._write_foreman_job_state({
+                'status': 'failed',
+                'session_id': ctx.session_id,
+                'phase': 'failed',
+                'phase_detail': str(error or 'Request failed'),
+                'pct': 0,
+                'error': str(error or 'Request failed'),
+                'final_reply': '',
+                'finished_at': time.time(),
+            })
+            self._write_foreman_tab_snapshot(target_sid=ctx.session_id)
+        except Exception:
+            pass
+        try:
+            self._refresh_parked_work_pill()
+        except Exception:
+            pass
 
         is_fg = ctx.session_id == self.session_id
         if not is_fg:
@@ -31465,11 +32474,18 @@ def main(argv=None):
             tb_str=traceback.format_exc(),
         )
         return 1
+    try:
+        _sb_root = Path(r'C:\Palace_Idle_Sandbox')
+        if (_sb_root / 'reboot_handoff.json').exists() or (_sb_root / 'post_reboot_task.json').exists():
+            window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+    except Exception:
+        pass
     window.show()
     if cli_fbskin_path:
         QTimer.singleShot(150, lambda p=cli_fbskin_path: window.install_and_activate_fbskin(p))
     if single_server is not None:
         def _on_second_instance():
+            should_restore = False
             while single_server.hasPendingConnections():
                 sock = single_server.nextPendingConnection()
                 if sock is not None:
@@ -31478,12 +32494,22 @@ def main(argv=None):
                         raw_bytes = bytes(sock.readAll())
                         sock.close()
                         raw_text = raw_bytes.decode('utf-8', errors='replace')
-                        for line in raw_text.splitlines():
-                            if line.strip():
-                                window.handle_external_ipc_payload(line.strip())
+                        non_empty = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+                        for line in non_empty:
+                            try:
+                                parsed_ipc = json.loads(line)
+                            except Exception:
+                                parsed_ipc = None
+                            if not (
+                                isinstance(parsed_ipc, dict)
+                                and str(parsed_ipc.get('cmd') or '').strip().upper() in ('EXTERNAL_PROMPT', 'EXTERNAL_EXCHANGE', 'EXTERNAL_INSPECT_TAB')
+                            ):
+                                should_restore = True
+                            window.handle_external_ipc_payload(line)
                     except Exception:
                         pass
-            window.restore_from_tray()
+            if should_restore:
+                window.restore_from_tray()
         single_server.newConnection.connect(_on_second_instance)
     return app.exec()
 

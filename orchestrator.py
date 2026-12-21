@@ -2935,7 +2935,20 @@ def _run_multi_ai_closed_loop_patch_engine(
             "Otherwise, reply with ONLY a comma-separated list of filenames from the allowlist."
         )
         try:
-            pmap = _resilient_dispatch_single_map(dispatcher, plan_prompt, [planner])
+            _plan_kw: dict[str, Any] = {}
+            try:
+                from palace_config import provider_supports_dual_gear, resolve_dual_gear_models
+                if provider_supports_dual_gear(planner):
+                    _, _plan_exec = resolve_dual_gear_models(planner, "high")
+                    if _plan_exec:
+                        _plan_kw["model_overrides"] = {planner: _plan_exec}
+                        _plan_kw["max_tier"] = False
+            except Exception:
+                _plan_kw = {}
+            try:
+                pmap = _resilient_dispatch_single_map(dispatcher, plan_prompt, [planner], **_plan_kw)
+            except TypeError:
+                pmap = _resilient_dispatch_single_map(dispatcher, plan_prompt, [planner])
             pres = next(iter(pmap.values()), None) if isinstance(pmap, dict) else None
             if emit_cost_fn is not None and pres is not None:
                 emit_cost_fn(pres, plan_prompt, source="autopatch")
@@ -2984,11 +2997,27 @@ def _run_multi_ai_closed_loop_patch_engine(
     last_hold_notes: list[str] = []
     last_rejs: list[str] = []
 
-    max_cycles = max(1, int(max_review_cycles))
-    extra_polish_left = 2
+    import time as _cb_time
+    max_cycles = min(2, max(1, int(max_review_cycles)))
+    extra_polish_left = 0
     review_cycle = 0
+    loop_started_ts = _cb_time.monotonic()
+    max_loop_seconds = 480.0
+    max_total_loop_calls = 12
+    total_loop_calls = 0
+    unified_diff_text = ""
+    cb_tripped = False
     while review_cycle < max_cycles:
         if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
+            break
+        if total_loop_calls >= max_total_loop_calls or (_cb_time.monotonic() - loop_started_ts) >= max_loop_seconds:
+            cb_msg = (
+                f"Multi-AI Patch Loop Circuit Breaker hit ({total_loop_calls}/{max_total_loop_calls} calls, "
+                f"{int(_cb_time.monotonic() - loop_started_ts)}s/{int(max_loop_seconds)}s)"
+            )
+            repair_log.append(cb_msg)
+            last_hold_notes = [f"⏸ **{cb_msg}** — stopped cleanly and parked unpromoted work for review."]
+            cb_tripped = True
             break
 
         files_this_cycle = (
@@ -3002,6 +3031,16 @@ def _run_multi_ai_closed_loop_patch_engine(
             if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
                 cycle_failed = True
                 break
+            if total_loop_calls >= max_total_loop_calls or (_cb_time.monotonic() - loop_started_ts) >= max_loop_seconds:
+                cb_msg = (
+                    f"Multi-AI Patch Loop Circuit Breaker hit ({total_loop_calls}/{max_total_loop_calls} calls, "
+                    f"{int(_cb_time.monotonic() - loop_started_ts)}s/{int(max_loop_seconds)}s)"
+                )
+                repair_log.append(cb_msg)
+                last_hold_notes = [f"⏸ **{cb_msg}** — stopped cleanly and parked unpromoted work for review."]
+                cb_tripped = True
+                cycle_failed = True
+                break
             if review_cycle == 0 and rel_file in staged_files:
                 continue
 
@@ -3011,7 +3050,7 @@ def _run_multi_ai_closed_loop_patch_engine(
                 last_author=staged_authors.get(rel_file) or original_author,
                 health_reg=health_reg,
             )
-            max_attempts = min(8, max(4, len(roster) * 2))
+            max_attempts = min(3, max(2, len(roster)))
             file_staged = False
             staged_fp = STAGING_DIR / rel_file
             # On repair cycles (review_cycle > 0), reset this file's staging copy cleanly from LIVE_DIR
@@ -3032,6 +3071,15 @@ def _run_multi_ai_closed_loop_patch_engine(
 
             for attempt_idx in range(max_attempts):
                 if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
+                    break
+                if total_loop_calls >= max_total_loop_calls or (_cb_time.monotonic() - loop_started_ts) >= max_loop_seconds:
+                    cb_msg = (
+                        f"Multi-AI Patch Loop Circuit Breaker hit ({total_loop_calls}/{max_total_loop_calls} calls, "
+                        f"{int(_cb_time.monotonic() - loop_started_ts)}s/{int(max_loop_seconds)}s)"
+                    )
+                    repair_log.append(cb_msg)
+                    last_hold_notes = [f"⏸ **{cb_msg}** — stopped cleanly and parked unpromoted work for review."]
+                    cb_tripped = True
                     break
                 if borrowed_next:
                     coder = borrowed_next
@@ -3095,7 +3143,7 @@ def _run_multi_ai_closed_loop_patch_engine(
                         pass
                 prompt_parts.append(
                     "INSTRUCTIONS:\n"
-                    f"1. If you need exact lines from `{rel_file}`, call `[TOOL: read_source_file file=\"{rel_file}\" start=1 end=300]`, `[TOOL: read_symbol file=\"{rel_file}\" query=\"...\"]`, or `[TOOL: atlas_symbol query=\"...\"]` first.\n"
+                    f"1. If you need new lines from `{rel_file}`, call `[TOOL: read_source_file file=\"{rel_file}\" start=1 end=300]`, `[TOOL: read_symbol file=\"{rel_file}\" query=\"...\"]`, or `[TOOL: atlas_symbol query=\"...\"]` first.\n"
                     "2. Define every new helper function and import you call inside the SAME patch block so AST & py_compile pass cleanly.\n"
                     f"3. Emit ONLY executable `[IDLE_PATCH file=\"{rel_file}\" summary=\"...\"]\\n<<<TARGET\\nexact lines (or __CREATE_FILE__ for new files)\\n===REPLACE\\nnew lines\\n>>>\\n[/IDLE_PATCH]`.\n"
                     f"4. If after inspecting live lines from `{rel_file}` you verify the requested change is ALREADY present on disk and no edit is needed, emit ONLY `[NO_PATCH_NEEDED file=\"{rel_file}\" reason=\"<brief line evidence>\"]`."
@@ -3114,6 +3162,7 @@ def _run_multi_ai_closed_loop_patch_engine(
                 coder_prompt = "\n\n".join(prompt_parts)
 
                 try:
+                    total_loop_calls += 1
                     cmap = _resilient_dispatch_single_map(dispatcher, coder_prompt, [coder])
                     cres = next(iter(cmap.values()), None) if isinstance(cmap, dict) else None
                     if cres is not None and cres.succeeded:
@@ -3378,13 +3427,14 @@ def _run_multi_ai_closed_loop_patch_engine(
             f"You are an independent Flagship Diff Auditor inside Fairybread.\n"
             f"All staged file(s) ALREADY passed AST validation and `py_compile`: {', '.join(staged_files)}.\n\n"
             f"USER REQUEST:\n{effective_question}\n\n"
-            f"REAL COMPILED UNIFIED DIFF:\n{unified_diff_text[:24000]}\n\n"
+            f"REAL COMPILED UNIFIED DIFF:\n{unified_diff_text[:96000]}\n\n"
             "Verify every requirement in USER REQUEST is actually implemented in the diff with no missing helpers, bugs, or regressions.\n"
             "Reply with ONLY:\n"
             "- `VERDICT: APPROVE` if complete and safe, OR\n"
             "- `VERDICT: FIX: <filename>: <exact bug or missing requirement>` if anything needs fixing."
         )
         try:
+            total_loop_calls += 1
             rev_map = dispatcher.dispatch(rev_prompt, provider_names=reviewers)
         except Exception:
             rev_map = {}
@@ -3461,6 +3511,24 @@ def _run_multi_ai_closed_loop_patch_engine(
         ]
         break
 
+    if cb_tripped:
+        pass
+    try:
+        if staged_files or unified_diff_text or failed_blocks_by_file:
+            import parked_work_service as _pws
+            _pw_payload = unified_diff_text or "\n\n".join(failed_blocks_by_file.values())
+            _pw_title = f"Unpromoted patch: {', '.join(staged_files or target_files)[:80]}"
+            _pw_jid = _pws.begin_job(effective_question, target="fairybread", title=_pw_title)
+            if _pw_payload:
+                _pws.preserve_code(_pw_jid, _pw_payload, patch=True)
+            _pws.park_job(
+                _pw_jid,
+                summary="; ".join(last_hold_notes or last_rejs or ["Closed-loop patch engine stopped before promotion"])[:400],
+                failure="\n".join(repair_log[-8:]),
+                internal=True,
+            )
+    except Exception:
+        pass
     try:
         sync_live_to_staging()
     except Exception:
@@ -3705,10 +3773,16 @@ class PalaceOrchestrator:
             except Exception:
                 solo_identity_note = ""
         solo_id_block = f"\n{solo_identity_note}\n" if solo_identity_note else ""
-        if is_solo_casual:
+        is_solo_provider = active_providers is not None and len(active_providers) == 1
+        if is_solo_provider or is_solo_casual:
+            solo_style = (
+                "talking directly with the user like a natural, sharp, warm friend and collaborator."
+                if is_solo_casual
+                else "working directly with the user as their AI assistant. Answer directly, accurately, and at the requested level of detail."
+            )
             identity_header = (
                 f"You are Fairybread (Live Runtime Version: v{FAIRYBREAD_VERSION} / Windows Build {FAIRYBREAD_WINDOWS_VERSION}, {FAIRYBREAD_EDITION} edition), "
-                "talking directly with the user like a natural, sharp, warm friend and collaborator."
+                f"{solo_style}"
                 f"{solo_id_block}{detail_section}{pers_section}"
             )
             democratic_rule = ""
@@ -3804,6 +3878,15 @@ Rules:
             params = dict(sig.parameters)
             has_vk = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
             j_kw: dict[str, Any] = {"provider_names": [judge_prov]}
+            if has_vk or "model_overrides" in params:
+                try:
+                    from palace_config import provider_supports_dual_gear, resolve_dual_gear_models
+                    if provider_supports_dual_gear(judge_prov):
+                        _, _j_exec = resolve_dual_gear_models(judge_prov, "high")
+                        if _j_exec:
+                            j_kw["model_overrides"] = {judge_prov: _j_exec}
+                except Exception:
+                    pass
             if has_vk or "per_provider_timeout" in params:
                 j_kw["per_provider_timeout"] = 6.0
             if has_vk or "heartbeat_enabled" in params:
@@ -3919,6 +4002,15 @@ Rules:
             params = dict(sig.parameters)
             has_vk = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
             j_kw: dict[str, Any] = {"provider_names": [judge_prov]}
+            if has_vk or "model_overrides" in params:
+                try:
+                    from palace_config import provider_supports_dual_gear, resolve_dual_gear_models
+                    if provider_supports_dual_gear(judge_prov):
+                        _, _j_exec = resolve_dual_gear_models(judge_prov, "high")
+                        if _j_exec:
+                            j_kw["model_overrides"] = {judge_prov: _j_exec}
+                except Exception:
+                    pass
             if has_vk or "per_provider_timeout" in params:
                 j_kw["per_provider_timeout"] = 12.0
             if has_vk or "heartbeat_enabled" in params:
@@ -4031,7 +4123,11 @@ Instructions:
         context_depth: str = "standard",
         timing_profile: str = "",
         control_coordinator: Any = None,
+        dual_gear_mode: str = "",
     ) -> PalaceRunResult:
+        _dg_mode = str(dual_gear_mode or "").strip().lower()
+        if _dg_mode not in ("med", "high"):
+            _dg_mode = ""
         health_reg = None
         try:
             from streaming import get_default_health_registry
@@ -4336,7 +4432,7 @@ Instructions:
                 "You may edit ANY safe file inside the Palace sandbox OR create brand-new modular `.py`/`.json` files/subdirectories using `<<<TARGET\\n__CREATE_FILE__\\n===REPLACE\\n<full file>\\n>>>` inside `[IDLE_PATCH file=\"<relpath>\" summary=\"...\"]`.\n"
                 "2. In Round 1, use `[TOOL: read_symbol file=\"palace_gui.py\" query=\"_on_job_done\"]`, `[TOOL: list_symbols file=\"palace_gui.py\" query=\"parallel\"]`, `[TOOL: search_source_code query=\"...\"]`, or `[TOOL: read_source_file file=\"...\" start=1 end=300]` (up to 450 lines per call) to inspect exact lines. NEVER fabricate `[TOOL_OUTPUT]` text inline.\n"
                 "3. Once you have exact existing lines (or `__CREATE_FILE__` for a new file), emit an executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"<short description>\"]` block with `<<<TARGET`, `===REPLACE`, `>>>`, and `[/IDLE_PATCH]` so Fairybread can verify, apply, and hot-reboot automatically.\n"
-                "4. MANDATORY END-OF-TURN STATUS REQUIREMENT: ONLY emit `⚡ [AUTOPATCH STAGED: REBOOTING TO CONTINUE NEXT STEP]` if your message actually includes a real `[IDLE_PATCH]` block; otherwise conclude with `✓ [ALL TASKS COMPLETED SUCCESSFULLY]` or `⏸ [PAUSED — WAITING FOR USER INPUT: <reason>]`."
+                "4. MANDATORY END-OF-TURN STATUS REQUIREMENT: ONLY emit `⚡ [AUTOPATCH STAGED: REBOOTING TO CONTINUE NEXT STEP]` if your message actually includes a real `[IDLE_PATCH]` block. In the Synthesis pass, NEVER emit `⏸ [PAUSED]` claiming you lack a patch bridge, file-write tools, or Consensus Gate access — the Closed-Loop Patch Engine runs automatically right after Synthesis. ONLY emit `[NEEDS_USER_DECISION: <question>]` if the user must genuinely choose between ambiguous requirements or approve a destructive action."
             )
 
         try:
@@ -4576,6 +4672,11 @@ Instructions:
                     "Do NOT roleplay or narrate fake execution. Verify exact anchor lines with `[TOOL: read_source_file ...]` or `[TOOL: read_symbol ...]`, "
                     "and emit the executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]` block with `<<<TARGET`, `===REPLACE`, and `>>>` so Fairybread applies it to disk!"
                 )
+        if "[POST-REBOOT CONTINUATION" in str(question or "") and can_patch:
+            is_autopatch = True
+            include_palace_code = True
+            _self_mod_blocks_drawing = True
+            max_rounds = max(2, max_rounds)
         elif (
             os.environ.get("QT_QPA_PLATFORM") == "offscreen"
             and can_patch
@@ -4617,7 +4718,7 @@ Instructions:
                 "You may edit ANY safe file inside the Palace sandbox OR create brand-new modular `.py`/`.json` files/subdirectories using `<<<TARGET\\n__CREATE_FILE__\\n===REPLACE\\n<full file>\\n>>>` inside `[IDLE_PATCH file=\"<relpath>\" summary=\"...\"]`.\n"
                 "2. In Round 1, use `[TOOL: read_symbol file=\"palace_gui.py\" query=\"_on_job_done\"]`, `[TOOL: list_symbols file=\"palace_gui.py\" query=\"parallel\"]`, `[TOOL: search_source_code query=\"...\"]`, or `[TOOL: read_source_file file=\"...\" start=1 end=300]` (up to 450 lines per call) to inspect exact lines. NEVER fabricate `[TOOL_OUTPUT]` text inline.\n"
                 "3. Once you have exact existing lines (or `__CREATE_FILE__` for a new file), emit an executable `[IDLE_PATCH file=\"<filename.py>\" summary=\"<short description>\"]` block with `<<<TARGET`, `===REPLACE`, `>>>`, and `[/IDLE_PATCH]` so Fairybread verifies and applies it automatically.\n"
-                "4. MANDATORY END-OF-TURN STATUS REQUIREMENT: ONLY emit `⚡ [AUTOPATCH STAGED: REBOOTING TO CONTINUE NEXT STEP]` if your message actually includes a real `[IDLE_PATCH]` block; otherwise conclude with `✓ [ALL TASKS COMPLETED SUCCESSFULLY]` or `⏸ [PAUSED — WAITING FOR USER INPUT: <reason>]`."
+                "4. MANDATORY END-OF-TURN STATUS REQUIREMENT: ONLY emit `⚡ [AUTOPATCH STAGED: REBOOTING TO CONTINUE NEXT STEP]` if your message actually includes a real `[IDLE_PATCH]` block. In the Synthesis pass, NEVER emit `⏸ [PAUSED]` claiming you lack a patch bridge, file-write tools, or Consensus Gate access — the Closed-Loop Patch Engine runs automatically right after Synthesis. ONLY emit `[NEEDS_USER_DECISION: <question>]` if the user must genuinely choose between ambiguous requirements or approve a destructive action."
             )
 
         if auto_approved or (approval_policy == "auto_deploy" and is_autopatch):
@@ -4631,6 +4732,27 @@ Instructions:
             )
 
         extra_blocks: list[str] = []
+        try:
+            import parked_work_service as _pws_flag
+            _pw_flag = _pws_flag.awareness_flag()
+            if _pw_flag:
+                extra_blocks.append(
+                    f"[SYSTEM MEMORY FLAG — PARKED WORK]: {_pw_flag}"
+                )
+        except Exception:
+            pass
+        _pw_turn_jid = ""
+        if is_autopatch or (bool(include_palace_code) and sm_intent in {"patch"}):
+            try:
+                import parked_work_service as _pws_run
+                _pw_turn_jid = _pws_run.begin_job(
+                    cleaned_q or question,
+                    target="fairybread" if is_autopatch else "external",
+                    title=" ".join(str(cleaned_q or question).split())[:100],
+                    project_folder=str(project_folder or ""),
+                )
+            except Exception:
+                _pw_turn_jid = ""
         is_audit_turn = is_code_audit_turn(
             cleaned_q,
             include_palace_code=include_palace_code,
@@ -5856,6 +5978,7 @@ Instructions:
 
         speaker_messages: list[dict[str, Any]] = []
         round_one_ids: dict[str, str] = {}
+        is_single_ai_mode = bool(effective_providers and len(effective_providers) == 1)
         is_multi_agent_turn = bool(
             self.synthesizer is not None
             and (effective_providers is None or len(effective_providers) > 1)
@@ -6470,16 +6593,29 @@ Instructions:
 
         _effective_hop_cancel = _CompositeCancelEvent()
 
-        def _dispatch_internal_followup(target_p: str, fu_prompt: str) -> ProviderResult | None:
+        def _dispatch_internal_followup(
+            target_p: str, fu_prompt: str, *, use_executor: bool = False
+        ) -> ProviderResult | None:
             try:
                 fn = self.dispatcher.dispatch
                 f_params = inspect.signature(fn).parameters
                 f_vk = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in f_params.values())
                 f_kw: dict[str, Any] = {"provider_names": [target_p]}
-                if (f_vk or "model_overrides" in f_params) and eff_overrides:
-                    f_kw["model_overrides"] = eff_overrides
+                _fu_overrides = dict(eff_overrides) if eff_overrides else {}
+                if use_executor and _dg_mode in ("med", "high"):
+                    try:
+                        from palace_config import provider_supports_dual_gear, resolve_dual_gear_models
+                        if provider_supports_dual_gear(target_p):
+                            _, _dg_exec = resolve_dual_gear_models(target_p, _dg_mode)
+                            if _dg_exec:
+                                _fu_overrides[target_p] = _dg_exec
+                    except Exception:
+                        pass
+                if (f_vk or "model_overrides" in f_params) and _fu_overrides:
+                    f_kw["model_overrides"] = _fu_overrides
                 if f_vk or "per_provider_timeout" in f_params:
-                    f_kw["per_provider_timeout"] = 60.0 if p_timeout is None else min(float(p_timeout), 60.0)
+                    _fu_cap = 180.0 if is_autopatch else 60.0
+                    f_kw["per_provider_timeout"] = _fu_cap if p_timeout is None else min(float(p_timeout), _fu_cap)
                 if f_vk or "heartbeat_enabled" in f_params:
                     f_kw["heartbeat_enabled"] = hb_enabled
                 if f_vk or "heartbeat_interval_sec" in f_params:
@@ -6578,8 +6714,8 @@ Instructions:
             seen_headers: set[str] = set()
             unique_blocks: list[str] = []
             for raw_item in items:
-                clean_item = re.sub(r"^\[ON-DEMAND SOURCE CODE TOOL RESULT(?:\s*\(HOP 2\))?\]:\s*", "", (raw_item or "").strip())
-                sub_blocks = re.split(r"(?:^|\n)=== \[Tool #\d+/\d+\] ===\s*\n?", clean_item)
+                clean_item = re.sub(r"^\[ON-DEMAND SOURCE CODE TOOL RESULT(?:\s*\(HOP \d+\))?\]:\s*", "", (raw_item or "").strip())
+                sub_blocks = re.split(r"(?:^|\n)(?:=== \[Tool #\d+/\d+\] ===\s*\n?|(?=\[🛠\s*Tool #\d+/\d+))", clean_item)
                 for sb in sub_blocks:
                     sb_clean = sb.strip()
                     if not sb_clean:
@@ -6621,6 +6757,8 @@ Instructions:
             if not optional_by_file:
                 return pinned_text
 
+            for _ok in optional_by_file:
+                optional_by_file[_ok].reverse()
             file_keys = list(optional_by_file)
             reserve_per_file = 120
             block_budget = max(
@@ -6745,6 +6883,11 @@ Instructions:
                             locker_additions.append(_rp_out)
                     if not extra_tool_sections:
                         return _p_name, None, []
+                    with shared_evidence_locker_lock:
+                        for _la_init in locker_additions:
+                            if _la_init and _la_init not in shared_evidence_locker:
+                                shared_evidence_locker.append(_la_init)
+                                _record_evidence_file_hashes(_la_init)
                     joined_tools = "\n\n".join(extra_tool_sections)
                     seen_tool_sigs = _collect_tool_sigs(_p_txt)
                     _is_tight = bool(
@@ -6772,7 +6915,9 @@ Instructions:
                                 + "\n\nAre these genuinely new uninspected files/symbols needed before patching (reply ONLY CONTINUE), "
                                 "or is the agent over-reading/spinning and should emit [IDLE_PATCH] now (reply ONLY FINALIZE)?"
                             )
-                            sup_res = _dispatch_internal_followup(_p_name, sup_prompt)
+                            sup_res = _dispatch_internal_followup(
+                                _p_name, sup_prompt, use_executor=(is_single_ai_mode and bool(_dg_mode))
+                            )
                             if sup_res and sup_res.succeeded and sup_res.response is not None:
                                 sup_ans = (sup_res.response.text or "").strip().upper()
                                 if "FINALIZE" in sup_ans and "CONTINUE" not in sup_ans:
@@ -6818,7 +6963,17 @@ Instructions:
                                     else "Do NOT request more file reads now — write your clear, direct final answer grounded in the verified evidence above (zero 'Verification is limited' filler)."
                                 )
                             )
-                        hop_res = _dispatch_internal_followup(_p_name, hop_prompt)
+                        if on_phase_status is not None:
+                            try:
+                                on_phase_status({
+                                    "event": "phase",
+                                    "text": f"{_p_name.capitalize()}: inspecting code (hop {_hop_idx}/{max_extra_hops})…",
+                                })
+                            except Exception:
+                                pass
+                        hop_res = _dispatch_internal_followup(
+                            _p_name, hop_prompt, use_executor=(is_single_ai_mode and bool(_dg_mode) and allow_more_reads)
+                        )
                         if hop_res is None or not hop_res.succeeded or hop_res.response is None or not (hop_res.response.text or "").strip():
                             break
                         hop_txt, _hop_was_degenerate = _sanitize_degenerate_hop_output(hop_res.response.text or "")
@@ -6832,17 +6987,27 @@ Instructions:
                         _p_txt = f"{_p_txt}\n\n[Round 1 Post-Tool Hop {_hop_idx} Implementation]:\n{hop_txt}"
                         latest_txt = hop_txt
                         latest_up = hop_unquoted.upper()
-                        if "[IDLE_PATCH" in latest_up or not new_sigs or force_finalize_next:
+                        if "[IDLE_PATCH" in latest_up or not new_sigs or not allow_more_reads:
                             if new_sigs:
                                 _s2, _a2 = _run_extra_autopatch_tools(hop_unquoted, label_suffix=f" (HOP {_hop_idx + 1})")
                                 if _s2:
                                     locker_additions.extend(_a2)
+                                    with shared_evidence_locker_lock:
+                                        for _la_imm in _a2:
+                                            if _la_imm and _la_imm not in shared_evidence_locker:
+                                                shared_evidence_locker.append(_la_imm)
+                                                _record_evidence_file_hashes(_la_imm)
                                     joined_tools += "\n\n" + "\n\n".join(_s2)
                             break
                         _s2, _a2 = _run_extra_autopatch_tools(hop_unquoted, label_suffix=f" (HOP {_hop_idx + 1})")
                         if not _s2:
                             break
                         locker_additions.extend(_a2)
+                        with shared_evidence_locker_lock:
+                            for _la_imm in _a2:
+                                if _la_imm and _la_imm not in shared_evidence_locker:
+                                    shared_evidence_locker.append(_la_imm)
+                                    _record_evidence_file_hashes(_la_imm)
                         joined_tools += "\n\n" + "\n\n".join(_s2)
                         if not _check_hop_progress(_hop_idx, hop_txt, new_sigs):
                             force_finalize_next = True
@@ -6853,7 +7018,7 @@ Instructions:
                     return _p_name, _new_res, locker_additions
 
                 _ap_items = list(active_results.items())
-                _hop_pool_timeout = 180.0 if is_autopatch else 90.0
+                _hop_pool_timeout = 360.0 if is_autopatch else 150.0
                 _ap_outcomes = []
                 _pool = _ToolFollowupPool(max_workers=max(1, len(_ap_items)))
                 try:
@@ -6884,6 +7049,76 @@ Instructions:
                     if _new_res is not None:
                         active_results[_p_name] = _new_res
                         provider_results[_p_name] = _new_res
+                if (
+                    is_single_ai_mode
+                    and not (cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set())
+                    and effective_providers
+                ):
+                    _solo_p = effective_providers[0]
+                    _solo_res = active_results.get(_solo_p)
+                    _solo_txt = (
+                        (_solo_res.response.text or "")
+                        if (_solo_res is not None and _solo_res.succeeded and _solo_res.response is not None)
+                        else ""
+                    )
+                    _solo_clean = _INTERNAL_TOOL_RESULT_BLOCK_RE.sub("", _solo_txt)
+                    _solo_non_tool = _POST_TOOL_HOP_HDR_RE.sub(
+                        "", _BARE_TOOL_CALL_LINE_RE.sub("", _solo_clean)
+                    ).strip()
+                    _solo_has_patch = bool(_extract_structured_patch_blocks(_solo_clean))
+                    _needs_solo_finalize = (
+                        (is_autopatch and not _solo_has_patch)
+                        or (not _solo_non_tool)
+                    )
+                    if _needs_solo_finalize and _solo_res is not None and _solo_res.response is not None:
+                        _solo_ev = (
+                            _format_shared_evidence_locker(shared_evidence_locker, max_chars=36000)
+                            if shared_evidence_locker
+                            else ""
+                        )
+                        _solo_final_prompt = (
+                            f"USER REQUEST:\n{effective_question}\n\n"
+                            f"{_solo_ev}\n\n"
+                            "FINALIZATION STEP — Do NOT emit any `[TOOL: ...]` tags or request more file reads.\n"
+                            + (
+                                "Emit your complete, syntax-verified patch block(s) NOW using this exact format:\n"
+                                "`[IDLE_PATCH file=\"<filename.py>\" summary=\"...\"]`\n"
+                                "`<<<TARGET`\n<exact verbatim lines from evidence above, no line numbers>\n"
+                                "`===REPLACE`\n<new replacement lines>\n`>>>`\n`[/IDLE_PATCH]`\n"
+                                "Include a brief plain-English summary before the patch blocks."
+                                if is_autopatch
+                                else "Write your clear, direct final answer grounded in the verified evidence above."
+                            )
+                        )
+                        if on_phase_status is not None:
+                            try:
+                                on_phase_status({
+                                    "event": "phase",
+                                    "text": f"{_solo_p.capitalize()}: finalizing {'patch' if is_autopatch else 'answer'}…",
+                                })
+                            except Exception:
+                                pass
+                        _solo_fin_res = _dispatch_internal_followup(_solo_p, _solo_final_prompt)
+                        if (
+                            _solo_fin_res is not None
+                            and _solo_fin_res.succeeded
+                            and _solo_fin_res.response is not None
+                            and (_solo_fin_res.response.text or "").strip()
+                        ):
+                            _fin_txt = _solo_fin_res.response.text
+                            _fin_resp = _copy_obj(_solo_res.response)
+                            if _extract_structured_patch_blocks(_fin_txt) or not _solo_non_tool:
+                                _fin_resp.text = _fin_txt
+                            else:
+                                _fin_resp.text = (
+                                    f"{_solo_clean}\n\n{_fin_txt}".strip()
+                                    if _solo_clean
+                                    else _fin_txt
+                                )
+                            _fin_res = _copy_obj(_solo_res)
+                            _fin_res.response = _fin_resp
+                            active_results[_solo_p] = _fin_res
+                            provider_results[_solo_p] = _fin_res
             except Exception:
                 pass
         else:
@@ -7871,7 +8106,7 @@ Instructions:
         }
         synth_inputs = non_pass_results if non_pass_results else active_results
 
-        if is_audit_turn and synth_inputs:
+        if not is_single_ai_mode and is_audit_turn and synth_inputs:
             try:
                 from palace_config import load_project_invariants
                 from palace_ouroboros import LIVE_DIR as _AUDIT_LIVE_DIR
@@ -7908,7 +8143,7 @@ Instructions:
             )
 
         if self.synthesizer:
-            if on_phase_status is not None:
+            if not is_single_ai_mode and on_phase_status is not None:
                 try:
                     on_phase_status({"event": "phase", "text": "Synthesizing Final Council Consensus…"})
                 except Exception:
@@ -8296,9 +8531,21 @@ Instructions:
                 from idle_service import execute_live_autopatches_in_text, execute_sandbox_tool
                 from search_service import is_terse_patch_confirmation
 
+                _REJ_PREFIXES = (
+                    "⚠ **Autopatch Rejected",
+                    "⚠ **Autopatch Error",
+                    "⚠ Autopatch Rejected",
+                    "⚠ Autopatch Error",
+                    "[⚠ Autopatch Rejected",
+                    "[⚠ Autopatch Error",
+                )
+
+                def _is_real_rejection_line(ln: str) -> bool:
+                    return ln.lstrip().startswith(_REJ_PREFIXES)
+
                 def _collect_rejections(text_block: str) -> None:
                     for ln in (text_block or "").splitlines():
-                        if "⚠" in ln and ("Autopatch Rejected" in ln or "Autopatch Error" in ln):
+                        if _is_real_rejection_line(ln):
                             clean_ln = ln.strip()
                             if clean_ln not in rejection_notes:
                                 rejection_notes.append(clean_ln)
@@ -9073,7 +9320,7 @@ Instructions:
                                 new_rejs = [
                                     ln.strip()
                                     for ln in (_c_txt or "").splitlines()
-                                    if "⚠" in ln and ("Autopatch Rejected" in ln or "Autopatch Error" in ln)
+                                    if _is_real_rejection_line(ln)
                                 ]
                                 if not new_rejs:
                                     rejection_notes.clear()
@@ -9111,29 +9358,23 @@ Instructions:
                     if v.succeeded and v.response is not None
                 )
                 _syn_raw_txt = (synthesis.text or "") if synthesis else ""
-                _syn_paused_handoff_excuse = bool(
-                    re.search(
-                        r"(?:no\s+file[- ]?write\s+ability|no\s+file[- ]?editing|synthesis\s+handoff|"
-                        r"patch[- ]?runner|consensus\s+gate.{0,50}(?:active|available|tool|expose)|"
-                        r"did\s+not\s+expose|tools?\s+(?:are|were)\s+not\s+available|"
-                        r"not\s+available\s+in\s+this\s+(?:turn|reply)|"
-                        r"ready\s+to\s+apply\b.{0,80}\bnext\s+live\s+turn)",
-                        _syn_raw_txt,
-                        re.IGNORECASE,
+                _syn_upper = _syn_raw_txt.upper()
+                if (is_autopatch or explicit_autopatch_requested) and not approval_gated_request:
+                    _synthesis_paused_for_user = bool(
+                        synthesis
+                        and _syn_raw_txt
+                        and "[NEEDS_USER_DECISION:" in _syn_upper
                     )
-                )
-                _synthesis_paused_for_user = bool(
-                    synthesis
-                    and _syn_raw_txt
-                    and not (
-                        _syn_paused_handoff_excuse
-                        or (_saw_structured_patch_blocks and (is_autopatch or explicit_autopatch_requested) and not approval_gated_request)
+                else:
+                    _synthesis_paused_for_user = bool(
+                        synthesis
+                        and _syn_raw_txt
+                        and (
+                            "PAUSED — WAITING FOR USER INPUT" in _syn_upper
+                            or "[PAUSED" in _syn_upper
+                            or "[NEEDS_USER_DECISION:" in _syn_upper
+                        )
                     )
-                    and (
-                        "PAUSED — WAITING FOR USER INPUT" in _syn_raw_txt.upper()
-                        or "[PAUSED" in _syn_raw_txt.upper()
-                    )
-                )
                 _explicit_unverified_hold = bool(
                     _held_by_consensus_notes
                     and not rejection_notes
@@ -9190,6 +9431,7 @@ Instructions:
                     and not _synthesis_verified_already_in_place
                     and not approval_gated_request
                     and not _synthesis_paused_for_user
+                    and not is_single_ai_mode
                     and succeeded_initial
                     and (is_autopatch or explicit_autopatch_requested or bool(rejection_notes))
                     and (
@@ -9614,7 +9856,7 @@ Instructions:
                                                 f"Whole-transaction 2-AI Patch Consensus Review ({_tx_reviewer.upper()}).\n"
                                                 f"All {len(_mf_staged_files)} staged files passed py_compile cleanly: {', '.join(_mf_staged_files)}.\n"
                                                 f"User request: {effective_question}\n\n"
-                                                f"Unified staged multi-file patch:\n{_unified_tx_txt[-24000:]}\n\n"
+                                                f"Unified staged multi-file patch:\n{_unified_tx_txt[-96000:]}\n\n"
                                                 f"Respond with `VERDICT: APPROVE` if complete and safe, or `VERDICT: HOLD: <exact reason>`."
                                             )
                                             _tx_rev_map = _resilient_dispatch_single_map(
@@ -9678,7 +9920,55 @@ Instructions:
                         _res_up_orch(applied_files)
                     except Exception:
                         pass
+                    if _pw_turn_jid:
+                        try:
+                            import parked_work_service as _pws_ok
+                            _pws_ok.record_event(_pw_turn_jid, "applied", f"Applied: {', '.join(applied_files)}")
+                            if _final_held_files or rejection_notes:
+                                _pws_ok.preserve_code(_pw_turn_jid, (synthesis.text if synthesis else "")[:24000], patch=True)
+                                _pws_ok.park_job(
+                                    _pw_turn_jid,
+                                    summary=f"Partially applied ({', '.join(applied_files)}); held/rejected: {', '.join(_final_held_files) or len(rejection_notes)}",
+                                    failure="\n".join((_held_by_consensus_notes or []) + (rejection_notes or [])),
+                                    internal=bool(is_autopatch),
+                                )
+                            else:
+                                _pws_ok.complete_job(_pw_turn_jid, verified=True)
+                            _pw_turn_jid = ""
+                        except Exception:
+                            pass
                 if not applied_files:
+                    if _pw_turn_jid and (
+                        _held_by_consensus_notes
+                        or rejection_notes
+                        or (is_autopatch and not _synthesis_paused_for_user and not _post_reboot_done and not bool(_closed_res.get("no_op_verified")))
+                    ):
+                        try:
+                            import parked_work_service as _pws_fail
+                            _pw_raw_code = ""
+                            if synthesis and synthesis.text:
+                                _pw_raw_code = synthesis.text[:24000]
+                            if _pw_raw_code:
+                                _pws_fail.preserve_code(_pw_turn_jid, _pw_raw_code, patch=True)
+                            _pw_sum = "; ".join((_held_by_consensus_notes or []) + (rejection_notes or []))[:300]
+                            if not _pw_sum:
+                                _pw_sum = "No executable patch was verified or applied to disk on this turn."
+                            _pws_fail.park_job(
+                                _pw_turn_jid,
+                                summary=_pw_sum,
+                                failure="\n".join((_held_by_consensus_notes or []) + (rejection_notes or [])) or _pw_sum,
+                                internal=bool(is_autopatch),
+                            )
+                            _pw_turn_jid = ""
+                        except Exception:
+                            pass
+                    elif _pw_turn_jid and (_post_reboot_done or bool(_closed_res.get("no_op_verified"))):
+                        try:
+                            import parked_work_service as _pws_done
+                            _pws_done.complete_job(_pw_turn_jid, verified=True)
+                            _pw_turn_jid = ""
+                        except Exception:
+                            pass
                     if _held_by_consensus_notes or rejection_notes:
                         try:
                             from memory_service import record_unapplied_patch as _rec_up_orch

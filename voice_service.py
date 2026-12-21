@@ -776,13 +776,13 @@ DEFAULT_VOICE_SETTINGS: dict[str, Any] = {
     "voice_avatar_always_on_top": False,
     "voice_avatar_show_activity": True,
     "cartoon_avatar_config": dict(DEFAULT_CARTOON_AVATAR_CONFIG),
-    "voice_model_tier": "intermediate",  # "light" | "intermediate" | "heavy" | "auto"
+    "voice_model_tier": "heavy",  # "light" | "intermediate" | "heavy" | "auto"
     "voice_model_override": "",
     "auto_model_tiering": False,
     "active_voice_profile": "single_standard_gemini",
     "active_voice_squad": "openrouter_demo",
-    "voice_min_thinking_tick": 3,
-    "voice_max_thinking_tick": 4,
+    "voice_min_thinking_tick": 5,
+    "voice_max_thinking_tick": 6,
     "voice_lock_single_model": False,
     "voice_memory_depth": "moderate",
     "voice_memory_palace_access": True,

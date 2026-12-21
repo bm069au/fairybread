@@ -277,7 +277,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.98a"
+FAIRYBREAD_VERSION = "0.98b"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -434,8 +434,8 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
             "gemini-4-neon",
             "gemini-4-hydrogen",
             "gemini-4-carbon",
+            "gemini-helium",
             "gemini-3.8-flash",
-            "gemini-3.5-flash",
             "gemini-3.5-flash-lite",
         ],
         "billing_note": "Free tier available via Google AI Studio, or pay-as-you-go via Google Cloud.",
@@ -1682,6 +1682,7 @@ OPENROUTER_MODEL_OVERRIDE_MAP: dict[str, str] = {
     "gpt-5-mini": "openai/gpt-5-mini",
     "gemini-4-carbon": "google/gemini-4-carbon",
     "gemini-4-neon": "google/gemini-4-neon",
+    "gemini-helium": "google/gemini-helium",
     "deepseek-v4-pro": "deepseek/deepseek-r1-0528",
     "deepseek-flash": "deepseek/deepseek-chat",
     "deepseek-reasoner": "deepseek/deepseek-r1-0528",
@@ -2165,9 +2166,9 @@ PROVIDER_MODEL_LADDER: dict[str, list[dict[str, Any]]] = {
     ],
     "gemini": [
         {"tick": 1, "model": "gemini-3.5-flash-lite", "short": "3.5 Flash-Lite", "tier_label": "Entry Fast"},
-        {"tick": 2, "model": "gemini-3.5-flash", "short": "3.5 Flash", "tier_label": "Light & Fast"},
-        {"tick": 3, "model": "gemini-3.8-flash", "short": "3.8 Flash", "tier_label": "Moderate"},
-        {"tick": 4, "model": "gemini-4-hydrogen", "short": "4 Hydrogen", "tier_label": "High Balanced"},
+        {"tick": 2, "model": "gemini-3.8-flash", "short": "3.8 Flash", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "gemini-4-hydrogen", "short": "4 Hydrogen", "tier_label": "Everyday Workhorse"},
+        {"tick": 4, "model": "gemini-helium", "short": "Helium", "tier_label": "Fast Executor"},
         {"tick": 5, "model": "gemini-4-neon", "short": "4 Neon", "tier_label": "Deep Pro"},
         {"tick": 6, "model": "gemini-4-carbon", "short": "4 Carbon", "tier_label": "Rocket Scientist"},
     ],
@@ -3566,7 +3567,20 @@ DEFAULT_UI_SETTINGS: dict[str, Any] = {
     "bg_washout_percent": 90,  # 60..96 (% of theme base color composited over picture; 82-90 = subtle picture texture)
     "sidebar_width": 0,  # 0 = default 275px on launch; 200..520 = custom width saved via Alt+Drag
     "recent_themes": [],  # Most-recently used theme slugs (newest first, max 5)
+    "first_time_guides_dismissed": {},  # Optional bool flags for "solo" | "squad" | "picture" | "speech"
 }
+
+_FIRST_TIME_GUIDE_KEYS: tuple[str, ...] = ("solo", "squad", "picture", "speech")
+
+
+def _normalize_first_time_guides_dismissed(raw_map: Any) -> dict[str, bool]:
+    if not isinstance(raw_map, dict):
+        return {}
+    out: dict[str, bool] = {}
+    for key in _FIRST_TIME_GUIDE_KEYS:
+        if key in raw_map:
+            out[key] = bool(raw_map[key])
+    return out
 
 
 def _normalize_sidebar_width(val: Any) -> int:
@@ -3666,6 +3680,9 @@ def load_ui_settings(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
     if "sidebar_width" in raw:
         merged["sidebar_width"] = _normalize_sidebar_width(raw.get("sidebar_width"))
     merged["recent_themes"] = _normalize_recent_themes(raw.get("recent_themes"))
+    merged["first_time_guides_dismissed"] = _normalize_first_time_guides_dismissed(
+        raw.get("first_time_guides_dismissed")
+    )
     return merged
 
 
@@ -3730,6 +3747,9 @@ def save_ui_settings(
     current["bg_washout_percent"] = max(60, min(96, w_pct))
     current["sidebar_width"] = _normalize_sidebar_width(current.get("sidebar_width", 0))
     current["recent_themes"] = _normalize_recent_themes(current.get("recent_themes"))
+    current["first_time_guides_dismissed"] = _normalize_first_time_guides_dismissed(
+        current.get("first_time_guides_dismissed")
+    )
     data["ui_settings"] = current
     _write_raw_config(data, config_path)
     return load_ui_settings(config_path)
@@ -4863,4 +4883,295 @@ def get_irc_credentials_masked(store=None) -> dict[str, str]:
         "password": masked_password,
         "email": creds.get("email", ""),
     }
+
+
+SOLO_TIER_COLORS: dict[str, str] = {
+    "flagship": "#dc3545",
+    "dual_gear_high": "#f07167",
+    "dual_gear_med": "#2b6cb0",
+    "balanced": "#2ea043",
+    "economy": "#cbb24c",
+}
+
+SOLO_TIER_META: dict[str, dict[str, Any]] = {
+    "flagship": {
+        "label": "Flagship (Default)",
+        "badge": "MAX",
+        "description": "Best performance for everyday chat, voice, and showcasing Fairybread.",
+        "default": True,
+    },
+    "dual_gear_high": {
+        "label": "Dual-Gear High",
+        "badge": "HIGH",
+        "description": "Flagship planning and review with fast executor for coding and tool loops.",
+        "default": False,
+    },
+    "dual_gear_med": {
+        "label": "Dual-Gear Med",
+        "badge": "MED",
+        "description": "High-speed frontier coding with lower token burn.",
+        "default": False,
+    },
+    "balanced": {
+        "label": "Balanced",
+        "badge": "BAL",
+        "description": "Faster everyday responses and multimodal tasks.",
+        "default": False,
+    },
+    "economy": {
+        "label": "Economy",
+        "badge": "ECO",
+        "description": "Lowest cost for quick questions, drafts, and high-volume chats.",
+        "default": False,
+    },
+}
+
+_DUAL_GEAR_CAPABLE_PROVIDERS: frozenset[str] = frozenset(
+    {"gemini", "openai", "deepseek", "mistral", "qwen", "anthropic", "xai"}
+)
+
+_SQUAD_PROVIDER_PRIORITY: tuple[str, ...] = (
+    "openai",
+    "gemini",
+    "deepseek",
+    "claude",
+    "anthropic",
+    "mistral",
+    "qwen",
+)
+
+
+def _ladder_models_by_tick(provider_name: str) -> dict[int, str]:
+    prov = str(provider_name or "").strip().lower()
+    ladder = PROVIDER_MODEL_LADDER.get(prov)
+    if not isinstance(ladder, (list, tuple)):
+        return {}
+    by_tick: dict[int, str] = {}
+    for entry in ladder:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            tick = int(entry.get("tick", 0))
+        except (TypeError, ValueError):
+            continue
+        model_id = str(entry.get("model") or "").strip()
+        if tick > 0 and model_id:
+            by_tick[tick] = model_id
+    return by_tick
+
+
+def provider_supports_dual_gear(provider_name: str) -> bool:
+    """Return True when provider_name is a multi-tier flagship provider with distinct tick-6 and tick-4 models."""
+    prov = str(provider_name or "").strip().lower()
+    if prov not in _DUAL_GEAR_CAPABLE_PROVIDERS:
+        return False
+    by_tick = _ladder_models_by_tick(prov)
+    model_6 = by_tick.get(6, "")
+    model_4 = by_tick.get(4, "")
+    return bool(model_6 and model_4 and model_6 != model_4)
+
+
+def resolve_dual_gear_models(provider_name: str, gear: str = "high") -> tuple[str, str]:
+    """Resolve (planner_model, executor_model) from PROVIDER_MODEL_LADDER for 'high' or 'med' gear."""
+    prov = str(provider_name or "").strip().lower()
+    if not prov:
+        return ("", "")
+    by_tick = _ladder_models_by_tick(prov)
+    if not by_tick:
+        return ("", "")
+    gear_norm = str(gear or "high").strip().lower()
+    planner_tick = 5 if gear_norm == "med" else 6
+    planner = by_tick.get(planner_tick, "")
+    executor = by_tick.get(4, "")
+    if not planner or not executor:
+        return ("", "")
+    return (planner, executor)
+
+
+def build_dynamic_solo_presets(provider_name: str) -> list[dict[str, Any]]:
+    """Build locked built-in Solo presets dynamically from PROVIDER_MODEL_LADDER for provider_name."""
+    prov = str(provider_name or "").strip().lower()
+    by_tick = _ladder_models_by_tick(prov)
+    if not by_tick and prov == "laptop_ollama":
+        by_tick = _ladder_models_by_tick("ollama")
+    if not by_tick and not prov:
+        prov = "openai"
+        by_tick = _ladder_models_by_tick(prov)
+
+    fallback_model = ""
+    if not by_tick and prov:
+        default_map = globals().get("DEFAULT_MODELS", {})
+        if isinstance(default_map, dict):
+            fallback_model = str(default_map.get(prov) or "").strip()
+
+    model_6 = by_tick.get(6) or by_tick.get(5) or by_tick.get(4) or fallback_model
+    model_4 = by_tick.get(4) or by_tick.get(3) or model_6
+    model_2 = by_tick.get(2) or by_tick.get(1) or model_4
+    supports_dual = provider_supports_dual_gear(prov)
+    slug_prov = re.sub(r"[^a-z0-9]+", "_", prov).strip("_") or "default"
+
+    def _make_solo_entry(
+        tier_key: str,
+        model_id: str,
+        *,
+        executor_model: str = "",
+        dual_gear_mode: str = "",
+    ) -> dict[str, Any]:
+        meta = SOLO_TIER_META[tier_key]
+        return {
+            "id": f"solo_{slug_prov}_{tier_key}",
+            "tier_key": tier_key,
+            "label": str(meta["label"]),
+            "model": model_id,
+            "executor_model": executor_model,
+            "color": SOLO_TIER_COLORS[tier_key],
+            "badge": str(meta["badge"]),
+            "description": str(meta["description"]),
+            "locked": True,
+            "default": bool(meta.get("default", False)),
+            "dual_gear_mode": dual_gear_mode,
+            "provider": prov,
+        }
+
+    presets: list[dict[str, Any]] = [
+        _make_solo_entry("flagship", model_6),
+    ]
+    if supports_dual:
+        hi_plan, hi_exec = resolve_dual_gear_models(prov, "high")
+        if hi_plan and hi_exec:
+            presets.append(
+                _make_solo_entry(
+                    "dual_gear_high",
+                    hi_plan,
+                    executor_model=hi_exec,
+                    dual_gear_mode="high",
+                )
+            )
+        med_plan, med_exec = resolve_dual_gear_models(prov, "med")
+        if med_plan and med_exec:
+            presets.append(
+                _make_solo_entry(
+                    "dual_gear_med",
+                    med_plan,
+                    executor_model=med_exec,
+                    dual_gear_mode="med",
+                )
+            )
+    presets.append(_make_solo_entry("balanced", model_4))
+    presets.append(_make_solo_entry("economy", model_2))
+    return presets
+
+
+def build_dynamic_squad_presets(enabled_providers: list[str]) -> list[dict[str, Any]]:
+    """Build dynamic Squad presets strictly from enabled_providers with zero hardcoded dead provider slots."""
+    if not isinstance(enabled_providers, (list, tuple)):
+        return []
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for item in enabled_providers:
+        name = str(item or "").strip().lower()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        cleaned.append(name)
+
+    priority_rank = {name: idx for idx, name in enumerate(_SQUAD_PROVIDER_PRIORITY)}
+    prioritized = [p for p in _SQUAD_PROVIDER_PRIORITY if p in seen]
+    remaining = [p for p in cleaned if p not in priority_rank]
+    ordered = prioritized + remaining
+
+    if len(ordered) < 2:
+        return []
+
+    def _flagship_for(prov_name: str) -> str:
+        lookup = "anthropic" if prov_name == "claude" and "claude" not in PROVIDER_MODEL_LADDER else prov_name
+        ticks = _ladder_models_by_tick(lookup)
+        if ticks.get(6):
+            return ticks[6]
+        default_map = globals().get("DEFAULT_MODELS", {})
+        if isinstance(default_map, dict):
+            return str(default_map.get(prov_name) or default_map.get(lookup) or "").strip()
+        return ""
+
+    def _make_squad_entry(
+        preset_id: str,
+        label: str,
+        badge: str,
+        members: list[str],
+        description: str,
+    ) -> dict[str, Any]:
+        return {
+            "id": preset_id,
+            "label": label,
+            "badge": badge,
+            "providers": list(members),
+            "lead_provider": members[0],
+            "models": {p: _flagship_for(p) for p in members},
+            "description": description,
+            "locked": True,
+        }
+
+    presets: list[dict[str, Any]] = [
+        _make_squad_entry(
+            "squad_2_ai",
+            "2-AI Squad",
+            "2-AI",
+            ordered[:2],
+            f"Fast two-model consensus pairing {', '.join(ordered[:2])}.",
+        )
+    ]
+    if len(ordered) >= 3:
+        presets.append(
+            _make_squad_entry(
+                "squad_3_ai",
+                "3-AI Squad",
+                "3-AI",
+                ordered[:3],
+                f"Balanced three-model council across {', '.join(ordered[:3])}.",
+            )
+        )
+    presets.append(
+        _make_squad_entry(
+            "squad_all_ais",
+            "All Configured AIs",
+            "ALL",
+            list(ordered),
+            f"Full multi-AI council across all {len(ordered)} configured providers.",
+        )
+    )
+    return presets
+
+
+def clone_preset_to_custom_profile(
+    preset: dict[str, Any],
+    custom_name: str,
+    overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Deep-copy a built-in preset into an unlocked custom profile with a custom_ slug id and optional overrides."""
+    import copy
+
+    cloned: dict[str, Any] = copy.deepcopy(preset) if isinstance(preset, dict) else {}
+    original_id = str(cloned.get("id") or "").strip()
+    base_label = str(cloned.get("label") or "Profile").strip() or "Profile"
+    final_label = str(custom_name or "").strip() or f"{base_label} Custom"
+    slug_tail = re.sub(r"[^a-z0-9]+", "_", final_label.lower()).strip("_") or "profile"
+    if slug_tail.startswith("custom_") and len(slug_tail) > len("custom_"):
+        custom_id = slug_tail
+    else:
+        custom_id = f"custom_{slug_tail}"
+
+    cloned["id"] = custom_id
+    cloned["label"] = final_label
+    cloned["locked"] = False
+    cloned["cloned_from"] = original_id
+    if "default" in cloned:
+        cloned["default"] = False
+
+    if isinstance(overrides, dict) and overrides:
+        has_explicit_locked = "locked" in overrides
+        cloned.update(copy.deepcopy(overrides))
+        if not has_explicit_locked:
+            cloned["locked"] = False
+
+    return cloned
 

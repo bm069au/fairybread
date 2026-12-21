@@ -66,7 +66,12 @@ def _stop_existing_palace_gui() -> None:
         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
     )
     try:
-        subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], capture_output=True, timeout=10)
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True,
+            timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
     except (subprocess.TimeoutExpired, OSError) as exc:
         _log(f"[Watchdog] Warning stopping existing Palace process: {exc}", err=True)
 
@@ -80,6 +85,7 @@ def _launch_palace_on_interactive_desktop() -> None:
                 capture_output=True,
                 text=True,
                 timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             if res.returncode == 0:
                 return
@@ -87,13 +93,21 @@ def _launch_palace_on_interactive_desktop() -> None:
             _log(f"[Watchdog] Warning running LaunchPalaceDesktop task: {exc}", err=True)
     bat = LIVE_DIR / "Run_Palace_Live.bat"
     if bat.exists():
-        subprocess.Popen(["cmd.exe", "/c", str(bat)], cwd=str(LIVE_DIR))
+        subprocess.Popen(
+            ["cmd.exe", "/c", str(bat)],
+            cwd=str(LIVE_DIR),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         return
     pythonw_exe = Path(sys.executable).with_name("pythonw.exe")
     launcher = str(pythonw_exe if pythonw_exe.exists() else Path(sys.executable))
     gui_py = LIVE_DIR / "palace_gui.py"
     if gui_py.exists():
-        subprocess.Popen([launcher, str(gui_py)], cwd=str(LIVE_DIR))
+        subprocess.Popen(
+            [launcher, str(gui_py)],
+            cwd=str(LIVE_DIR),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
 
 
 def _atomic_write_json(path: Path, data: dict) -> None:
