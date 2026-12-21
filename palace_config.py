@@ -277,7 +277,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.98"
+FAIRYBREAD_VERSION = "0.98a"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -2160,7 +2160,8 @@ PROVIDER_MODEL_LADDER: dict[str, list[dict[str, Any]]] = {
         {"tick": 3, "model": "gpt-5.5", "short": "GPT-5.5", "tier_label": "Budget Demo"},
         {"tick": 4, "model": "gpt-6-luna", "short": "GPT-6 Luna", "tier_label": "High Balanced"},
         {"tick": 5, "model": "gpt-6.2-sol", "short": "GPT-6.2 Sol", "tier_label": "Deep Pro"},
-        {"tick": 6, "model": "gpt-6.3-astra", "short": "GPT-6.3 Astra", "tier_label": "Rocket Scientist"},
+        {"tick": 6, "model": "gpt-6.3-astra", "short": "GPT-6.3 Astra", "tier_label": "Rocket Scientist",
+         "domains": {"coding": 6, "architecture": 6, "reasoning": 6, "synthesis": 6, "fast_chat": 6, "vision": 6, "voice": 0}},
     ],
     "gemini": [
         {"tick": 1, "model": "gemini-3.5-flash-lite", "short": "3.5 Flash-Lite", "tier_label": "Entry Fast"},
@@ -2248,7 +2249,8 @@ PROVIDER_MODEL_LADDER: dict[str, list[dict[str, Any]]] = {
         {"tick": 3, "model": "mistralai/mistral-medium-3.1", "short": "Mistral Med 3.1", "tier_label": "Moderate"},
         {"tick": 4, "model": "~openai/gpt-sol-latest", "short": "GPT-Sol", "tier_label": "High Balanced"},
         {"tick": 5, "model": "google/gemini-4-neon", "short": "Gemini 4 Neon", "tier_label": "Deep Pro"},
-        {"tick": 6, "model": "openai/gpt-6.3-astra", "short": "GPT-6.3 Astra", "tier_label": "Rocket Scientist"},
+        {"tick": 6, "model": "openai/gpt-6.3-astra", "short": "GPT-6.3 Astra", "tier_label": "Rocket Scientist",
+         "domains": {"coding": 6, "architecture": 6, "reasoning": 6, "synthesis": 6, "fast_chat": 6, "vision": 6, "voice": 0}},
     ],
 }
 
@@ -2289,19 +2291,33 @@ except Exception:
 
 
 def _wire_ladder_capabilities() -> None:
-    """Annotate each PROVIDER_MODEL_LADDER entry with `max_capability_tick` / `domains`."""
-    if not MODEL_CAPABILITY_MATRIX:
-        return
+    """Annotate each PROVIDER_MODEL_LADDER entry with `max_capability_tick` / `domains`.
+
+    Matrix-covered entries inherit their capability data. Entries the matrix does
+    not cover are still annotated from the ladder's own `tick` so that tick-6
+    flagships (e.g. gpt-6.3-astra, gemini-4-carbon) are recognized as
+    ladder-verified at tick 6 without requiring a MODEL_CAPABILITY_MATRIX record.
+    """
     for _prov, _ladder in PROVIDER_MODEL_LADDER.items():
+        if not isinstance(_ladder, (list, tuple)):
+            continue
         for _entry in _ladder:
-            _cap = MODEL_CAPABILITY_MATRIX.get((str(_prov), str(_entry.get("model", ""))))
-            if not isinstance(_cap, dict):
+            if not isinstance(_entry, dict):
                 continue
-            _entry.setdefault(
-                "max_capability_tick",
-                int(_cap.get("max_capability_tick", _entry.get("tick", 1))),
-            )
-            _entry.setdefault("domains", dict(_cap.get("domain_ticks", {})))
+            _cap = MODEL_CAPABILITY_MATRIX.get((str(_prov), str(_entry.get("model", ""))))
+            if isinstance(_cap, dict):
+                _entry.setdefault(
+                    "max_capability_tick",
+                    int(_cap.get("max_capability_tick", _entry.get("tick", 1))),
+                )
+                _entry.setdefault("domains", dict(_cap.get("domain_ticks", {})))
+                continue
+            # Matrix-absent entry: fall back to the ladder-declared tick so
+            # tick-6 flagships remain ladder-verified for the streaming floor.
+            _ladder_tick = int(_entry.get("tick", 1))
+            _entry.setdefault("max_capability_tick", _ladder_tick)
+            if "domains" not in _entry or not isinstance(_entry.get("domains"), dict):
+                _entry["domains"] = {}
 
 
 _wire_ladder_capabilities()

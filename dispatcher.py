@@ -123,11 +123,58 @@ def _resolve_override(name: str, provider: Any, override: str | None) -> str | N
     except Exception:
         return str(override).strip() or None
 
+def _ladder_flagships(provider: str, domains: tuple[str, ...] = ()):
+    """Yield valid tick-6 model IDs and their requested-domain scores."""
+    try:
+        from palace_config import PROVIDER_MODEL_LADDER
+    except ImportError:
+        return
+    key = str(provider or "").strip().lower()
+    for entry in PROVIDER_MODEL_LADDER.get(key, ()) or ():
+        if not isinstance(entry, dict) or entry.get("tick") != 6:
+            continue
+        model = entry.get("model")
+        if not isinstance(model, str) or not model.strip():
+            continue
+        scores = entry.get("domains")
+        if scores is not None and not isinstance(scores, dict):
+            continue
+        if scores and domains:
+            values = [_positive(scores.get(d)) for d in domains]
+            if not all(values):
+                continue
+            score = min(values)
+        else:
+            score = 0.0
+        yield model.strip(), score
+
+def build_max_tier_model_overrides(
+    provider_names, domain: str = "coding"
+) -> dict[str, str]:
+    """Resolve only valid tick-6 models, respecting available domain scores."""
+    if isinstance(provider_names, str):
+        provider_names = (provider_names,)
+    requested = (str(domain or "coding").strip().lower(),)
+    overrides = {}
+    for name in provider_names or ():
+        if not isinstance(name, str) or not name.strip():
+            continue
+        best = max(
+            _ladder_flagships(name, requested),
+            key=lambda item: item[1],
+            default=None,
+        )
+        if best is not None:
+            overrides[name] = best[0]
+    return overrides
+
 def _override_model_tick(provider: str, model_id: str | None) -> int:
     if not model_id:
         return 0
     m_clean = str(model_id).strip()
     p_clean = str(provider or "").strip().lower()
+    if any(model == m_clean for model, _ in _ladder_flagships(p_clean)):
+        return 6
     try:
         from streaming.capability_matrix import MODEL_CAPABILITY_MATRIX
         rec = MODEL_CAPABILITY_MATRIX.get((p_clean, m_clean))
@@ -739,15 +786,32 @@ class ProviderDispatcher:
             candidate for candidate in dict.fromkeys([name, *self.registry.names()])
             if callable(getattr(self.registry.get(candidate), "generate_stream", None))
         ]
-        if override:
-            ov_tick = _override_model_tick(name, override)
-            if ov_tick > ctx.target:
-                ctx = _Round(
-                    ctx.stage, ctx.health, ov_tick, ctx.floor,
-                    ctx.domains, ctx.on_telemetry, ctx.cancel_event,
-                )
+        ov_tick = _override_model_tick(name, override) if override else 0
+        pinned_max = ov_tick == 6
+        target = max(ctx.target, ov_tick)
+        floor = max(ctx.floor, 6) if pinned_max else ctx.floor
+        if target != ctx.target or floor != ctx.floor:
+            from dataclasses import replace
+            ctx = replace(ctx, target=target, floor=floor)
+        # Regular streaming seats stay within their own provider's catalog.
+        # Only a pinned max-tier seat may escalate across providers.
+        if not pinned_max:
+            names = [name]
         catalog = self._catalog(ctx, names)
-        route, probe = self._primary(self._route(name, override, force=False), catalog, ctx)
+        preferred = self._route(name, override, tick=ov_tick, force=False)
+        if pinned_max:
+            catalog = [
+                r for r in catalog
+                if r.ref.max_capability_tick >= ctx.floor
+            ]
+            if any(
+                model == override
+                for model, _ in _ladder_flagships(name, ctx.domains)
+            ):
+                catalog = [preferred] + [
+                    r for r in catalog if r.key != preferred.key
+                ]
+        route, probe = self._primary(preferred, catalog, ctx)
         if route is None:
             return ProviderResult(
                 provider_name=name,
@@ -1056,6 +1120,211 @@ class ProviderDispatcher:
             if _seat is None:
                 self._forget(seat)
 
+    def dispatch_resilient_single(
+        self,
+        prompt: str | dict[str, str],
+        preferred_providers,
+        *,
+        domain: str = "coding",
+        exclude_providers: list[str] | None = None,
+        max_tier: bool = True,
+        **kwargs,
+    ) -> ProviderResult:
+        """Run one background code turn without downgrading tick-6 flagships."""
+        from copy import copy
+        import waiting_jobs
+
+        if isinstance(preferred_providers, str):
+            preferred_sequence = [preferred_providers]
+        else:
+            preferred_sequence = list(preferred_providers or ())
+
+        configured = list(self.registry.names())
+        excluded = {
+            str(name or "").strip().casefold()
+            for name in (exclude_providers or ())
+        }
+        excluded.discard("")
+        configured = [
+            name for name in configured
+            if str(name or "").strip().casefold() not in excluded
+        ]
+        preferred_sequence = [
+            name for name in preferred_sequence
+            if name in configured
+            and str(name).strip().casefold() not in excluded
+        ]
+        attempt_order = list(dict.fromkeys([*preferred_sequence, *configured]))
+
+        allowed_kwargs = {
+            "images", "system_prompt", "history_messages", "per_provider_timeout",
+            "provider_ceilings", "straggler_grace_seconds", "heartbeat_enabled",
+            "heartbeat_interval_sec", "cancel_event", "stage", "health_registry",
+            "on_telemetry", "disable_cache_writes", "on_result",
+        }
+        unknown = sorted(set(kwargs) - allowed_kwargs)
+        if unknown:
+            raise TypeError(
+                "dispatch_resilient_single() got unexpected keyword arguments: "
+                + ", ".join(unknown)
+            )
+        dispatch_kwargs = {
+            key: value for key, value in kwargs.items() if key in allowed_kwargs
+        }
+
+        tried: set[str] = set()
+        last_failed_name = ""
+        last_error = "No eligible providers were available for this request."
+        while attempt_order:
+            name = attempt_order.pop(0)
+            if name in tried:
+                continue
+            tried.add(name)
+
+            provider_obj = self.registry.get(name)
+            is_openrouter = "openrouter.ai" in str(
+                getattr(provider_obj, "base_url", "") or ""
+            ).lower()
+
+            if max_tier:
+                model_overrides = build_max_tier_model_overrides(
+                    [name], domain=domain
+                )
+                model = model_overrides.get(name)
+                if not model:
+                    continue
+            else:
+                incoming = kwargs.get("model_overrides")
+                model_overrides = dict(incoming) if isinstance(incoming, dict) else {}
+                model = model_overrides.get(name)
+
+            standby = waiting_jobs.get_provider_failsafe(name)
+            probe_outage_id = None
+            if standby is not None:
+                if not waiting_jobs.is_recovery_probe_due(name):
+                    continue
+                probe_outage_id = waiting_jobs.claim_recovery_probe(name)
+                if probe_outage_id is None:
+                    continue
+
+            single_registry = ProviderRegistry()
+            single_registry.register(name, provider_obj)
+            local_dispatcher = copy(self)
+            local_dispatcher.registry = single_registry
+
+            result = None
+            try:
+                raw = local_dispatcher.dispatch(
+                    prompt=prompt,
+                    provider_names=[name],
+                    model_overrides={name: model} if model else None,
+                    **dispatch_kwargs,
+                    target_tick=6 if max_tier else 4,
+                    hard_floor_tick=6 if max_tier else 1,
+                    required_domains=(domain,) if domain else (),
+                )
+                result = raw.get(name) if isinstance(raw, dict) else None
+            except (NameError, TypeError):
+                raise
+            except Exception as exc:
+                result = ProviderResult(
+                    provider_name=name,
+                    error=str(exc) or type(exc).__name__,
+                )
+            finally:
+                if probe_outage_id is not None:
+                    try:
+                        waiting_jobs.release_recovery_probe(
+                            name, outage_id=probe_outage_id
+                        )
+                    except Exception:
+                        pass
+
+            if result is None:
+                error_text = f"Dispatcher did not return a result for {name}."
+            else:
+                error_text = result.error or ""
+                if result.succeeded:
+                    response_text = str(
+                        getattr(result.response, "text", "") or ""
+                    ).strip()
+                    if response_text:
+                        if probe_outage_id is not None:
+                            try:
+                                waiting_jobs.clear_provider_failsafe(
+                                    name,
+                                    expected_outage_id=probe_outage_id,
+                                )
+                            except Exception:
+                                pass
+                        return result
+                    error_text = "Empty output (model produced no visible text)."
+
+            if "Cancelled" in error_text or "Seat already active" in error_text:
+                if "Cancelled" in error_text:
+                    return ProviderResult(
+                        provider_name=name,
+                        error=error_text or "Cancelled.",
+                    )
+                continue
+
+            try:
+                classification = waiting_jobs.classify_provider_error(
+                    name,
+                    error_text,
+                    status_code=None,
+                    is_openrouter=is_openrouter,
+                )
+            except Exception:
+                classification = {
+                    "kind": "CODE_ERROR",
+                    "reason": error_text or "Provider failed.",
+                }
+
+            remaining = [
+                p for p in configured if p not in tried and p != name
+            ]
+            replacement_info = waiting_jobs.select_temp_worker(
+                name,
+                remaining,
+                domain=domain,
+                exclude_providers=list(exclude_providers or ()),
+                max_tier_only=max_tier,
+                is_openrouter=is_openrouter,
+                error_kind=classification.get("kind", "CODE_ERROR"),
+            )
+            replacement = str(
+                replacement_info.get("replacement", "") or ""
+            ).strip()
+            replacement_model = str(
+                replacement_info.get("replacement_model", "") or ""
+            ).strip()
+            billing_url = waiting_jobs.get_provider_billing_url(
+                name, is_openrouter=is_openrouter
+            )
+            try:
+                waiting_jobs.mark_provider_failsafe(
+                    name,
+                    reason=classification.get("reason") or error_text,
+                    error_kind=classification.get("kind") or "CODE_ERROR",
+                    replacement=replacement,
+                    replacement_model=replacement_model,
+                    billing_url=billing_url,
+                )
+            except Exception:
+                pass
+
+            last_failed_name = name
+            last_error = error_text
+            if not replacement:
+                break
+            attempt_order.insert(0, replacement)
+
+        return ProviderResult(
+            provider_name=last_failed_name,
+            error=last_error or "All eligible providers failed.",
+        )
+
     def dispatch(
         self,
         prompt: str | dict[str, str],
@@ -1152,9 +1421,10 @@ class ProviderDispatcher:
             fallback_prompt = next(iter(prompt.values()), "") if isinstance(prompt, dict) else prompt
             futures = {}
             for name, seat in seats.items():
+                seat_prompt = prompt.get(name, fallback_prompt) if isinstance(prompt, dict) else prompt
                 future = executor.submit(
                     self._dispatch_one,
-                    name, prompt.get(name, fallback_prompt) if isinstance(prompt, dict) else prompt,
+                    name, seat_prompt,
                     images, system_prompt=system_prompt, history_messages=history_messages,
                     model_override=(model_overrides or {}).get(name),
                     heartbeat_enabled=heartbeat_enabled, heartbeat_interval_sec=heartbeat_interval_sec,

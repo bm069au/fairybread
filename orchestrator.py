@@ -48,6 +48,29 @@ _BARE_TOOL_CALL_LINE_RE = re.compile(r"(?m)^\s*\[TOOL:\s*[^\]]+\][^\n]*$")
 _STEER_ATTACH_MARKER = "ATTACHED FILE EXCERPTS (user-provided reference material):"
 
 
+def _resilient_dispatch_single_map(
+    dispatcher, prompt, preferred_providers, *, domain="coding",
+    exclude_providers=None, max_tier=True, **kwargs
+):
+    """Return a single-provider result map using resilient dispatch when available."""
+    if hasattr(dispatcher, "dispatch_resilient_single"):
+        result = dispatcher.dispatch_resilient_single(
+            prompt, preferred_providers, domain=domain,
+            exclude_providers=exclude_providers, max_tier=max_tier, **kwargs
+        )
+        return {result.provider_name: result} if result is not None else {}
+    excluded = {str(name).casefold() for name in (exclude_providers or ())}
+    candidates = [
+        name for name in preferred_providers
+        if str(name).casefold() not in excluded
+    ]
+    if not candidates:
+        return {}
+    return dispatcher.dispatch(
+        prompt, provider_names=candidates[:1], **kwargs
+    )
+
+
 def _merge_steering_notes_multimodal(base_q: str, notes: list[str], heading: str) -> str:
     """Merge live steering notes while keeping all multimodal attachment tags under the attachment marker."""
     base_text = str(base_q or "")
@@ -2383,6 +2406,7 @@ def _run_multi_ai_answer_critic_gate(
 
     current_answer = draft_answer
     last_tag = ""
+    _answer_author = synth_low
     for _crit_round in range(2):
         critic_prompt = (
             f"You are the independent Flagship Answer Critic ({critic.upper()}) — Fairybread's internal quality-control gate.\n"
@@ -2403,8 +2427,13 @@ def _run_multi_ai_answer_critic_gate(
             "3. `VERDICT: RESUBMIT: <exact missing requirements, edge cases, or factual errors>` — if the synthesizer dropped major user requirements, ignored verified Round 2 catches, or stated a clear factual/code error."
         )
         try:
-            cmap = dispatcher.dispatch(critic_prompt, provider_names=[critic])
-            cres = cmap.get(critic) if isinstance(cmap, dict) else None
+            cmap = _resilient_dispatch_single_map(
+                dispatcher, critic_prompt, [critic],
+                exclude_providers={synth_low, _answer_author},
+            )
+            cres = next(iter(cmap.values()), None) if isinstance(cmap, dict) else None
+            if cres is not None:
+                critic = next(iter(cmap), critic)
             if emit_cost_fn is not None and cres is not None:
                 emit_cost_fn(cres, critic_prompt, source="synthesis_critic")
         except Exception:
@@ -2459,16 +2488,21 @@ def _run_multi_ai_answer_critic_gate(
             f"COUNCIL DIGEST:\n" + "\n\n---\n\n".join(digest_parts)
         )
         try:
-            rmap = dispatcher.dispatch(revise_prompt, provider_names=[alt_writer])
-            rres = rmap.get(alt_writer) if isinstance(rmap, dict) else None
+            rmap = _resilient_dispatch_single_map(
+                dispatcher, revise_prompt, [alt_writer],
+                exclude_providers={synth_low},
+            )
+            rres = next(iter(rmap.values()), None) if isinstance(rmap, dict) else None
             if emit_cost_fn is not None and rres is not None:
                 emit_cost_fn(rres, revise_prompt, source="synthesis_resubmit")
         except Exception:
             return current_answer, last_tag
         if rres and rres.succeeded and rres.response and rres.response.text:
+            alt_writer = next(iter(rmap), alt_writer)
             revised = _strip_raw_tool_markup(rres.response.text or "").strip()
             if len(revised) >= 40:
                 current_answer = revised
+                _answer_author = alt_writer.lower()
                 last_tag = f"{critic}:RESUBMIT->{alt_writer}"
                 continue
         break
@@ -2894,20 +2928,27 @@ def _run_multi_ai_closed_loop_patch_engine(
             f"Identify the exact allowlisted file(s) that must be edited for this request.\n"
             f"ALLOWLIST: {allow_list}\n"
             f"REQUEST: {effective_question[:2500]}\n"
+            f"SYNTHESIS SUMMARY:\n{(synthesis_text or '')[:2500]}\n"
             f"{locker_hint}\n"
-            "Reply with ONLY a comma-separated list of filenames from the allowlist."
+            "If the synthesis or source evidence already confirms the requested change is complete on disk "
+            "and no file needs editing, reply with ONLY the word NONE.\n"
+            "Otherwise, reply with ONLY a comma-separated list of filenames from the allowlist."
         )
         try:
-            pmap = dispatcher.dispatch(plan_prompt, provider_names=[planner])
-            pres = pmap.get(planner) if isinstance(pmap, dict) else None
+            pmap = _resilient_dispatch_single_map(dispatcher, plan_prompt, [planner])
+            pres = next(iter(pmap.values()), None) if isinstance(pmap, dict) else None
             if emit_cost_fn is not None and pres is not None:
                 emit_cost_fn(pres, plan_prompt, source="autopatch")
             if pres and pres.succeeded and pres.response and pres.response.text:
-                target_files = [
-                    f
-                    for f in extract_patch_manifest_files(pres.response.text)
-                    if Path(f).name.lower() not in applied_low
-                ][:6]
+                _plan_raw = pres.response.text.strip()
+                if _plan_raw.upper().startswith("NONE"):
+                    target_files = []
+                else:
+                    target_files = [
+                        f
+                        for f in extract_patch_manifest_files(_plan_raw)
+                        if Path(f).name.lower() not in applied_low
+                    ][:6]
         except Exception:
             target_files = []
 
@@ -2943,7 +2984,10 @@ def _run_multi_ai_closed_loop_patch_engine(
     last_hold_notes: list[str] = []
     last_rejs: list[str] = []
 
-    for review_cycle in range(max(1, int(max_review_cycles))):
+    max_cycles = max(1, int(max_review_cycles))
+    extra_polish_left = 2
+    review_cycle = 0
+    while review_cycle < max_cycles:
         if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
             break
 
@@ -2970,7 +3014,19 @@ def _run_multi_ai_closed_loop_patch_engine(
             max_attempts = min(8, max(4, len(roster) * 2))
             file_staged = False
             staged_fp = STAGING_DIR / rel_file
-            # On review_cycle > 0, keep already-compiled staged hunks intact so we only patch flagged issues.
+            # On repair cycles (review_cycle > 0), reset this file's staging copy cleanly from LIVE_DIR
+            # so tool reads (LIVE_DIR) and patch target matching (STAGING_DIR) never drift apart.
+            if review_cycle > 0:
+                import shutil as _shutil
+                live_fp_rst = LIVE_DIR / rel_file
+                if live_fp_rst.exists():
+                    try:
+                        staged_fp.parent.mkdir(parents=True, exist_ok=True)
+                        _shutil.copy2(live_fp_rst, staged_fp)
+                    except Exception:
+                        pass
+                if rel_file in staged_files:
+                    staged_files.remove(rel_file)
             borrowed_next: str | None = None
             failed_loop_providers: set[str] = set()
 
@@ -3058,8 +3114,10 @@ def _run_multi_ai_closed_loop_patch_engine(
                 coder_prompt = "\n\n".join(prompt_parts)
 
                 try:
-                    cmap = dispatcher.dispatch(coder_prompt, provider_names=[coder])
-                    cres = cmap.get(coder) if isinstance(cmap, dict) else None
+                    cmap = _resilient_dispatch_single_map(dispatcher, coder_prompt, [coder])
+                    cres = next(iter(cmap.values()), None) if isinstance(cmap, dict) else None
+                    if cres is not None and cres.succeeded:
+                        coder = next(iter(cmap), coder)
                     if emit_cost_fn is not None and cres is not None:
                         emit_cost_fn(cres, coder_prompt, source="autopatch")
                 except Exception as exc:
@@ -3151,8 +3209,10 @@ def _run_multi_ai_closed_loop_patch_engine(
                         f"If you need to inspect more lines/symbols, emit `[TOOL: ...]`, otherwise emit the exact executable `[IDLE_PATCH file=\"{rel_file}\" summary=\"...\"]` block now."
                     )
                     try:
-                        hmap = dispatcher.dispatch(hop_prompt, provider_names=[coder])
-                        hres = hmap.get(coder) if isinstance(hmap, dict) else None
+                        hmap = _resilient_dispatch_single_map(dispatcher, hop_prompt, [coder])
+                        hres = next(iter(hmap.values()), None) if isinstance(hmap, dict) else None
+                        if hres is not None and hres.succeeded:
+                            coder = next(iter(hmap), coder)
                         if emit_cost_fn is not None and hres is not None:
                             emit_cost_fn(hres, hop_prompt, source="autopatch")
                         if hres and hres.succeeded and hres.response and hres.response.text:
@@ -3233,6 +3293,10 @@ def _run_multi_ai_closed_loop_patch_engine(
                 break
 
         if not cycle_failed and not staged_files and no_patch_needed_files:
+            try:
+                sync_live_to_staging()
+            except Exception:
+                pass
             return {
                 "ran": True,
                 "promoted": False,
@@ -3247,6 +3311,10 @@ def _run_multi_ai_closed_loop_patch_engine(
             }
 
         if cycle_failed or not staged_files:
+            try:
+                sync_live_to_staging()
+            except Exception:
+                pass
             return {
                 "ran": True,
                 "promoted": False,
@@ -3272,7 +3340,11 @@ def _run_multi_ai_closed_loop_patch_engine(
                 diff_chunks.append(udiff)
         unified_diff_text = "\n\n".join(diff_chunks)
 
-        coder_set = set(staged_authors.values())
+        coder_set = {
+            str(staged_authors[sf]).strip().lower()
+            for sf in staged_files
+            if sf in staged_authors
+        }
         avail_low = [str(s).strip().lower() for s in succeeded_initial if str(s).strip()]
         reviewers: list[str] = []
         for cand in list(_FLAGSHIP_CRITIC_ORDER) + [c for c in avail_low if c not in _FLAGSHIP_CRITIC_ORDER]:
@@ -3280,24 +3352,16 @@ def _run_multi_ai_closed_loop_patch_engine(
                 reviewers.append(cand)
             if len(reviewers) >= 2:
                 break
-        if not reviewers and len(avail_low) >= 2:
-            # All coders succeeded; pick one distinct from any single file's author
-            fallback_rev = next((c for c in avail_low if c != next(iter(coder_set), "")), None)
-            if fallback_rev:
-                reviewers.append(fallback_rev)
 
         if not reviewers:
-            prom_ok, prom_msg = promote_staged_files_to_live(staged_files)
-            return {
-                "ran": True,
-                "promoted": bool(prom_ok),
-                "promoted_files": list(staged_files) if prom_ok else [],
-                "summary": prom_msg if prom_ok else "",
-                "held_files": [] if prom_ok else list(staged_files),
-                "hold_notes": [] if prom_ok else [f"⚠ Autopatch Rejected (Promotion): {prom_msg}"],
-                "rejection_notes": [] if prom_ok else [f"⚠ Autopatch Rejected (Promotion): {prom_msg}"],
-                "repair_log": repair_log,
-            }
+            last_hold_notes = [
+                "⏸ **Multi-AI Diff Sign-Off Hold**: No independent reviewer is available "
+                "(fail-closed; unreviewed staged code NOT promoted)."
+            ]
+            repair_log.append(
+                "Diff sign-off held: no independent reviewer available."
+            )
+            break
 
         if on_phase_status is not None:
             try:
@@ -3337,10 +3401,14 @@ def _run_multi_ai_closed_loop_patch_engine(
                 continue
             rtxt = rres.response.text.strip()
             rup = rtxt.upper()
-            if "VERDICT: APPROVE" in rup or ("VERDICT=\"CONFIRMED\"" in rup and "REJECT" not in rup and "HOLD" not in rup):
-                approvals += 1
-            elif any(tok in rup for tok in ("VERDICT: FIX", "VERDICT: HOLD", "VERDICT: REJECT")) or "not verified" in rtxt.lower():
+            if any(tok in rup for tok in ("VERDICT: FIX", "VERDICT: HOLD", "VERDICT: REJECT", "NOT VERIFIED")):
                 critiques.append(f"{rev_name}: {rtxt[:400]}")
+                for mf in extract_patch_manifest_files(rtxt) or staged_files:
+                    review_feedback_by_file[mf] = (review_feedback_by_file.get(mf, "") + f"\n[{rev_name}]: {rtxt}").strip()
+            elif re.fullmatch(r"VERDICT\s*:\s*APPROVE", rup):
+                approvals += 1
+            else:
+                critiques.append(f"{rev_name} (unrecognized verdict): {rtxt[:400]}")
                 for mf in extract_patch_manifest_files(rtxt) or staged_files:
                     review_feedback_by_file[mf] = (review_feedback_by_file.get(mf, "") + f"\n[{rev_name}]: {rtxt}").strip()
 
@@ -3363,14 +3431,29 @@ def _run_multi_ai_closed_loop_patch_engine(
 
         if critiques:
             repair_log.append("Review critiques sent back to repair loop: " + "; ".join(critiques))
-            if review_cycle < max_review_cycles - 1:
+            if review_cycle < max_cycles - 1:
+                review_cycle += 1
+                continue
+            if (
+                extra_polish_left > 0
+                and len(review_feedback_by_file) == 1
+                and any("VERDICT: FIX" in c.upper() for c in critiques)
+            ):
+                extra_polish_left -= 1
+                max_cycles += 1
+                only_file = next(iter(review_feedback_by_file))
+                repair_log.append(
+                    f"Targeted 1-file polish grace cycle granted for {only_file} ({extra_polish_left} grace cycle(s) remaining)"
+                )
+                review_cycle += 1
                 continue
             last_hold_notes = [f"⏸ **Multi-AI Diff Sign-Off Hold**: {'; '.join(critiques)}"]
             break
 
         # FAIL-CLOSED CONSENSUS: never blind-promote when reviewers timed out, errored, or gave 0 approvals.
         repair_log.append("Diff reviewers returned 0 approvals (timeout/blank/quota) — retrying fail-closed")
-        if review_cycle < max_review_cycles - 1:
+        if review_cycle < max_cycles - 1:
+            review_cycle += 1
             continue
         last_hold_notes = [
             "⏸ **Multi-AI Diff Sign-Off Hold**: No independent reviewer returned `VERDICT: APPROVE` "
@@ -3378,6 +3461,10 @@ def _run_multi_ai_closed_loop_patch_engine(
         ]
         break
 
+    try:
+        sync_live_to_staging()
+    except Exception:
+        pass
     return {
         "ran": True,
         "promoted": False,
@@ -5915,6 +6002,26 @@ Instructions:
             for k, v in (model_overrides or {}).items()
             if str(k).strip() and str(v or "").strip()
         }
+        _is_code_turn = bool(
+            is_autopatch
+            or include_palace_code
+            or str(sm_intent or "").strip().lower() in {"inspect", "propose", "patch"}
+            or bool(
+                is_code_audit_turn(
+                    cleaned_q or question,
+                    include_palace_code=include_palace_code,
+                    sm_intent=sm_intent,
+                )
+            )
+        )
+        if _is_code_turn:
+            try:
+                import dispatcher as _disp_mod
+                eff_overrides.update(
+                    _disp_mod.build_max_tier_model_overrides(eff_prov_list, domain="coding")
+                )
+            except Exception:
+                pass
         has_reasoning_override = any(
             any(tok in str(eff_overrides.get(p, "")).lower() for tok in ("carbon", "reasoner", "sol", "pro", "r1", "o3"))
             for p in eff_prov_list
@@ -6168,8 +6275,10 @@ Instructions:
                     for _det_hop in range(1, 6):
                         if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
                             break
-                        _det_map = self.dispatcher.dispatch(_det_cur_prompt, provider_names=[_det_prov])
-                        _det_res = _det_map.get(_det_prov) if isinstance(_det_map, dict) else None
+                        _det_map = _resilient_dispatch_single_map(self.dispatcher, _det_cur_prompt, [_det_prov])
+                        _det_res = next(iter(_det_map.values()), None) if isinstance(_det_map, dict) else None
+                        if _det_res is not None and _det_res.succeeded:
+                            _det_prov = next(iter(_det_map), _det_prov)
                         _emit_provider_cost(_det_res, _det_cur_prompt, source="lead_detective")
                         if not (_det_res and _det_res.succeeded and _det_res.response and _det_res.response.text):
                             break
@@ -6380,14 +6489,14 @@ Instructions:
                 res_m = fn(fu_prompt, **f_kw)
             except TypeError:
                 try:
-                    res_m = self.dispatcher.dispatch(fu_prompt, provider_names=[target_p])
+                    res_m = _resilient_dispatch_single_map(self.dispatcher, fu_prompt, [target_p])
                 except Exception:
                     return None
             except Exception:
                 return None
             if not isinstance(res_m, dict):
                 return None
-            fu_r = res_m.get(target_p)
+            fu_r = next(iter(res_m.values()), None) if isinstance(res_m, dict) else None
             if fu_r is not None:
                 if getattr(fu_r, "succeeded", False) and getattr(fu_r, "response", None) is not None:
                     fu_r.response.text = _strip_forged_tool_outputs(fu_r.response.text or "")
@@ -6989,8 +7098,8 @@ Instructions:
                             "Do NOT answer in prose.\n\n"
                             f"USER REQUEST:\n{effective_question}"
                         )
-                        _sn_map = self.dispatcher.dispatch(_sn_prompt, provider_names=[_sn_prov])
-                        _sn_res = _sn_map.get(_sn_prov) if isinstance(_sn_map, dict) else None
+                        _sn_map = _resilient_dispatch_single_map(self.dispatcher, _sn_prompt, [_sn_prov])
+                        _sn_res = next(iter(_sn_map.values()), None) if isinstance(_sn_map, dict) else None
                         _emit_provider_cost(_sn_res, _sn_prompt, source="evidence_safety_net")
                         if _sn_res and _sn_res.succeeded and _sn_res.response and _sn_res.response.text:
                             _sn_raw = _strip_fenced_code_blocks(_sn_res.response.text or "")
@@ -8022,8 +8131,8 @@ Instructions:
                                 "Use single quotes inside the prompt attribute."
                             )
                             try:
-                                rep_map = self.dispatcher.dispatch(repair_prompt, provider_names=[repair_prov])
-                                rep_res = rep_map.get(repair_prov)
+                                rep_map = _resilient_dispatch_single_map(self.dispatcher, repair_prompt, [repair_prov])
+                                rep_res = next(iter(rep_map.values()), None)
                                 _emit_provider_cost(rep_res, repair_prompt, source="media_repair")
                                 if rep_res and rep_res.succeeded and rep_res.response and rep_res.response.text:
                                     rep_clean = _unwrap_real_image_tags(rep_res.response.text)
@@ -9004,7 +9113,11 @@ Instructions:
                 _syn_raw_txt = (synthesis.text or "") if synthesis else ""
                 _syn_paused_handoff_excuse = bool(
                     re.search(
-                        r"(?:no\s+file[- ]?write\s+ability|synthesis\s+handoff|ready\s+to\s+apply\b.{0,80}\bnext\s+live\s+turn)",
+                        r"(?:no\s+file[- ]?write\s+ability|no\s+file[- ]?editing|synthesis\s+handoff|"
+                        r"patch[- ]?runner|consensus\s+gate.{0,50}(?:active|available|tool|expose)|"
+                        r"did\s+not\s+expose|tools?\s+(?:are|were)\s+not\s+available|"
+                        r"not\s+available\s+in\s+this\s+(?:turn|reply)|"
+                        r"ready\s+to\s+apply\b.{0,80}\bnext\s+live\s+turn)",
                         _syn_raw_txt,
                         re.IGNORECASE,
                     )
@@ -9055,10 +9168,26 @@ Instructions:
                     )
                     if Path(_tf).name.lower() not in {Path(af).name.lower() for af in applied_files}
                 ]
+                _synthesis_verified_already_in_place = bool(
+                    not _saw_structured_patch_blocks
+                    and not rejection_notes
+                    and not _final_held_files
+                    and not _missing_manifest_targets
+                    and synthesis
+                    and synthesis.text
+                    and re.search(
+                        r"\b(?:already\s+(?:in\s+place|applied|present|implemented|live\s+on\s+disk|fixed)|"
+                        r"no\s+(?:further\s+)?(?:edits?|changes?|patches?)\s+(?:needed|required)|"
+                        r"left\s+untouched)\b",
+                        synthesis.text,
+                        re.IGNORECASE,
+                    )
+                )
                 _closed_res: dict[str, Any] = {}
                 _closed_loop_handled = False
                 if (
                     not _post_reboot_done
+                    and not _synthesis_verified_already_in_place
                     and not approval_gated_request
                     and not _synthesis_paused_for_user
                     and succeeded_initial
@@ -9154,6 +9283,7 @@ Instructions:
                 if (
                     not _closed_loop_handled
                     and not _post_reboot_done
+                    and not _synthesis_verified_already_in_place
                     and not approval_gated_request
                     and not _synthesis_paused_for_user
                     and not _held_by_consensus_notes
@@ -9236,8 +9366,10 @@ Instructions:
                         f">>>\n"
                         f"[/IDLE_PATCH]"
                     )
-                    heal_res_map = self.dispatcher.dispatch(heal_prompt, provider_names=[lead_coder])
-                    heal_res = heal_res_map.get(lead_coder)
+                    heal_res_map = _resilient_dispatch_single_map(self.dispatcher, heal_prompt, [lead_coder])
+                    heal_res = next(iter(heal_res_map.values()), None)
+                    if heal_res is not None and heal_res.succeeded:
+                        lead_coder = next(iter(heal_res_map), lead_coder)
                     _emit_provider_cost(heal_res, heal_prompt, source="autopatch")
                     if heal_res and heal_res.succeeded and heal_res.response and heal_res.response.text:
                         heal_txt = heal_res.response.text
@@ -9249,8 +9381,10 @@ Instructions:
                                     f"{heal_prompt}\n\n[SECOND-HOP SOURCE READ RESULT]:\n{hop2_out}\n\n"
                                     f"Now emit the executable `[IDLE_PATCH file=\"...\" summary=\"...\"]` block using the exact lines above."
                                 )
-                                hop2_map = self.dispatcher.dispatch(hop2_prompt, provider_names=[lead_coder])
-                                hop2_res = hop2_map.get(lead_coder)
+                                hop2_map = _resilient_dispatch_single_map(self.dispatcher, hop2_prompt, [lead_coder])
+                                hop2_res = next(iter(hop2_map.values()), None)
+                                if hop2_res is not None and hop2_res.succeeded and hop2_res.response and hop2_res.response.text:
+                                    lead_coder = next(iter(hop2_map), lead_coder)
                                 _emit_provider_cost(hop2_res, hop2_prompt, source="autopatch")
                                 if hop2_res and hop2_res.succeeded and hop2_res.response and hop2_res.response.text:
                                     heal_txt = hop2_res.response.text
@@ -9386,6 +9520,8 @@ Instructions:
                             _mf_staged_files: list[str] = []
                             _mf_staged_patch_texts: list[str] = []
                             _mf_failed: list[str] = []
+                            _mf_authors = {_mf_lead.lower()}
+                            _mf_writer = _mf_lead
                             for _mf_idx, _mf_file in enumerate(_mf_missing):
                                 _mf_diag = ""
                                 _mf_ok = False
@@ -9408,8 +9544,10 @@ Instructions:
                                         f"(or a `[TOOL: read_symbol / read_source_file]` call if you need exact lines first).\n"
                                         f"2. Do NOT emit blocks for other files in this step — each file is staged sequentially.\n"
                                     )
-                                    _mf_res_map = self.dispatcher.dispatch(_mf_prompt, provider_names=[_mf_lead])
-                                    _mf_res = _mf_res_map.get(_mf_lead)
+                                    _mf_res_map = _resilient_dispatch_single_map(self.dispatcher, _mf_prompt, [_mf_lead])
+                                    _mf_res = next(iter(_mf_res_map.values()), None)
+                                    if _mf_res is not None and _mf_res.succeeded:
+                                        _mf_writer = next(iter(_mf_res_map), _mf_lead)
                                     _emit_provider_cost(_mf_res, _mf_prompt, source="autopatch")
                                     if not (_mf_res and _mf_res.succeeded and _mf_res.response and _mf_res.response.text):
                                         _mf_diag = f"Provider {_mf_lead} returned empty response for {_mf_file}."
@@ -9422,9 +9560,11 @@ Instructions:
                                                 f"{_mf_prompt}\n\n[SOURCE READ RESULT]:\n{_mf_tool_out[-16000:]}\n\n"
                                                 f"Now emit the exact executable `[IDLE_PATCH file=\"{_mf_file}\" summary=\"...\"]` block."
                                             )
-                                            _mf_res2 = self.dispatcher.dispatch(_mf_hop2, provider_names=[_mf_lead]).get(_mf_lead)
+                                            _mf_map2 = _resilient_dispatch_single_map(self.dispatcher, _mf_hop2, [_mf_writer])
+                                            _mf_res2 = next(iter(_mf_map2.values()), None)
                                             _emit_provider_cost(_mf_res2, _mf_hop2, source="autopatch")
                                             if _mf_res2 and _mf_res2.succeeded and _mf_res2.response and _mf_res2.response.text:
+                                                _mf_writer = next(iter(_mf_map2), _mf_writer)
                                                 _mf_txt = _mf_res2.response.text
                                     _mf_blocks = _extract_structured_patch_blocks(_mf_txt)
                                     if not _mf_blocks:
@@ -9432,7 +9572,7 @@ Instructions:
                                         continue
                                     _mf_c, _mf_af, _mf_sum = execute_live_autopatches_in_text(
                                         _mf_txt,
-                                        author=f"{_mf_lead}_multifile_tx",
+                                        author=f"{_mf_writer}_multifile_tx",
                                         sync_before_apply=(not _mf_staged_files and not applied_files),
                                         notify_mailbox=False,
                                         stage_only=True,
@@ -9442,6 +9582,7 @@ Instructions:
                                             if _s_item not in _mf_staged_files:
                                                 _mf_staged_files.append(_s_item)
                                         _mf_staged_patch_texts.append(_mf_txt)
+                                        _mf_authors.add(_mf_writer.lower())
                                         _mf_ok = True
                                         break
                                     _mf_diag = _mf_c or f"Staging failed for {_mf_file}"
@@ -9467,7 +9608,7 @@ Instructions:
                                     _tx_verdicts = _evaluate_patch_consensus_by_file(_unified_tx_txt, _mf_lead)
                                     _tx_held = [f for f, v in _tx_verdicts.items() if v.get("status") != "confirmed"]
                                     if _tx_held and len(succeeded_initial) >= 2:
-                                        _tx_reviewer = next((p for p in succeeded_initial if p.lower() != _mf_lead.lower()), "")
+                                        _tx_reviewer = next((p for p in succeeded_initial if p.lower() not in _mf_authors), "")
                                         if _tx_reviewer:
                                             _tx_rev_prompt = (
                                                 f"Whole-transaction 2-AI Patch Consensus Review ({_tx_reviewer.upper()}).\n"
@@ -9476,7 +9617,11 @@ Instructions:
                                                 f"Unified staged multi-file patch:\n{_unified_tx_txt[-24000:]}\n\n"
                                                 f"Respond with `VERDICT: APPROVE` if complete and safe, or `VERDICT: HOLD: <exact reason>`."
                                             )
-                                            _tx_rev_res = self.dispatcher.dispatch(_tx_rev_prompt, provider_names=[_tx_reviewer]).get(_tx_reviewer)
+                                            _tx_rev_map = _resilient_dispatch_single_map(
+                                                self.dispatcher, _tx_rev_prompt, [_tx_reviewer],
+                                                exclude_providers=_mf_authors,
+                                            )
+                                            _tx_rev_res = next(iter(_tx_rev_map.values()), None)
                                             _emit_provider_cost(_tx_rev_res, _tx_rev_prompt, source="autopatch_consensus")
                                             if _tx_rev_res and _tx_rev_res.succeeded and _tx_rev_res.response:
                                                 _rv_txt = (_tx_rev_res.response.text or "").upper()
@@ -9540,7 +9685,13 @@ Instructions:
                             _rec_files = list(_final_held_files or [])
                             if not _rec_files:
                                 from idle_service import extract_patch_manifest_files as _ext_mf_rec
-                                _rec_files = _ext_mf_rec(effective_question)
+                                _rec_user_only = re.split(
+                                    r"\n*\s*\[?(?:OPERATOR SELF-PATCH DIRECTIVE ACTIVE|NATURAL SELF-MOD REQUEST|AGREED SCOPE FROM PREVIOUS PLAN|SHARED VERIFIED SOURCE CODE|ALLOWLISTED EDITABLE FILES)",
+                                    str(cleaned_q or question or ""),
+                                    maxsplit=1,
+                                    flags=re.IGNORECASE,
+                                )[0]
+                                _rec_files = _ext_mf_rec(_rec_user_only)[:8]
                             _rec_rsn = "; ".join((_held_by_consensus_notes or []) + (rejection_notes or []))[:340]
                             _rec_up_orch(
                                 _rec_files,

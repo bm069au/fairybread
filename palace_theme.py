@@ -249,13 +249,10 @@ def format_ai_badge_html(name: str, active: bool = True, *, config_path: Path | 
     )
 
 
-def provider_token_qicon(name: str, state: str = "active", pulse_step: int = 0) -> QIcon:
-    """Render a subtle, understated 16x16 symbol glyph:
-    - state == 'active': Clean colored glyph (no neon box or heavy rings)
-    - state == 'working': Glyph pulses softly between brand color and white
-    - state == 'inactive': Pure Neutral Grey (#6e7681) glyph
-    """
-    pix = QPixmap(16, 16)
+def provider_token_qicon(name: str, state: str = "active", pulse_step: int = 0, size: int = 16) -> QIcon:
+    """Render an optically aligned provider glyph at its native display size."""
+    size = max(10, int(size))
+    pix = QPixmap(size, size)
     pix.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -270,16 +267,20 @@ def provider_token_qicon(name: str, state: str = "active", pulse_step: int = 0) 
         fg.setAlpha(155)
 
     painter.setPen(fg)
-    font = QFont("Segoe UI Symbol", 9)
+    point_size = 7 if size <= 11 else (8 if size <= 13 else 9)
+    font = QFont("Segoe UI Symbol", point_size)
     font.setBold(is_active)
     painter.setFont(font)
     glyph = provider_icon(name)
     tight = painter.fontMetrics().tightBoundingRect(glyph)
     if tight.isEmpty():
-        painter.drawText(QRectF(0, 0, 16, 16), Qt.AlignmentFlag.AlignCenter, glyph)
+        painter.drawText(QRectF(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, glyph)
     else:
         painter.drawText(
-            QPointF(8.0 - tight.center().x(), 8.0 - tight.center().y()),
+            QPointF(
+                size * 0.5 - tight.center().x(),
+                size * 0.54 - tight.center().y(),
+            ),
             glyph,
         )
     painter.end()

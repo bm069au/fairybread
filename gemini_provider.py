@@ -68,6 +68,18 @@ def _rejects_thinking(exc: Exception) -> bool:
     )
 
 
+def _rejects_max_output_tokens(exc: Exception) -> bool:
+    status = (
+        _get(exc, "status_code")
+        or _get(exc, "code")
+        or _get(_get(exc, "response"), "status_code")
+    )
+    message = str(exc).lower()
+    if str(status) != "400" and "invalid" not in message:
+        return False
+    return "max_output_tokens" in message or "output token" in message
+
+
 _RETIRED_GEMINI_MODEL_MAP: dict[str, str] = {
     "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
     "gemini-2.5-flash": "gemini-3.5-flash",
@@ -222,11 +234,18 @@ class GeminiProvider(AIProvider):
         return parts
 
     @staticmethod
-    def _stream_config(system: str, *, thoughts: bool) -> tuple[Any, bool]:
+    def _stream_config(
+        system: str,
+        *,
+        thoughts: bool,
+        max_output_tokens: int | None = 65536,
+    ) -> tuple[Any, bool]:
         config_type = getattr(types, "GenerateContentConfig", None)
         if config_type is None:
             return None, False
-        kwargs = {"system_instruction": system} if system else {}
+        kwargs: dict[str, Any] = {"system_instruction": system} if system else {}
+        if max_output_tokens:
+            kwargs["max_output_tokens"] = int(max_output_tokens)
         thinking_type = getattr(types, "ThinkingConfig", None)
         if thoughts and thinking_type is not None:
             try:
@@ -301,10 +320,14 @@ class GeminiProvider(AIProvider):
             return f"{_rt}\n{base_system}" if base_system else _rt
 
         eff_system = _with_rt_model(model)
-        config, thoughts_enabled = self._stream_config(eff_system, thoughts=True)
+        active_max_out: int | None = 65536
+        config, thoughts_enabled = self._stream_config(
+            eff_system, thoughts=True, max_output_tokens=active_max_out
+        )
         used_model_fallback = False
         tried_no_thinking = False
-        for _attempt in range(3):
+        tried_default_max_tokens = False
+        for _attempt in range(4):
             saw_chunk = False
             finish_reason = ""
             request = self._stream_request(model, eff_system, prompt, parts, config)
@@ -359,15 +382,32 @@ class GeminiProvider(AIProvider):
                         model = fb_model
                         used_model_fallback = True
                         eff_system = _with_rt_model(model)
-                        config, thoughts_enabled = self._stream_config(eff_system, thoughts=(not tried_no_thinking))
+                        config, thoughts_enabled = self._stream_config(
+                            eff_system,
+                            thoughts=(not tried_no_thinking),
+                            max_output_tokens=active_max_out,
+                        )
                         if (self.model or "").strip().lower() == original_model.strip().lower():
                             self.model = fb_model
                         continue
+                if not tried_default_max_tokens and active_max_out is not None and _rejects_max_output_tokens(exc):
+                    for _ in events.drain():
+                        pass
+                    active_max_out = None
+                    config, thoughts_enabled = self._stream_config(
+                        eff_system,
+                        thoughts=(not tried_no_thinking),
+                        max_output_tokens=None,
+                    )
+                    tried_default_max_tokens = True
+                    continue
                 if thoughts_enabled and not tried_no_thinking and _rejects_thinking(exc):
                     # These headers belong to the rejected config, not the retry.
                     for _ in events.drain():
                         pass
-                    config, thoughts_enabled = self._stream_config(eff_system, thoughts=False)
+                    config, thoughts_enabled = self._stream_config(
+                        eff_system, thoughts=False, max_output_tokens=active_max_out
+                    )
                     tried_no_thinking = True
                     continue
                 if isinstance(exc, TypeError) and config is not None and not events.saw_traffic and not tried_no_thinking:
@@ -377,7 +417,9 @@ class GeminiProvider(AIProvider):
                     if thoughts_enabled and not (
                         "unexpected keyword" in message and "'config'" in message
                     ):
-                        config, thoughts_enabled = self._stream_config(eff_system, thoughts=False)
+                        config, thoughts_enabled = self._stream_config(
+                            eff_system, thoughts=False, max_output_tokens=active_max_out
+                        )
                     else:
                         config, thoughts_enabled = None, False
                     tried_no_thinking = True
@@ -552,9 +594,18 @@ class GeminiProvider(AIProvider):
     ) -> ProviderResponse:
         parts = self._image_parts(images)
         cfg_kw: dict[str, Any] = {}
-        if system and hasattr(types, "GenerateContentConfig"):
+        if hasattr(types, "GenerateContentConfig"):
+            cfg_args: dict[str, Any] = {"max_output_tokens": 65536}
+            if system:
+                cfg_args["system_instruction"] = system
             try:
-                cfg_kw["config"] = types.GenerateContentConfig(system_instruction=system)
+                cfg_kw["config"] = types.GenerateContentConfig(**cfg_args)
+            except TypeError:
+                if system:
+                    try:
+                        cfg_kw["config"] = types.GenerateContentConfig(system_instruction=system)
+                    except Exception:
+                        pass
             except Exception:
                 pass
 

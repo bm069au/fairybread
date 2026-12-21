@@ -12859,6 +12859,7 @@ class PalaceWindow(QMainWindow):
     _update_dl_progress = Signal(int, int)
     _update_dl_finished = Signal(bool, str, str)
     _ui_call_signal = Signal(object)
+    _failsafe_event_signal = Signal(object)
     connectors_config_changed = Signal()
 
     def __init__(
@@ -14607,6 +14608,15 @@ class PalaceWindow(QMainWindow):
         self._cost_event_signal.connect(self._on_cost_event)
         self._cost_listener_cb = lambda ev: self._cost_event_signal.emit(ev)
         register_cost_listener(self._cost_listener_cb)
+        try:
+            import waiting_jobs
+            self._failsafe_listener_cb = lambda ev: self._failsafe_event_signal.emit(ev)
+            self._failsafe_event_signal.connect(self._on_failsafe_event)
+            waiting_jobs.register_failsafe_listener(self._failsafe_listener_cb)
+            self._failsafe_notice_keys = set()
+        except Exception:
+            self._failsafe_listener_cb = None
+            self._failsafe_notice_keys = set()
         self.load_history()
         self._refresh_idle_view()
         self._backfill_shared_memory_once()
@@ -15078,8 +15088,8 @@ class PalaceWindow(QMainWindow):
         check_updates_act.setToolTip('Fetch updated AI model lists & pricing rates and check for newer releases')
         check_updates_act.triggered.connect(lambda: self.check_for_updates_and_catalog(manual=True))
         help_menu.addAction(check_updates_act)
-        donate_act = QAction('Donate / Corporate License…', self)
-        donate_act.setToolTip('Support Fairybread development or arrange a corporate team license')
+        donate_act = QAction('Manage Licenses and Keyring', self)
+        donate_act.setToolTip('Manage offline Ed25519 Fairybread license keys, active tier, and local keyring')
         donate_act.triggered.connect(self.show_donation_license_dialog)
         help_menu.addAction(donate_act)
         help_menu.addSeparator()
@@ -15092,8 +15102,8 @@ class PalaceWindow(QMainWindow):
         rescue_act.triggered.connect(self.open_emergency_rescue_dialog)
         help_menu.addAction(rescue_act)
         help_menu.addSeparator()
-        about_act = QAction('About Fairybread', self)
-        about_act.setToolTip('View Fairybread version, edition, and license information')
+        about_act = QAction('About and Licenses — Fairybread', self)
+        about_act.setToolTip('View Fairybread version, active license tier, offline keyring, and support links')
         about_act.triggered.connect(self.show_about_dialog)
         help_menu.addAction(about_act)
 
@@ -15791,6 +15801,9 @@ class PalaceWindow(QMainWindow):
             getattr(fallback, op)()
 
     def show_donation_license_dialog(self, parent_widget: QWidget | None = None):
+        return self.show_about_dialog(parent_widget=parent_widget)
+
+    def show_voluntary_donation_dialog(self, parent_widget: QWidget | None = None):
         from palace_config import CORPORATE_LICENSE_MAILTO, DONATION_TIER_URLS
 
         parent_w = parent_widget if isinstance(parent_widget, QWidget) else self
@@ -16228,41 +16241,41 @@ class PalaceWindow(QMainWindow):
         )
         dlg.exec()
 
-    def show_about_dialog(self):
+    def show_about_dialog(self, parent_widget: QWidget | None = None):
+        from PySide6.QtWidgets import QComboBox, QFileDialog, QLineEdit
+        import license_service
         from palace_config import COMMUNITY_CONTRIBUTORS, FAIRYBREAD_VERSION
+
         if COMMUNITY_CONTRIBUTORS:
             contrib_html = (
-                '<p><b>Community Contributors (Features &amp; Ideas):</b> '
+                '<p style="margin:4px 0;"><b>Community Contributors (Features &amp; Ideas):</b> '
                 + ', '.join(html.escape(c) for c in COMMUNITY_CONTRIBUTORS)
                 + '</p>'
             )
         else:
             contrib_html = (
-                '<p style="color:#8b949e; font-size:11.5px;"><b>Community Contributors:</b> '
-                'Suggest an idea or improvement on <a href="https://fairybread.me">Fairybread.me</a> or Facebook — '
+                '<p style="color:#8b949e; font-size:11.5px; margin:4px 0;"><b>Community Contributors:</b> '
+                'Suggest an idea or improvement on <a style="color:#58a6ff;" href="https://fairybread.me">Fairybread.me</a> or Facebook — '
                 'adopted ideas earn credit right here.</p>'
             )
-        dlg = QDialog(self)
-        _apply_windows_dialog_flags(dlg, resizable=False)
-        dlg.setWindowTitle(f'About Fairybread (Beta v{FAIRYBREAD_VERSION})')
-        dlg.setMinimumWidth(620)
+
+        parent_w = parent_widget if isinstance(parent_widget, QWidget) else self
+        dlg = QDialog(parent_w)
+        _apply_windows_dialog_flags(dlg, resizable=True)
+        dlg.setWindowTitle(f'About and Licenses — Fairybread (v{FAIRYBREAD_VERSION})')
+        dlg.setMinimumWidth(700)
+        dlg.setStyleSheet('QDialog { background:#0d1117; color:#f0f6fc; } QLabel { color:#e6edf3; }')
         v = QVBoxLayout(dlg)
         v.setContentsMargins(20, 18, 20, 16)
-        v.setSpacing(14)
+        v.setSpacing(12)
 
         body_lbl = QLabel(
-            f'<h3 style="margin-top:0;">Fairybread (Beta v{FAIRYBREAD_VERSION}) — Multi-AI Council &amp; Shared Memory Workspace</h3>'
-            '<p>Created by <b>Brett Martin Moore</b>.</p>'
+            f'<h3 style="margin-top:0; color:#f0f6fc;">Fairybread (v{html.escape(str(FAIRYBREAD_VERSION))}) — Multi-AI Council &amp; Shared Memory Workspace</h3>'
+            '<p style="margin:4px 0;">Created by <b>Brett Martin Moore</b>. Copyright &copy; 2026 Brett Martin Moore. All Rights Reserved.</p>'
             f'{contrib_html}'
-            '<p style="color:#94a3b8; font-size:11.5px;"><b>Single Unified Release:</b> '
-            'The former two-edition split has been retired into one unified Fairybread release. '
-            'Developer and self-patching features are controlled cleanly via in-app Access Policy settings.</p>'
-            '<p><b>License:</b> Proprietary Source-Available Donationware (NOT Open Source) — Copyright &copy; 2026 Brett Martin Moore. All Rights Reserved. '
-            'Free for personal use &amp; small teams (up to 2 seats); no redistribution, competing forks, or rebranding without written permission. '
-            'For businesses/companies using more than 2 seats, a negotiable corporate license applies.</p>'
-            '<p style="color:#8b949e; font-size:11.5px;">UI powered by Qt for Python (PySide6, dynamically linked under LGPL v3).</p>'
-            '<p><b>Live Community &amp; Support:</b> Built-in <b>Fairybread Live Support Portal</b> on <b>#Fairybread</b> (<code>irc.rizon.net:+6697</code> TLS)</p>'
-            '<p>Contact &amp; Corporate Licensing: <a href="mailto:bm069au@gmail.com">bm069au@gmail.com</a></p>',
+            '<p style="color:#94a3b8; font-size:11.5px; margin:4px 0;">'
+            'UI powered by Qt for Python (PySide6, dynamically linked under LGPL v3). '
+            'Corporate &amp; multi-seat inquiries: <a style="color:#58a6ff;" href="mailto:bm069au@gmail.com">bm069au@gmail.com</a></p>',
             dlg,
         )
         body_lbl.setWordWrap(True)
@@ -16271,44 +16284,279 @@ class PalaceWindow(QMainWindow):
         body_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
         v.addWidget(body_lbl)
 
+        lic_frame = QFrame(dlg)
+        lic_frame.setObjectName('aboutLicensingFrame')
+        lic_frame.setStyleSheet(
+            'QFrame#aboutLicensingFrame { background:#161b22; border:1px solid #30363d; border-radius:8px; }'
+        )
+        lic_lay = QVBoxLayout(lic_frame)
+        lic_lay.setContentsMargins(14, 12, 14, 12)
+        lic_lay.setSpacing(8)
+
+        lic_summary_lbl = QLabel('', lic_frame)
+        lic_summary_lbl.setWordWrap(True)
+        lic_summary_lbl.setTextFormat(Qt.TextFormat.RichText)
+        lic_summary_lbl.setOpenExternalLinks(True)
+        lic_summary_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        lic_lay.addWidget(lic_summary_lbl)
+
+        add_row = QHBoxLayout()
+        add_row.setSpacing(6)
+        key_input = QLineEdit(lic_frame)
+        key_input.setPlaceholderText('Paste offline Ed25519 license key (FB1-… / FBP1-… / FBM1-…) or .fblicense path…')
+        key_input.setStyleSheet(
+            'QLineEdit { background:#0d1117; color:#f0f6fc; border:1px solid #30363d; '
+            'border-radius:6px; padding:6px 10px; font-size:12px; } '
+            'QLineEdit:focus { border-color:#58a6ff; }'
+        )
+        add_row.addWidget(key_input, 1)
+
+        activate_btn = QPushButton('Activate Key', lic_frame)
+        activate_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        activate_btn.setToolTip('Verify and activate pasted Ed25519 license key or .fblicense path offline')
+        activate_btn.setStyleSheet(
+            'QPushButton { background:#238636; color:#ffffff; border:1px solid #2ea043; '
+            'border-radius:6px; padding:6px 12px; font-size:12px; font-weight:700; } '
+            'QPushButton:hover { background:#2ea043; }'
+        )
+        add_row.addWidget(activate_btn)
+
+        browse_btn = QPushButton('Browse…', lic_frame)
+        browse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        browse_btn.setToolTip('Browse for a local .fblicense file to verify and activate offline')
+        browse_btn.setStyleSheet(
+            'QPushButton { background:#21262d; color:#c9d1d9; border:1px solid #30363d; '
+            'border-radius:6px; padding:6px 12px; font-size:12px; font-weight:600; } '
+            'QPushButton:hover { background:#30363d; color:#ffffff; }'
+        )
+        add_row.addWidget(browse_btn)
+        lic_lay.addLayout(add_row)
+
+        keyring_row = QHBoxLayout()
+        keyring_row.setSpacing(6)
+        key_combo = QComboBox(lic_frame)
+        key_combo.setStyleSheet(
+            'QComboBox { background:#0d1117; color:#c9d1d9; border:1px solid #30363d; '
+            'border-radius:6px; padding:5px 10px; font-size:12px; } '
+            'QComboBox QAbstractItemView { background:#161b22; color:#f0f6fc; selection-background-color:#1f6feb; }'
+        )
+        keyring_row.addWidget(key_combo, 1)
+
+        remove_btn = QPushButton('Remove Key', lic_frame)
+        remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        remove_btn.setToolTip('Remove the selected license key from your local keyring')
+        remove_btn.setStyleSheet(
+            'QPushButton { background:#21262d; color:#f85149; border:1px solid #30363d; '
+            'border-radius:6px; padding:6px 12px; font-size:12px; font-weight:600; } '
+            'QPushButton:hover:enabled { background:#3d1414; border-color:#f85149; } '
+            'QPushButton:disabled { color:#6e7681; border-color:#21262d; }'
+        )
+        keyring_row.addWidget(remove_btn)
+        lic_lay.addLayout(keyring_row)
+
+        lic_feedback_lbl = QLabel('', lic_frame)
+        lic_feedback_lbl.setWordWrap(True)
+        lic_feedback_lbl.setStyleSheet('font-size:11.5px; color:#8b949e;')
+        lic_feedback_lbl.hide()
+        lic_lay.addWidget(lic_feedback_lbl)
+
+        def _refresh_licensing_ui(feedback_msg: str = '', *, is_error: bool = False):
+            store = license_service.load_keyring()
+            vinfo = license_service.parse_version_info(str(FAIRYBREAD_VERSION))
+            revoked_ids = {str(x).strip() for x in store.get('revoked_key_ids', []) if str(x).strip()}
+            valid_keys = [
+                k for k in store.get('keys', [])
+                if isinstance(k, dict)
+                and str(k.get('key_id') or '').strip()
+                and str(k.get('key_id') or '').strip() not in revoked_ids
+            ]
+
+            movie_keys: list[dict] = []
+            core_keys: list[dict] = []
+            holders: list[str] = []
+            for k in valid_keys:
+                h_name = str(k.get('holder') or '').strip()
+                if h_name and h_name not in holders:
+                    holders.append(h_name)
+                prods = [str(p).strip().lower() for p in (k.get('products') or []) if str(p).strip()]
+                raw_tok = str(k.get('raw_token') or '').strip()
+                has_movie = any('movie' in p for p in prods) or raw_tok.startswith('FBM1-')
+                has_core = (
+                    any(p in {'core', 'fairybread', 'fairybread_core', 'personal', 'all'} for p in prods)
+                    or (not has_movie and bool(prods))
+                )
+                if has_movie:
+                    movie_keys.append(k)
+                if has_core:
+                    core_keys.append(k)
+
+            is_beta = bool(vinfo.get('is_beta', True))
+            req_major = max(1, int(vinfo.get('major') or 0))
+            if core_keys:
+                max_major = max(int(k.get('major') or 1) for k in core_keys)
+                if not is_beta and max_major < req_major:
+                    tier_badge = (
+                        f'<span style="color:#f59e0b; font-weight:700;">Core Per-Person v{max_major}.x Key Stored '
+                        f'— Optional v{req_major}.0 Renewal Needed</span>'
+                    )
+                else:
+                    beta_note = f' (Running Free Public Beta v{html.escape(str(FAIRYBREAD_VERSION))})' if is_beta else ''
+                    tier_badge = (
+                        f'<span style="color:#22c55e; font-weight:700;">Core Per-Person v{max_major}.x License Activated'
+                        f'{beta_note}</span>'
+                    )
+            elif is_beta:
+                tier_badge = (
+                    f'<span style="color:#38bdf8; font-weight:700;">Free Public Beta '
+                    f'(v{html.escape(str(FAIRYBREAD_VERSION))})</span>'
+                )
+            else:
+                tier_badge = '<span style="color:#f59e0b; font-weight:700;">Unlicensed Evaluation (Activate Core v1.x Key)</span>'
+
+            holder_text = html.escape(', '.join(holders)) if holders else (
+                'Unregistered (Free Public Beta)' if is_beta else 'No active license key'
+            )
+            if movie_keys:
+                mm_badge = '<span style="color:#22c55e; font-weight:700;">Activated in Keyring</span>'
+            else:
+                mm_badge = '<span style="color:#94a3b8;">Planned Add-On (Not Activated)</span>'
+
+            buy_url = html.escape(str(getattr(license_service, 'BUY_CORE_LICENSE_URL', 'https://fairybread.me/#pricing')))
+            comm_url = html.escape(str(getattr(license_service, 'COMMUNITY_KEY_REQUEST_URL', 'mailto:bm069au@gmail.com')))
+            lic_summary_lbl.setText(
+                '<div style="font-size:13px; font-weight:700; color:#f0f6fc; margin-bottom:4px;">🔑 Licensing &amp; Offline Ed25519 Keyring</div>'
+                f'<div style="font-size:12.5px; margin:2px 0;"><b>Active Tier:</b> {tier_badge}</div>'
+                f'<div style="font-size:12.5px; margin:2px 0;"><b>License Holder:</b> <span style="color:#f0f6fc;">{holder_text}</span></div>'
+                f'<div style="font-size:12.5px; margin:2px 0;"><b>Movie Maker Add-On:</b> {mm_badge}</div>'
+                '<div style="font-size:11.5px; color:#94a3b8; margin-top:6px;">'
+                '<b>Model Tiers:</b> <b>Free Public Beta</b> (all v0.x builds) &bull; '
+                '<b>Core Per-Person v1.x License</b> at <b>$29 AUD per person</b> covering <b>all personal PCs</b> &bull; '
+                '<b>Optional v2.0 renewal</b> for future major upgrades &bull; <b>Planned Movie Maker add-on</b>.<br>'
+                f'<a style="color:#58a6ff;" href="{buy_url}">Buy Core v1.x License ($29 AUD)</a> &nbsp;&bull;&nbsp; '
+                f'<a style="color:#58a6ff;" href="{comm_url}">Request Free Needs-Based Community Key</a>'
+                '</div>'
+            )
+
+            key_combo.clear()
+            if valid_keys:
+                for k in valid_keys:
+                    kid = str(k.get('key_id') or '').strip()
+                    kh = str(k.get('holder') or 'Licensed User').strip()
+                    kmaj = int(k.get('major') or 1)
+                    kprods = ', '.join(str(p) for p in (k.get('products') or []))
+                    key_combo.addItem(f'{kh} — {kid} (v{kmaj}.x: {kprods})', kid)
+                key_combo.setEnabled(True)
+                remove_btn.setEnabled(True)
+            else:
+                key_combo.addItem('No license keys stored in local keyring', '')
+                key_combo.setEnabled(False)
+                remove_btn.setEnabled(False)
+
+            if feedback_msg:
+                col = '#f85149' if is_error else '#22c55e'
+                lic_feedback_lbl.setStyleSheet(f'font-size:11.5px; color:{col}; font-weight:600;')
+                lic_feedback_lbl.setText(feedback_msg)
+                lic_feedback_lbl.show()
+            else:
+                lic_feedback_lbl.hide()
+
+        def _do_activate_input(raw_val: str = ''):
+            candidate = str(raw_val or key_input.text() or '').strip()
+            if not candidate:
+                _refresh_licensing_ui('Paste an Ed25519 license key or choose a .fblicense file first.', is_error=True)
+                return
+            try:
+                rec = license_service.activate_license_key(candidate)
+            except Exception as exc:
+                _refresh_licensing_ui(f'Could not activate key: {exc}', is_error=True)
+                return
+            key_input.clear()
+            holder_n = str(rec.get('holder') or 'Licensed User').strip()
+            kid_n = str(rec.get('key_id') or '').strip()
+            _refresh_licensing_ui(f'Activated offline Ed25519 key {kid_n} for {holder_n}.', is_error=False)
+
+        def _do_browse_key_file():
+            picked, _flt = QFileDialog.getOpenFileName(
+                dlg,
+                'Select Fairybread License File',
+                '',
+                'Fairybread License Files (*.fblicense);;All Files (*)',
+            )
+            if not picked:
+                return
+            key_input.setText(picked)
+            _do_activate_input(picked)
+
+        def _do_remove_selected_key():
+            kid = str(key_combo.currentData() or '').strip()
+            if not kid:
+                return
+            removed = license_service.remove_license_key(kid)
+            if removed:
+                _refresh_licensing_ui(f'Removed license key {kid} from local keyring.', is_error=False)
+            else:
+                _refresh_licensing_ui(f'Key {kid} was not found in local keyring.', is_error=True)
+
+        activate_btn.clicked.connect(lambda: _do_activate_input())
+        key_input.returnPressed.connect(lambda: _do_activate_input())
+        browse_btn.clicked.connect(_do_browse_key_file)
+        remove_btn.clicked.connect(_do_remove_selected_key)
+        _refresh_licensing_ui()
+        v.addWidget(lic_frame)
+
+        btn_style = (
+            'QPushButton { background:#21262d; color:#c9d1d9; border:1px solid #30363d; '
+            'border-radius:6px; padding:6px 10px; font-size:12px; font-weight:600; } '
+            'QPushButton:hover { background:#30363d; color:#ffffff; }'
+        )
         btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
+        btn_row.setSpacing(6)
         verify_btn = QPushButton('🛡 Verify Integrity', dlg)
         verify_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        verify_btn.setStyleSheet(btn_style)
         verify_btn.setToolTip('Verify Ed25519 digital signature and SHA-256 installation hashes')
         verify_btn.clicked.connect(self.show_integrity_check_dialog)
         btn_row.addWidget(verify_btn)
 
+        terms_btn = QPushButton('📜 License Agreement', dlg)
+        terms_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        terms_btn.setStyleSheet(btn_style)
+        terms_btn.setToolTip('Read the Fairybread License Agreement')
+        terms_btn.clicked.connect(self.show_license_terms_dialog)
+        btn_row.addWidget(terms_btn)
+
         privacy_btn = QPushButton('🔒 Privacy Policy', dlg)
         privacy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        privacy_btn.setStyleSheet(btn_style)
         privacy_btn.setToolTip('Read the local-first Fairybread Privacy Policy')
         privacy_btn.clicked.connect(lambda: self.show_privacy_policy_dialog(parent_widget=dlg))
         btn_row.addWidget(privacy_btn)
 
-        irc_btn = QPushButton('💬 #Fairybread IRC', dlg)
+        irc_btn = QPushButton('💬 Live IRC Support', dlg)
         irc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        irc_btn.setStyleSheet(btn_style)
         irc_btn.setToolTip('Open the built-in Fairybread Live Support portal (#Fairybread on Rizon TLS)')
         irc_btn.clicked.connect(self.open_live_support_irc_window)
         btn_row.addWidget(irc_btn)
 
-        contact_btn = QPushButton('Contact / Corporate License', dlg)
-        contact_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        contact_btn.setToolTip('Email Brett Martin Moore regarding support or >2-seat corporate licensing')
-        contact_btn.clicked.connect(lambda: webbrowser.open('mailto:bm069au@gmail.com?subject=Fairybread%20Support%20or%20Corporate%20License'))
-        btn_row.addWidget(contact_btn)
-
         donate_btn = QPushButton('❤️ Donate (USD)', dlg)
         donate_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        donate_btn.setToolTip('Open voluntary USD support options')
-        donate_btn.clicked.connect(lambda: self.show_donation_license_dialog(parent_widget=dlg))
+        donate_btn.setStyleSheet(btn_style)
+        donate_btn.setToolTip('Open voluntary USD support and corporate license options')
+        donate_btn.clicked.connect(lambda: self.show_voluntary_donation_dialog(parent_widget=dlg))
         btn_row.addWidget(donate_btn)
 
         btn_row.addStretch(1)
         ok_btn = QPushButton('OK', dlg)
         ok_btn.setDefault(True)
-        ok_btn.setMinimumWidth(80)
+        ok_btn.setMinimumWidth(76)
         ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        ok_btn.setToolTip('Close About Fairybread')
+        ok_btn.setStyleSheet(
+            'QPushButton { background:#1f6feb; color:#ffffff; border:1px solid #388bfd; '
+            'border-radius:6px; padding:6px 14px; font-size:12px; font-weight:700; } '
+            'QPushButton:hover { background:#388bfd; }'
+        )
+        ok_btn.setToolTip('Close About and Licenses')
         ok_btn.clicked.connect(dlg.accept)
         btn_row.addWidget(ok_btn)
         v.addLayout(btn_row)
@@ -18960,10 +19208,11 @@ class PalaceWindow(QMainWindow):
         )
         fg = provider_color(name)
 
+        icon_sz = int(getattr(self, '_agent_chip_icon_size', 13) or 13)
         if status in {'Enabled', 'Responded', 'Working'}:
             state_key = 'working' if status == 'Working' else 'active'
-            label.setIcon(provider_token_qicon(name, state_key, self.pulse_step))
-            label.setIconSize(QSize(13, 13))
+            label.setIcon(provider_token_qicon(name, state_key, self.pulse_step, size=icon_sz))
+            label.setIconSize(QSize(icon_sz, icon_sz))
             suffix = ' …' if status == 'Working' else ''
             chip_text = f' {display_name}{suffix}'
             label.setText(chip_text)
@@ -18990,8 +19239,8 @@ class PalaceWindow(QMainWindow):
             else:
                 chip_col = '#6e7681'
                 chip_weight = '500'
-            label.setIcon(provider_token_qicon(name, 'inactive', 0))
-            label.setIconSize(QSize(13, 13))
+            label.setIcon(provider_token_qicon(name, 'inactive', 0, size=icon_sz))
+            label.setIconSize(QSize(icon_sz, icon_sz))
             chip_text = f' {display_name}{suffix}'
             label.setText(chip_text)
             label.setFixedHeight(22)
@@ -20059,7 +20308,11 @@ class PalaceWindow(QMainWindow):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _set_update_pill_state(self, text: str, *, style_kind: str = 'ready', tooltip: str = ''):
-        if not hasattr(self, 'update_available_btn'):
+        import shiboken6
+
+        if not hasattr(self, 'update_available_btn') or self.update_available_btn is None:
+            return
+        if not shiboken6.isValid(self.update_available_btn):
             return
         if style_kind == 'downloading':
             css = (
@@ -20073,6 +20326,8 @@ class PalaceWindow(QMainWindow):
                 'padding: 4px 14px; border-radius: 7px; font-weight: 800; font-size: 12px; } '
                 'QPushButton:hover { background: #15803d; color: #ffffff; border-color: #4ade80; }'
             )
+        if not shiboken6.isValid(self.update_available_btn):
+            return
         self.update_available_btn.setStyleSheet(css)
         self.update_available_btn.setText(text)
         fm_w = self.update_available_btn.fontMetrics().horizontalAdvance(text) + 34
@@ -20218,7 +20473,9 @@ class PalaceWindow(QMainWindow):
                 if dl_url.lower().endswith('.exe') and dl_url.startswith('https://'):
                     self._start_background_update_download(data, manual=False)
         else:
-            self.update_available_btn.hide()
+            import shiboken6
+            if getattr(self, 'update_available_btn', None) is not None and shiboken6.isValid(self.update_available_btn):
+                self.update_available_btn.hide()
 
         if manual:
             if data.get('has_newer_version') or data.get('update_available'):
@@ -20484,8 +20741,10 @@ class PalaceWindow(QMainWindow):
             self.open_manage_ais('Backup & Restore')
 
         def _do_skip():
+            import shiboken6
             save_ui_settings({'dismissed_update_version': latest_ver}, config_path=self.config_path)
-            self.update_available_btn.hide()
+            if getattr(self, 'update_available_btn', None) is not None and shiboken6.isValid(self.update_available_btn):
+                self.update_available_btn.hide()
             dlg.accept()
 
         primary_btn.clicked.connect(_do_primary)
@@ -21175,22 +21434,17 @@ class PalaceWindow(QMainWindow):
             ) if btn.text().strip() else 24
             for _, btn in visible
         ]
-        col_gap = 6
+        col_gap = 8
         n_vis = max(1, len(visible))
 
         def _columns_width(cols):
             cols = max(1, int(cols))
-            used_cols = min(len(chip_widths), cols)
-            return (
-                sum(
-                    max(
-                        (chip_widths[i] for i in range(col, len(chip_widths), cols)),
-                        default=0,
-                    )
-                    for col in range(used_cols)
-                )
-                + max(0, used_cols - 1) * col_gap
-            )
+            widest = 0
+            for start in range(0, len(chip_widths), cols):
+                row_widths = chip_widths[start:start + cols]
+                row_px = sum(row_widths) + max(0, len(row_widths) - 1) * col_gap
+                widest = max(widest, row_px)
+            return widest
 
         # Right status + token labels width on 1 row
         right_normal_1row_px = (len(status_plain) * 7.0 + 14) + (len(token_plain) * 7.2 + 16) + 16
@@ -21229,6 +21483,7 @@ class PalaceWindow(QMainWindow):
         pad = '1px 4px' if compact else '2px 6px'
         btn_h = 19 if compact else 22
         icon_sz = 11 if compact else 13
+        self._agent_chip_icon_size = icon_sz
         chip_widths = [
             max(
                 QFontMetrics(btn.font()).horizontalAdvance(btn.text().strip())
@@ -21257,6 +21512,8 @@ class PalaceWindow(QMainWindow):
                 fg = '#6e7681'
                 weight = '500'
             est_w = chip_widths[idx]
+            state_key = 'working' if status == 'Working' else ('active' if active else 'inactive')
+            btn.setIcon(provider_token_qicon(name, state_key, self.pulse_step, size=icon_sz))
             btn.setIconSize(QSize(icon_sz, icon_sz))
             btn.setFixedHeight(btn_h)
             btn.setMinimumWidth(0)
@@ -21273,15 +21530,20 @@ class PalaceWindow(QMainWindow):
             btn.setVisible(True)
             styled_chips.append((btn, est_w))
 
-        self.agent_chips_grid.setHorizontalSpacing(6)
+        self.agent_chips_grid.setHorizontalSpacing(0)
         self.agent_chips_grid.setVerticalSpacing(2)
-        for idx_c, (btn, _w_est) in enumerate(styled_chips):
-            self.agent_chips_grid.addWidget(
-                btn,
-                idx_c // MAX_COLS,
-                idx_c % MAX_COLS,
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            )
+        for row_idx, start in enumerate(range(0, len(styled_chips), MAX_COLS)):
+            row_lay = QHBoxLayout()
+            row_lay.setContentsMargins(0, 0, 0, 0)
+            row_lay.setSpacing(col_gap)
+            for btn, _w_est in styled_chips[start:start + MAX_COLS]:
+                row_lay.addWidget(
+                    btn,
+                    0,
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                )
+            row_lay.addStretch(1)
+            self.agent_chips_grid.addLayout(row_lay, row_idx, 0)
 
         # Layout right-side status_label + bottom_token_label cleanly without colliding with the 4-col AI block
         if hasattr(self, 'right_status_grid') and hasattr(self, 'status_label') and hasattr(self, 'bottom_token_label'):
@@ -21597,6 +21859,251 @@ class PalaceWindow(QMainWindow):
         button_row.addWidget(dismiss_btn)
         layout.addLayout(button_row)
         dlg.show()
+
+    @Slot(object)
+    def _on_failsafe_event(self, event):
+        if not isinstance(event, dict):
+            return
+        event_kind = str(event.get('event') or '')
+        provider = str(event.get('provider') or '').strip()
+        outage_id = event.get('outage_id')
+        if event_kind == 'standby' and provider:
+            self._show_failsafe_standby_notice(provider, outage_id, event)
+        elif event_kind == 'recovered' and provider:
+            self._on_failsafe_recovered(provider, outage_id)
+
+    def _show_failsafe_standby_notice(self, provider, outage_id, event):
+        import webbrowser
+        import waiting_jobs
+
+        key = (str(provider), int(outage_id or 0))
+        notices = getattr(self, '_failsafe_notice_keys', None)
+        if notices is None:
+            notices = set()
+            self._failsafe_notice_keys = notices
+        if key in notices:
+            return
+        notices.add(key)
+
+        dialogs = getattr(self, '_failsafe_notice_dialogs', None)
+        if dialogs is None:
+            dialogs = {}
+            self._failsafe_notice_dialogs = dialogs
+
+        norm_key = (str(provider), int(outage_id or 0))
+        old_dlg = dialogs.pop(norm_key, None)
+        if old_dlg is not None:
+            try:
+                if old_dlg.isVisible():
+                    old_dlg.close()
+                old_dlg.deleteLater()
+            except Exception:
+                pass
+
+        dlg = QDialog(self)
+        dialogs[norm_key] = dlg
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dlg.setModal(False)
+
+        def _forget_dialog(*_args):
+            if dialogs.get(norm_key) is dlg:
+                dialogs.pop(norm_key, None)
+
+        dlg.finished.connect(_forget_dialog)
+        dlg.destroyed.connect(_forget_dialog)
+        dlg.setWindowTitle('Provider in Failsafe Standby')
+        provider_name = provider_display_name(provider)
+        reason = str(event.get('reason') or 'Unknown provider error').strip()
+        billing_url = str(event.get('billing_url') or '').strip()
+        if not billing_url:
+            try:
+                billing_url = waiting_jobs.get_provider_billing_url(provider, is_openrouter=False)
+            except Exception:
+                billing_url = ''
+        dlg._billing_url = billing_url
+        dlg._failsafe_key = key
+
+        body = (
+            f'{provider_name} hit a problem and is now in Failsafe Standby.\n\n'
+            f'What went wrong: {reason}\n\n'
+            'How to fix: use the billing/console button to resolve the issue, then click Re-check Now.\n\n'
+            'If left as-is: Fairybread will keep background work moving on the strongest '
+            'cross-company replacement and will automatically switch back once this provider recovers.'
+        )
+
+        layout = QVBoxLayout(dlg)
+        message = QLabel(body, dlg)
+        message.setWordWrap(True)
+        layout.addWidget(message)
+
+        button_row = QHBoxLayout()
+        dlg.billing_btn = QPushButton(f'Open {provider_name} Billing ↗', dlg)
+        dlg.billing_btn.setEnabled(bool(billing_url))
+        if billing_url:
+            dlg.billing_btn.clicked.connect(lambda _checked=False, url=billing_url: webbrowser.open(url))
+        else:
+            dlg.billing_btn.hide()
+        button_row.addWidget(dlg.billing_btn)
+
+        dlg.recheck_btn = QPushButton('Re-check Now', dlg)
+        dlg.recheck_btn.clicked.connect(lambda _checked=False: self._start_failsafe_recovery_probe(str(provider), int(outage_id or 0), dlg))
+        button_row.addWidget(dlg.recheck_btn)
+
+        dismiss_btn = QPushButton('Dismiss', dlg)
+        dismiss_btn.clicked.connect(dlg.close)
+        button_row.addWidget(dismiss_btn)
+        layout.addLayout(button_row)
+        dlg.show()
+
+    def _start_failsafe_recovery_probe(self, provider, outage_id, dlg):
+        import waiting_jobs
+
+        if dlg is not None:
+            try:
+                dlg.recheck_btn.setEnabled(False)
+                dlg.recheck_btn.setText('Checking...')
+            except Exception:
+                pass
+
+        def _probe():
+            probe_id = waiting_jobs.claim_recovery_probe(provider, force=True)
+            if probe_id is None:
+                return False
+            try:
+                if probe_id != outage_id:
+                    return False
+                palace = self.palace_factory(self.store.context(self.session_id))
+                dispatcher = getattr(palace, 'dispatcher', None)
+                registry = getattr(dispatcher, 'registry', None) if dispatcher is not None else None
+                provider_obj = None
+                if registry is not None and hasattr(registry, 'get'):
+                    try:
+                        provider_obj = registry.get(provider)
+                    except Exception:
+                        provider_obj = None
+                if provider_obj is None or not hasattr(provider_obj, 'generate'):
+                    return False
+                try:
+                    response = provider_obj.generate('Reply with OK')
+                    if not response or getattr(response, 'error', None):
+                        return False
+                    text = str(getattr(response, 'text', '') or '').strip().upper()
+                    return text.rstrip('.!').strip() == 'OK'
+                except Exception:
+                    return False
+            finally:
+                try:
+                    waiting_jobs.release_recovery_probe(provider, outage_id=probe_id)
+                except Exception:
+                    pass
+
+        def _done(ok):
+            if ok:
+                try:
+                    cleared = waiting_jobs.clear_provider_failsafe(provider, expected_outage_id=outage_id)
+                except Exception:
+                    cleared = False
+                if cleared:
+                    return
+                if dlg is not None:
+                    try:
+                        dlg.recheck_btn.setEnabled(True)
+                        dlg.recheck_btn.setText('Re-check Now')
+                    except Exception:
+                        pass
+                return
+
+            if dlg is not None:
+                try:
+                    dlg.recheck_btn.setEnabled(True)
+                    dlg.recheck_btn.setText('Re-check Now')
+                except Exception:
+                    pass
+            self.show_notice(f'{provider_display_name(provider)} still is not ready yet.')
+
+        worker = TaskThread(_probe, self)
+        worker.succeeded.connect(lambda ok: QTimer.singleShot(0, lambda: _done(bool(ok))))
+        worker.failed.connect(lambda err: QTimer.singleShot(0, lambda: _done(False)))
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _active_provider_names(self) -> set[str]:
+        """Collect provider names currently tied to running turns and parallel jobs."""
+        active = set()
+        turns = getattr(self, '_session_turns', {}) or {}
+        for ctx in turns.values():
+            active.update(str(name) for name in (getattr(ctx, 'selected_providers', None) or ()))
+            active.update(str(name) for name in (getattr(ctx, 'ai_states', None) or {}))
+
+        background = getattr(self, '_bg_session_workers', {}) or {}
+        for sid, worker in background.items():
+            ctx = turns.get(sid)
+            if ctx is not None and getattr(ctx, 'worker', None) is worker:
+                continue
+            selected = getattr(worker, 'selected_providers', None) or ()
+            ai_states = getattr(worker, 'ai_states', None) or {}
+            active.update(str(name) for name in selected)
+            active.update(str(name) for name in ai_states)
+            if not selected and not ai_states:
+                # Untracked legacy worker: protect any live-looking provider so
+                # finishing a turn cannot clear a provider still in use.
+                for name, info in (getattr(self, 'provider_details', {}) or {}).items():
+                    if str(info.get('status') or '') in {'Working', 'Slow…'}:
+                        active.add(str(name))
+
+        jobs = getattr(self, 'active_jobs', None) or {}
+        for job in jobs.values():
+            if job.get('state') == 'awaiting_input':
+                continue
+            active.update(str(name) for name in (job.get('ai_states') or {}))
+        return active
+
+    def _on_failsafe_recovered(self, provider, outage_id):
+        key = (str(provider), int(outage_id or 0))
+        notices = getattr(self, '_failsafe_notice_keys', None)
+        if notices is not None:
+            notices.discard(key)
+
+        norm_key = (str(provider), int(outage_id or 0))
+        dialogs = getattr(self, '_failsafe_notice_dialogs', None)
+        if isinstance(dialogs, dict):
+            dlg = dialogs.pop(norm_key, None)
+            if dlg is not None:
+                try:
+                    dlg.close()
+                except Exception:
+                    pass
+
+        try:
+            active_providers = self._active_provider_names()
+            states = getattr(self, 'provider_states', {}) or {}
+            enabled = isinstance(states, dict) and states.get(provider) is True
+            if enabled and str(provider) not in active_providers:
+                self.set_provider_status(provider, 'Enabled', provider_color(provider))
+        except Exception:
+            pass
+        self.show_notice(f'{provider_display_name(provider)} is back online and restored from Failsafe Standby.')
+        try:
+            self.refresh_waiting_jobs()
+        except Exception:
+            pass
+
+    def _reset_stale_provider_chips(self):
+        active_providers = self._active_provider_names()
+        for name, info in (getattr(self, 'provider_details', {}) or {}).items():
+            status = str(info.get('status') or '')
+            if status in {'Timeout', 'Slow…', 'Working', 'Failed'}:
+                if str(name) in active_providers:
+                    continue
+                enabled = True
+                states = getattr(self, 'provider_states', {})
+                if isinstance(states, dict) and name in states:
+                    enabled = bool(states.get(name))
+                if enabled:
+                    try:
+                        self.set_provider_status(name, 'Enabled', provider_color(name))
+                    except Exception:
+                        pass
 
     def refresh_waiting_jobs(self):
         import waiting_jobs
@@ -26101,7 +26608,8 @@ class PalaceWindow(QMainWindow):
             if info.get('status') == 'Working':
                 lbl = self.provider_labels.get(name)
                 if lbl and getattr(self, 'badge_display_mode', 'icons_only') == 'icons_only':
-                    lbl.setIcon(provider_token_qicon(name, 'working', self.pulse_step))
+                    icon_sz = lbl.iconSize().width() or getattr(self, '_agent_chip_icon_size', 13)
+                    lbl.setIcon(provider_token_qicon(name, 'working', self.pulse_step, size=icon_sz))
 
     def toggle_deliberation(self, item_idx: int):
         if item_idx in self.expanded_deliberations:
@@ -29365,7 +29873,7 @@ class PalaceWindow(QMainWindow):
             'THINKING_SILENT': ('Working', '#95b9ff'),
             'THINKING_STREAMING': ('Working', '#38bdf8'),
             'OUTPUT_STREAMING': ('Working', '#22c55e'),
-            'STALLED_SUSPECT': ('Timeout', '#eab308'),
+            'STALLED_SUSPECT': ('Slow…', '#eab308'),
             'CONTINUING': ('Working', '#06b6d4'),
             'VALIDATING': ('Working', '#06b6d4'),
             'FAILED_OVER': ('Working', '#06b6d4'),
@@ -30405,6 +30913,7 @@ class PalaceWindow(QMainWindow):
         if not getattr(self, '_session_turns', None) and not getattr(self, '_bg_session_workers', None) and not self._has_running_parallel_jobs():
             self.pulse_timer.stop()
         self.refresh_sessions()
+        self._reset_stale_provider_chips()
         self._sync_sidebar_working_indicator()
         self._drain_next_queued_prompt(target_session_id=ctx.session_id)
 
@@ -30671,6 +31180,14 @@ class PalaceWindow(QMainWindow):
             cb = getattr(self, '_cost_listener_cb', None)
             if cb is not None:
                 unregister_cost_listener(cb)
+        except Exception:
+            pass
+        try:
+            import waiting_jobs
+            cb = getattr(self, '_failsafe_listener_cb', None)
+            if cb is not None:
+                waiting_jobs.unregister_failsafe_listener(cb)
+                self._failsafe_listener_cb = None
         except Exception:
             pass
         for vw in list(getattr(self, '_voice_threads', []) or []):

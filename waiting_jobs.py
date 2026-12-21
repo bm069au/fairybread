@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import tempfile
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -74,8 +75,8 @@ def _provider_key(provider: str) -> str:
 PROVIDER_BILLING_URLS: dict[str, str] = {
     "openrouter": "https://openrouter.ai/settings/credits",
     "openai": "https://platform.openai.com/settings/organization/billing/overview",
-    "gemini": "https://aistudio.google.com/app/apikey",
-    "google": "https://aistudio.google.com/app/apikey",
+    "gemini": "https://aistudio.google.com/spend",
+    "google": "https://aistudio.google.com/spend",
     "deepseek": "https://platform.deepseek.com/top_up",
     "anthropic": "https://console.anthropic.com/settings/billing",
     "claude": "https://console.anthropic.com/settings/billing",
@@ -117,7 +118,23 @@ def classify_provider_error(
     except (TypeError, ValueError):
         status = None
 
-    if status == 402 or any(term in low for term in (
+    # Billing exhaustion takes precedence over HTTP 429 and rate-limit wording.
+    # Normalize SDK error codes such as MONTHLY_SPENDING_CAP_EXCEEDED.
+    billing_text = re.sub(r"[\s_-]+", " ", low)
+    google_spend_cap = (
+        _company(provider) == "google"
+        or "google" in low
+        or "gemini" in low
+    ) and any(term in billing_text for term in (
+        "spending cap",
+        "spend cap",
+        "monthly spending",
+        "budget exceeded",
+        "hard limit",
+    ))
+    insufficient_balance = "insufficient balance" in billing_text
+
+    if status == 402 or google_spend_cap or insufficient_balance or any(term in low for term in (
         "insufficient_quota",
         "exceeded your current quota",
         "out of credit",
@@ -162,22 +179,169 @@ def classify_provider_error(
 
 
 # ---------------------------------------------------------------------------
+# Process-local Failsafe Standby
+# ---------------------------------------------------------------------------
+
+_FAILSAFE_LOCK = threading.Lock()
+_FAILSAFE_TABLE: dict[str, dict[str, Any]] = {}
+_FAILSAFE_LISTENERS: list[Any] = []
+_FAILSAFE_OUTAGE_SEQUENCE = 0
+
+def _failsafe_duration(value: float, default: float, minimum: float = 0.0) -> float:
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(minimum, seconds) if math.isfinite(seconds) else default
+
+def register_failsafe_listener(callback: Any) -> bool:
+    """Register a callable that accepts one event dictionary."""
+    if not callable(callback):
+        return False
+    with _FAILSAFE_LOCK:
+        if callback in _FAILSAFE_LISTENERS:
+            return False
+        _FAILSAFE_LISTENERS.append(callback)
+        return True
+
+def unregister_failsafe_listener(callback: Any) -> bool:
+    with _FAILSAFE_LOCK:
+        try:
+            _FAILSAFE_LISTENERS.remove(callback)
+        except ValueError:
+            return False
+        return True
+
+def _notify_failsafe_listeners(event: dict[str, Any], listeners: tuple[Any, ...]) -> None:
+    """Call each listener once, outside the registry lock, with its own copy."""
+    for callback in listeners:
+        try:
+            callback(dict(event))
+        except Exception:
+            continue
+
+def mark_provider_failsafe(
+    provider: str,
+    reason: str,
+    error_kind: str,
+    replacement: str = "",
+    replacement_model: str = "",
+    billing_url: str = "",
+    cooldown_sec: float = 180.0,
+) -> dict[str, Any]:
+    """Enter standby once per outage without resetting a live probe."""
+    global _FAILSAFE_OUTAGE_SEQUENCE
+
+    key = _provider_key(provider)
+    if not key:
+        return {}
+    cooldown = _failsafe_duration(cooldown_sec, 180.0)
+    kind = str(error_kind or "CODE_ERROR").strip().upper()
+    detail = str(reason or "").strip() or kind
+    url = str(billing_url or "").strip() or get_provider_billing_url(key)
+    with _FAILSAFE_LOCK:
+        existing = _FAILSAFE_TABLE.get(key)
+        if existing is not None:
+            return dict(existing)
+        _FAILSAFE_OUTAGE_SEQUENCE += 1
+        row = {
+            "provider": key,
+            "outage_id": _FAILSAFE_OUTAGE_SEQUENCE,
+            "reason": detail,
+            "error_kind": kind,
+            "replacement": str(replacement or ""),
+            "replacement_model": str(replacement_model or ""),
+            "billing_url": url,
+            "cooldown_sec": cooldown,
+            "next_probe_at": time.monotonic() + cooldown,
+            "probe_lease_until": 0.0,
+        }
+        _FAILSAFE_TABLE[key] = row
+        snapshot = dict(row)
+        listeners = tuple(_FAILSAFE_LISTENERS)
+    _notify_failsafe_listeners({**snapshot, "event": "standby"}, listeners)
+    return snapshot
+
+def get_provider_failsafe(provider: str) -> dict[str, Any] | None:
+    with _FAILSAFE_LOCK:
+        row = _FAILSAFE_TABLE.get(_provider_key(provider))
+        return dict(row) if row is not None else None
+
+def clear_provider_failsafe(provider: str, expected_outage_id: int | None = None) -> bool:
+    key = _provider_key(provider)
+    with _FAILSAFE_LOCK:
+        row = _FAILSAFE_TABLE.get(key)
+        if row is None or (expected_outage_id is not None and row["outage_id"] != expected_outage_id):
+            return False
+        del _FAILSAFE_TABLE[key]
+        event = {**row, "event": "recovered", "probe_lease_until": 0.0}
+        listeners = tuple(_FAILSAFE_LISTENERS)
+    _notify_failsafe_listeners(event, listeners)
+    return True
+
+def list_failsafe_providers() -> list[dict[str, Any]]:
+    with _FAILSAFE_LOCK:
+        return [dict(row) for row in _FAILSAFE_TABLE.values()]
+
+def is_recovery_probe_due(provider: str) -> bool:
+    with _FAILSAFE_LOCK:
+        row = _FAILSAFE_TABLE.get(_provider_key(provider))
+        now = time.monotonic()
+        return row is not None and now >= max(row["next_probe_at"], row["probe_lease_until"])
+
+def claim_recovery_probe(
+    provider: str,
+    force: bool = False,
+    lease_sec: float = 45.0,
+) -> int | None:
+    """Return the outage ID after acquiring a lease; force only skips cooldown."""
+    lease = _failsafe_duration(lease_sec, 45.0, minimum=0.001)
+    with _FAILSAFE_LOCK:
+        row = _FAILSAFE_TABLE.get(_provider_key(provider))
+        now = time.monotonic()
+        if row is None or now < row["probe_lease_until"]:
+            return None
+        if not force and now < row["next_probe_at"]:
+            return None
+        row["probe_lease_until"] = now + lease
+        row["next_probe_at"] = now + row["cooldown_sec"]
+        return row["outage_id"]
+
+def release_recovery_probe(provider: str, outage_id: int | None = None) -> bool:
+    """Release a lease. Probe callers should pass the ID returned by claim."""
+    with _FAILSAFE_LOCK:
+        row = _FAILSAFE_TABLE.get(_provider_key(provider))
+        if row is None or (outage_id is not None and row["outage_id"] != outage_id):
+            return False
+        now = time.monotonic()
+        if now >= row["probe_lease_until"]:
+            return False
+        row["probe_lease_until"] = 0.0
+        row["next_probe_at"] = now + row["cooldown_sec"]
+        return True
+
+# ---------------------------------------------------------------------------
 # Temp-worker borrowing and once-per-session popup state
 # ---------------------------------------------------------------------------
 
 def _company(provider: str) -> str:
     """Best-effort provider family identification for cross-company selection."""
     value = re.sub(r"[^a-z0-9]+", "_", str(provider or "").casefold()).strip("_")
+    value = re.sub(r"(?<![a-z0-9])x_ai(?![a-z0-9])", "xai", value)
     aliases = (
         (("openai", "chatgpt", "gpt"), "openai"),
         (("google", "gemini"), "google"),
         (("anthropic", "claude"), "anthropic"),
-        (("mistral",), "mistral"),
+        (("mistral", "mistralai"), "mistral"),
         (("cohere",), "cohere"),
         (("groq",), "groq"),
         (("cerebras",), "cerebras"),
         (("deepseek",), "deepseek"),
-        (("qwen",), "qwen"),
+        (("qwen", "alibaba", "dashscope"), "qwen"),
+        (("xai", "grok"), "xai"),
+        (("deepinfra",), "deepinfra"),
+        (("together",), "together"),
+        (("perplexity",), "perplexity"),
         (("openrouter",), "openrouter"),
         (("ollama",), "ollama"),
     )
@@ -189,6 +353,14 @@ def _company(provider: str) -> str:
     return re.sub(r"_\d+$", "", value)
 
 
+def _worker_model_company(model: str) -> str:
+    namespace, separator, _ = model.lstrip("~").partition("/")
+    if separator:
+        return _company(namespace)
+    if re.match(r"^qwen\d", namespace, re.IGNORECASE):
+        return "qwen"
+    return _company(namespace)
+
 def select_temp_worker(
     failed_provider: str,
     active_providers: list[str],
@@ -196,52 +368,73 @@ def select_temp_worker(
     funded_providers: list[str] | None = None,
     is_openrouter: bool = False,
     error_kind: str = "CREDIT_EXHAUSTED",
+    domain: str = "coding",
+    exclude_providers: list[str] | None = None,
+    max_tier_only: bool = True,
 ) -> dict[str, Any]:
-    """Select a funded alternate, preferring a different provider company."""
-    kind = str(error_kind or "").strip().upper()
-    if is_openrouter and kind == "CREDIT_EXHAUSTED":
+    """Choose the strongest eligible funded route outside excluded companies."""
+    def pause(reason: str) -> dict[str, Any]:
         return {
             "action": "PAUSE_WALLET_EMPTY",
             "replacement": "",
+            "replacement_model": "",
+            "replacement_tick": 0,
             "same_company": False,
-            "reason": "OpenRouter shared wallet depleted — recharge required before continuing.",
+            "reason": reason,
         }
 
+    if is_openrouter and str(error_kind or "").strip().upper() == "CREDIT_EXHAUSTED":
+        return pause("OpenRouter shared wallet depleted — recharge required before continuing.")
+
+    from palace_config import PROVIDER_MODEL_LADDER
+
+    domain_key = _provider_key(domain)
+    blocked = {
+        family
+        for provider in (failed_provider, *(exclude_providers or ()))
+        if (family := _company(provider))
+    }
+    ladder_aliases = {"google": "gemini"}
     source = funded_providers if funded_providers is not None else active_providers
-    pool = [str(item).strip() for item in (source or []) if str(item).strip()]
-    failed_key = _provider_key(failed_provider)
+    standby = {row["provider"] for row in list_failsafe_providers()}
+    best_score = (0, 0)
+    best: tuple[str, str, int] | None = None
 
-    # A depleted credential is not a healthy replacement. For other failure
-    # kinds, a separately configured instance may still be a valid retry.
-    if kind == "CREDIT_EXHAUSTED":
-        pool = [item for item in pool if _provider_key(item) != failed_key]
+    for item in source or ():
+        candidate = str(item or "").strip()
+        key = _provider_key(candidate)
+        family = _company(candidate)
+        if not key or family in blocked or key in standby:
+            continue
+        ladder_key = key if key in PROVIDER_MODEL_LADDER else ladder_aliases.get(family, family)
+        for entry in PROVIDER_MODEL_LADDER.get(ladder_key, ()):
+            tick = entry.get("tick")
+            if type(tick) is not int or not 1 <= tick <= 6 or (max_tier_only and tick != 6):
+                continue
+            model = str(entry.get("model") or "").strip()
+            if not model or _worker_model_company(model) in blocked:
+                continue
+            domains = entry.get("domains")
+            capability = domains.get(domain_key, 0) if isinstance(domains, dict) else 0
+            if type(capability) is not int or capability <= 0:
+                continue
+            score = (capability, tick)
+            if score > best_score:
+                best_score = score
+                best = (candidate, model, tick)
 
-    failed_company = _company(failed_provider)
-    cross_company = [item for item in pool if _company(item) != failed_company]
-    if cross_company:
-        picked = cross_company[0]
-        return {
-            "action": "BORROW_CROSS_COMPANY",
-            "replacement": picked,
-            "same_company": False,
-            "reason": f"Using funded provider {picked} from a different provider company.",
-        }
+    if best is None:
+        tier = "tick-6 " if max_tier_only else ""
+        return pause(f"No healthy funded cross-company {tier}model is eligible for {domain_key}.")
 
-    same_company = [item for item in pool if _company(item) == failed_company]
-    if same_company:
-        picked = same_company[0]
-        return {
-            "action": "BORROW_SAME_COMPANY_INSTANCE",
-            "replacement": picked,
-            "same_company": True,
-            "reason": f"Using another funded {failed_provider} instance.",
-        }
-
+    provider, model, tick = best
     return {
-        "action": "PAUSE_WALLET_EMPTY",
-        "replacement": "",
+        "action": "BORROW_CROSS_COMPANY",
+        "replacement": provider,
+        "replacement_model": model,
+        "replacement_tick": tick,
         "same_company": False,
-        "reason": "No funded providers remain — park job and request user recharge.",
+        "reason": f"Using {provider} ({model}, tick {tick}) for {domain_key}.",
     }
 
 
