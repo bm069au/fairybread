@@ -5,6 +5,29 @@ Download official signed builds from **[GitHub Releases](https://github.com/bm06
 
 ---
 
+## [Unreleased / v0.98c target] — 2026-12-22
+### Added
+- **Consumer-First Durable Job Recovery & Parked Work Library `Resubmit` (`parked_work_service.py`, `palace_gui.py`, `orchestrator.py`)**: Added green **`Resubmit`** button to both Summary and Full Record views, wired `retry_of_job_id` end-to-end, added `discard_in_flight()` and superseded-parent deduplication, and guaranteed end-of-turn cleanup before `return result`.
+- **Bundled `Inter v4.1` + `Cascadia Mono` Typography & Dynamic Complementary Chat Accents (`palace_theme.py`, `palace_gui.py`, `assets/fonts/`)**: Registered official SIL-OFL Inter static TTFs at startup, upgraded Markdown rendering to real nested `<ul>`/`<ol>`/`<li>` lists (`14px`, `140%` line-height), added theme-linked `derive_complementary_chat_accents()` (`>=5.5:1` WCAG contrast, neutral → ice-blue, chromatic → `+180°` rotation), and removed cluttered inline-code background boxes.
+- **Phase 1 Auto-Loaded Tool Registry (`tool_registry.py`, `idle_service.py`, `orchestrator.py`)**: Built 4-tier trust registry with separate approval store, audit log, Layer 1 drop-in scanner, central `PermissionBroker` + `M:` / `E:` path guards, and 8 ready built-in tools (`list_tools`, read-only `git_inspect`, isolated `127.0.0.1` headless `browser_preview`, `syntax_check`, `web_validate`, `media_inspect`, `read_web_file`, `search_web_files`).
+- **Redesigned 3D `fairybread.me` Front Page, Google Card & Licensing (`docs/`)**: Smoked obsidian + feathered amber horizon navbar with recessed pill rail and raised active capsule, 3D machined Product Reel bezel with subtle `±2.2°` tilt/sheen, 4-Act Live Product Reel, Architecture Telemetry Strip, 3-Way Positioning Matrix highlighting Durable Job Recovery, flying fairy logo easter egg, `SoftwareApplication` JSON-LD Schema + `1200×630` `og-card.png` + Twitter `summary_large_image`, full Licensing tab (`#pricing`: Free Dec 31 `v1.x` signup, `$29 AUD` per seat from Jan 1 2027, Corporate negotiable, Pay-What-You-Can hardship even `$1`, Offline Ed25519 keyring), updated Features list, and updated News feed.
+
+### Fixed
+- **Staging-Clobber Self-Patch (`palace_ouroboros.py`, `idle_service.py`, edition `v0196`)**: `_sync_editable_doc_files()` and `sync_source_to_sandbox()` now mirror allowlisted `docs/*.html`, `.css`, `.js`, `.json`, `.md` plus `CHANGELOG.md`; `ensure_staging_initialized()` uses `overwrite=False` so earlier staged hunks are never clobbered; and first-touch per-file refresh copies `LIVE_DIR/<rel_file>` into `STAGING_DIR/<rel_file>` before rollback snapshotting.
+- **Windows 11 Taskbar Icon, Top-Bar Alignment & Bottom Agents Chip Lock (`palace_gui.py`)**: Unified `AppUserModelID` + native Win32 `LoadImageW`/`WM_SETICON` taskbar icon loading, vertically centered `History` and `● Memory ▾` on `QMenuBar`, locked bottom `Agents:` chip widths against longest status label (`0 px` shift), and added instant `⏳ Reading <filename>…` PDF drop chips.
+- **Pause-Gate & Continuation Display (`orchestrator.py`, `palace_gui.py`)**: Honored `PAUSED — WAITING FOR USER INPUT` alongside `[NEEDS_USER_DECISION:` on autopatch turns and unified `_is_post_reboot_continuation_msg()` prefix detection across all 4 UI checks.
+
+---
+
+## [v0.98b](https://github.com/bm069au/fairybread/releases/tag/v0.98b) — 2026-12-21
+### Added
+- **5-Tier Color Scale & Dual-Gear Coding**: Visual selector pairing fast low-cost workhorses with flagship reasoning/coding models.
+- **True 1-AI Solo Bypass (`~1×` Cost)**: Direct single-AI execution without unnecessary multi-AI deliberation overhead.
+- **100%-Exhaustive Email Search**: Upgraded IMAP / Outlook / Gmail connector searches for exhaustive mailbox recall instead of shallow snippet guesses.
+- **First-Time Guides & Unified Release Polish**: Inline onboarding guidance and unified `Win_x64` release hardening.
+
+---
+
 ## [v0.98](https://github.com/bm069au/fairybread/releases/tag/v0.98) — 2026-12-20
 ### Added
 - **Unified Semantic Turn Router (`orchestrator.py`, `search_service.py`)**: Replaced brittle phrase regexes on live turns with a structured JSON semantic classifier (`fairybread_code`, `external_code`, `general_chat`, `inspect`/`propose`/`apply`, `audit_requested`, `recommended_tier`, `recommended_rounds`) with strict offline fallback and automatic multi-AI `specialist_squad` routing floors.

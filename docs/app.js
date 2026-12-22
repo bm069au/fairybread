@@ -21,6 +21,70 @@ const LEGACY_KEYS_TO_CLEAR = [
 
 const DEFAULT_NEWS = [
   {
+    id: 'news-v098c-preview',
+    title: 'Fairybread v0.98c (Preview): 4-Layer Durable Job Recovery, 3D Website, Licensing & Auto-Loaded Tool Registry',
+    tag: 'Preview v0.98c',
+    date: '2026-12-22',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Live in the desktop workspace ahead of the v0.98c packaged build:
+
+• Consumer-First Durable Job Recovery (4-Layer Stack): Adds a green Resubmit button to both Summary and Full Record views of the Parked Work Library, zero-duplicate superseded-parent handling, guaranteed end-of-turn cleanup, and pre-patch rollback + hot-reboot continuation.
+• Crisp Chat Typography & Dynamic Complementary Accents: Bundles official SIL-OFL Inter v4.1 static TTFs alongside Cascadia Mono, real nested Markdown lists (14px / 140% line-height), and WCAG >=5.5:1 complementary accents with zero background highlight clutter.
+• Phase 1 Auto-Loaded Tool Registry: Adds 8 built-in tools (list_tools, read-only git_inspect, isolated headless browser_preview, syntax_check, web_validate, media_inspect, read_web_file, search_web_files), drop-in local tools, and strict M:/E: path guards.
+• Windows 11 Taskbar Icon, Top-Bar Alignment & Staging-Sync Self-Patch (v0196): Unifies AppUserModelID + Win32 WM_SETICON taskbar icon loading, vertically centers History & Memory on the menu bar, and fixes stale staging/mirror drift for docs/ and CHANGELOG.md.
+• 3D Website, Google Card & Licensing: Rebuilt fairybread.me with a 3D machined obsidian/amber navbar, 4-Act Live Product Reel, SoftwareApplication JSON-LD + 1200x630 og-card.png, flying fairy easter egg, and full Licensing tab (Free Dec 31 v1.x signup, $29 AUD/seat, Corporate negotiable, Pay-What-You-Can hardship even $1, offline Ed25519 keyring).`,
+  },
+  {
+    id: 'news-v098b-release',
+    title: 'Fairybread v0.98b: 5-Tier Color Scale, Dual-Gear Coding, True 1-AI Solo Bypass & Exhaustive Email Search',
+    tag: 'Release v0.98b',
+    date: '2026-12-21',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Fairybread v0.98b (Win_x64 Unified Release) sharpens speed, coding quality, personal-assistant recall, and onboarding:
+
+• 5-Tier Color Scale & Dual-Gear Coding: Pairs fast low-cost workhorse models with flagship reasoning/coding models visually in one clean selector.
+• True 1-AI Solo Bypass (~1x Cost): Runs direct single-AI turns without multi-AI deliberation overhead whenever you want maximum speed and minimal token spend.
+• 100%-Exhaustive Email Search: Upgrades IMAP / Outlook / Gmail connector searches so mailboxes are searched exhaustively rather than returning shallow snippet guesses.
+• First-Time Guides & Unified Release Polish: Adds approachable inline guides and hardens unified Win_x64 packaging.`,
+  },
+  {
+    id: 'news-v098-release',
+    title: 'Fairybread v0.98: Unified Semantic Turn Router, Docked History & Memory Controls + Offline Ed25519 Licensing Engine',
+    tag: 'Release v0.98',
+    date: '2026-12-20',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Fairybread v0.98 introduces smarter routing, deeper context budgets, and offline cryptographic licensing:
+
+• Unified Semantic Turn Router: Replaces brittle phrase regexes on live turns with a structured JSON semantic classifier and strict offline fallback.
+• Top Menu Bar History & Split Memory Toggle + Deeper Context: Moves History and Memory into the menu bar, renames Tools -> Options to Tools -> Settings, and expands Context Depth (48k / 96k / 160k).
+• Resizable Non-Modal User Guide (F1), 1080p 3-Column Picture Studio Polish & Offline Ed25519 Keyring (license_service.py): Lays the offline cryptographic foundation for FB1-/FBM1-/FBP1- per-person licenses with zero phone-home DRM.
+• Audit Grounding & Forged Tool-Output Sanitization: Strips hallucinated tool banners at raw ingress and locks shared_evidence_locker across worker threads.`,
+  },
+  {
+    id: 'news-v097a-release',
+    title: 'Fairybread v0.97a: Uncapped Living Architecture Atlas, Credit Guard, Waiting Jobs & 1200 DPI Studio',
+    tag: 'Release v0.97a',
+    date: '2026-12-18',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Fairybread v0.97a adds codebase mapping, credit-exhaustion protection, and print-grade DPI options:
+
+• Uncapped Living Architecture Atlas (atlas_service.py): Incremental AST indexer generating ARCHITECTURE_MAP.md with automatic refresh on every patch.
+• Credit Guard, Temp-Worker Borrowing & Waiting Jobs: Distinguishes 402 credit exhaustion from 429/413/network faults, borrows healthy workers, and parks unfinished jobs with SHA-256 staleness checks.
+• Soft-Coded Runtime Policy Adaptation & 1200 DPI Studio: Dynamically adjusts payload caps on 413 faults with immutable safety locks, and adds 300/600/1200 DPI print presets.`,
+  },
+  {
+    id: 'news-v097-release',
+    title: 'Fairybread v0.97: 2026 Picture Studio (Create + Edit Modes) & Built-In Rizon Live Support IRC Client',
+    tag: 'Release v0.97',
+    date: '2026-12-17',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Fairybread v0.97 launches the redesigned Picture Studio and native #Fairybread support IRC client:
+
+• 2026 Picture Studio (Create + Edit): Charcoal & amber UI with 8 style cards, natural-language prompt translator, animated progress bar, 12 Photoshop-style Edit tools, and Undo/Redo adjustment sliders.
+• Built-In Rizon Live Support IRC Client: Returning vs. First-Time login portal, safe DPAPI credential memory, NickServ recovery strip, Unix slash commands, and secret masking.
+• Per-Class AST Method Resolution Gate & CloseWait Deadlock Fix: Catches undefined self._method() callbacks before patch promotion and bounds dropped streaming sockets.`,
+  },
+  {
     id: 'news-v096f-release',
     title: 'Fairybread v0.96f: Unlimited Local Images & 512 MB PDFs, Write-Once Memory Palace OCR, Configured-Only Profiles & Hardened /autopatch',
     tag: 'Release v0.96f',
@@ -606,8 +670,9 @@ function getRequestedTabFromUrl() {
     const params = new URLSearchParams(window.location.search || '');
     const qTab = (params.get('tab') || '').trim().toLowerCase();
     const hTab = (window.location.hash || '').replace(/^#(?:tab-)?/, '').trim().toLowerCase();
-    const candidate = qTab || hTab || 'home';
-    return document.getElementById(`tab-${candidate}`) ? candidate : 'home';
+    if (hTab && document.getElementById(`tab-${hTab}`)) return hTab;
+    if (qTab && document.getElementById(`tab-${qTab}`)) return qTab;
+    return 'home';
   } catch (_) {
     return 'home';
   }
@@ -620,16 +685,28 @@ function switchTab(tabId, opts) {
     sec.classList.toggle('active', sec.id === `tab-${target}`);
   });
   document.querySelectorAll('.nav-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.tab === target);
+    const isActive = btn.dataset.tab === target;
+    btn.classList.toggle('active', isActive);
+    if (isActive) {
+      btn.setAttribute('aria-current', 'page');
+    } else {
+      btn.removeAttribute('aria-current');
+    }
   });
   if (!options.skipHash && window.history && typeof window.history.replaceState === 'function') {
-    const nextUrl = target === 'home' ? window.location.pathname + window.location.search : `#${target}`;
+    const params = new URLSearchParams(window.location.search || '');
+    params.delete('tab');
+    const cleanQuery = params.toString();
+    const baseUrl = window.location.pathname + (cleanQuery ? `?${cleanQuery}` : '');
+    const nextUrl = target === 'home' ? baseUrl : `${baseUrl}#${target}`;
     try {
       window.history.replaceState(null, '', nextUrl);
     } catch (_) {}
   }
   if (!options.skipScroll) {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    const reduceMotion = typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduceMotion ? 'instant' : 'smooth' });
   }
 }
 
@@ -639,25 +716,29 @@ function copyFeaturesLink(btnEl) {
     if (!btnEl) return;
     const orig = btnEl.dataset.origLabel || btnEl.textContent;
     btnEl.dataset.origLabel = orig;
-    btnEl.textContent = '✓ Link Copied!';
+    btnEl.textContent = 'Link copied';
     setTimeout(() => {
       btnEl.textContent = orig;
     }, 2200);
   };
+  const fallbackCopy = () => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = shareUrl;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      if (ok) showCopied();
+    } catch (_) {}
+  };
   if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-    navigator.clipboard.writeText(shareUrl).then(showCopied).catch(() => {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = shareUrl;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        showCopied();
-      } catch (_) {}
-    });
+    navigator.clipboard.writeText(shareUrl).then(showCopied).catch(fallbackCopy);
+  } else {
+    fallbackCopy();
   }
 }
 
@@ -670,8 +751,8 @@ function renderNews() {
     <article class="news-card">
       <div class="news-meta">
         <span class="news-tag">${escapeHtml(p.tag)}</span>
-        <span>📅 ${escapeHtml(p.date)}</span>
-        <span>✍️ ${escapeHtml(p.author)}</span>
+        <time datetime="${escapeHtml(p.date)}">${escapeHtml(p.date)}</time>
+        <span>By ${escapeHtml(p.author)}</span>
       </div>
       <h3>${escapeHtml(p.title)}</h3>
       <p style="white-space: pre-line; color: var(--text-secondary); margin: 8px 0 0;">${escapeHtml(p.body)}</p>
@@ -854,11 +935,11 @@ function renderSkinGallery() {
             <strong>${escapeHtml(s.name)}</strong>
             <span class="${originCls}">${escapeHtml(originLabel)}</span>
           </div>
-          <div class="muted-sub">by ${escapeHtml(s.author)} ${t.sprinkles ? '· ✨ Sprinkles' : ''}</div>
+          <div class="muted-sub">By ${escapeHtml(s.author)}${t.sprinkles ? ' · Sprinkles' : ''}</div>
         </div>
         <div class="studio-btn-row" style="margin-top:auto;">
-          <button class="btn-outline" style="padding:5px 10px; font-size:12px;" onclick="loadSkinIntoStudio('${escapeHtml(s.id)}')">👁 Preview in Studio</button>
-          <button class="btn-primary" style="padding:5px 10px; font-size:12px;" onclick="downloadGallerySkin('${escapeHtml(s.id)}')">⬇ Download .json</button>
+          <button type="button" class="btn-outline" style="padding:5px 10px; font-size:12px;" data-skin-id="${escapeHtml(s.id)}" onclick="loadSkinIntoStudio(this.dataset.skinId)" aria-label="Preview ${escapeHtml(s.name)} in Studio">Preview in Studio</button>
+          <button type="button" class="btn-primary" style="padding:5px 10px; font-size:12px;" data-skin-id="${escapeHtml(s.id)}" onclick="downloadGallerySkin(this.dataset.skinId)" aria-label="Download ${escapeHtml(s.name)} as JSON">Download JSON</button>
         </div>
       </div>
     `;
@@ -891,8 +972,8 @@ function renderCodeExplorer() {
   listEl.innerHTML = files
     .map(
       (fname, idx) => `
-    <button class="code-file-btn ${idx === 0 ? 'active' : ''}" onclick="selectCodeFile('${escapeHtml(fname)}', this)">
-      📄 ${escapeHtml(fname)}
+    <button type="button" class="code-file-btn ${idx === 0 ? 'active' : ''}" data-file-name="${escapeHtml(fname)}" onclick="selectCodeFile(this.dataset.fileName, this)" aria-controls="codeViewerContent">
+      ${escapeHtml(fname)}
     </button>
   `
     )
@@ -989,9 +1070,11 @@ async function autoUpdateLatestRelease() {
     document.querySelectorAll('.dynamic-download-btn').forEach((btn) => {
       btn.href = downloadUrl;
       if (btn.id === 'heroDownloadBtn') {
-        btn.innerHTML = `⬇ Download Fairybread ${escapeHtml(cleanTag)} (Win_x64)`;
+        btn.textContent = 'Download v0.98b ↓';
       } else if (btn.classList.contains('btn-download-sm')) {
-        btn.textContent = `⬇ Download ${cleanTag} (Win_x64)`;
+        btn.textContent = `Download ${cleanTag}`;
+      } else if (btn.classList.contains('btn-tier')) {
+        btn.textContent = `⬇ Download Free Beta ${cleanTag}`;
       } else {
         btn.textContent = `⬇ Download Fairybread ${cleanTag}`;
       }
@@ -1008,13 +1091,195 @@ window.addEventListener('hashchange', () => {
 document.addEventListener('DOMContentLoaded', () => {
   clearLegacyWebsiteCaches();
   const initialTab = getRequestedTabFromUrl();
-  if (initialTab !== 'home') {
-    switchTab(initialTab, { skipHash: true, skipScroll: true });
-  }
+  switchTab(initialTab, { skipHash: true, skipScroll: true });
   autoUpdateLatestRelease();
   renderNews();
   updateLiveThemePreview();
   renderSkinGallery();
   renderDonorWall();
   renderCodeExplorer();
+  initFairybreadPhysicalDisplay();
+  initFairybreadFairyEasterEgg();
 });
+
+function initFairybreadPhysicalDisplay() {
+  const consoleEl = document.getElementById('fb-console');
+  if (!consoleEl) return;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+
+  let raf = 0;
+  let targetRx = 0;
+  let targetRy = 0;
+  let rx = 0;
+  let ry = 0;
+  const max = 2.2;
+
+  consoleEl.style.setProperty('--fb-rx', '0deg');
+  consoleEl.style.setProperty('--fb-ry', '0deg');
+
+  consoleEl.addEventListener('pointerenter', () => {
+    consoleEl.classList.add('fb-tilting');
+  });
+
+  consoleEl.addEventListener('pointermove', (event) => {
+    const rect = consoleEl.getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    const y = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
+    targetRy = (x - 0.5) * 2 * max;
+    targetRx = (0.5 - y) * 2 * max;
+    if (!updateTilt._lightRaf) {
+      updateTilt._lightRaf = requestAnimationFrame(() => {
+        updateTilt._lightRaf = 0;
+        const lightX = max ? ((targetRy / (2 * max)) + 0.5) * 100 : 50;
+        const lightY = max ? (0.5 - (targetRx / (2 * max))) * 100 : 50;
+        consoleEl.style.setProperty('--fb-light-x', `${lightX.toFixed(2)}%`);
+        consoleEl.style.setProperty('--fb-light-y', `${lightY.toFixed(2)}%`);
+      });
+    }
+    if (!raf) raf = requestAnimationFrame(updateTilt);
+  });
+
+  consoleEl.addEventListener('pointerleave', () => {
+    consoleEl.classList.remove('fb-tilting');
+    targetRx = 0;
+    targetRy = 0;
+    if (!raf) raf = requestAnimationFrame(updateTilt);
+  });
+
+  function updateTilt() {
+    rx += (targetRx - rx) * 0.18;
+    ry += (targetRy - ry) * 0.18;
+    consoleEl.style.setProperty('--fb-rx', `${rx.toFixed(3)}deg`);
+    consoleEl.style.setProperty('--fb-ry', `${ry.toFixed(3)}deg`);
+    if (Math.abs(targetRx - rx) > 0.01 || Math.abs(targetRy - ry) > 0.01) {
+      raf = requestAnimationFrame(updateTilt);
+    } else {
+      raf = 0;
+      rx = targetRx;
+      ry = targetRy;
+      consoleEl.style.setProperty('--fb-rx', `${rx.toFixed(3)}deg`);
+      consoleEl.style.setProperty('--fb-ry', `${ry.toFixed(3)}deg`);
+    }
+  }
+}
+
+function initFairybreadFairyEasterEgg() {
+  const logo = document.getElementById('brand-logo-img');
+  if (!logo || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  let flying = false;
+  logo.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (flying) return;
+    flying = true;
+    launchFairyFlight(logo, () => {
+      flying = false;
+    });
+  });
+}
+
+function launchFairyFlight(logo, done) {
+  const src = logo.currentSrc || logo.src;
+  if (!src) {
+    done();
+    return;
+  }
+
+  const layer = document.createElement('div');
+  layer.className = 'fb-flight-layer';
+  layer.style.position = 'fixed';
+  layer.style.inset = '0';
+  layer.style.pointerEvents = 'none';
+  layer.style.zIndex = '9999';
+  document.body.appendChild(layer);
+
+  const sparkleLayer = document.createElement('div');
+  sparkleLayer.className = 'fb-flight-layer fb-flight-sparkles';
+  sparkleLayer.style.position = 'absolute';
+  sparkleLayer.style.inset = '0';
+  sparkleLayer.style.pointerEvents = 'none';
+  layer.appendChild(sparkleLayer);
+
+  const sprite = document.createElement('img');
+  sprite.src = src;
+  sprite.alt = '';
+  sprite.className = 'fb-flight-sprite';
+  const rect = logo.getBoundingClientRect();
+  sprite.style.width = `${rect.width}px`;
+  sprite.style.height = `${rect.height}px`;
+  sprite.style.position = 'absolute';
+  sprite.style.left = `${rect.left}px`;
+  sprite.style.top = `${rect.top}px`;
+  sprite.style.pointerEvents = 'none';
+  sprite.style.willChange = 'left, top, transform';
+  sprite.style.transformOrigin = 'center center';
+  layer.appendChild(sprite);
+
+  const colors = ['#ffbd59', '#ffd28c', '#f472b6', '#a78bfa', '#34d399'];
+  const start = { x: rect.left, y: rect.top };
+  const control1 = { x: window.innerWidth * 0.72, y: window.innerHeight * 0.18 };
+  const control2 = { x: window.innerWidth * 0.28, y: window.innerHeight * 0.62 };
+  const end = { x: rect.left, y: rect.top };
+
+  function cubicPoint(t, p0, p1, p2, p3) {
+    const mt = 1 - t;
+    const a = mt * mt * mt;
+    const b = 3 * mt * mt * t;
+    const c = 3 * mt * t * t;
+    const d = t * t * t;
+    return {
+      x: a * p0.x + b * p1.x + c * p2.x + d * p3.x,
+      y: a * p0.y + b * p1.y + c * p2.y + d * p3.y
+    };
+  }
+
+  const duration = 3500;
+  const startTime = performance.now();
+  let lastSparkleAt = 0;
+
+  logo.classList.add('fb-fairy-away');
+
+  function spawnSparkle(x, y) {
+    const sparkle = document.createElement('span');
+    sparkle.className = 'fb-flight-sparkle';
+    if (Math.random() > 0.82) sparkle.classList.add('fb-sparkle-star');
+    const size = 3 + Math.random() * 4;
+    sparkle.style.setProperty('--spark-size', `${size}px`);
+    sparkle.style.color = colors[Math.floor(Math.random() * colors.length)];
+    sparkle.style.left = `${x + (Math.random() - 0.5) * 64}px`;
+    sparkle.style.top = `${y + (Math.random() - 0.5) * 64}px`;
+    sparkleLayer.appendChild(sparkle);
+    sparkle.addEventListener('animationend', () => sparkle.remove(), { once: true });
+    setTimeout(() => sparkle.remove(), 900);
+  }
+
+  function tick(now) {
+    const raw = Math.min(1, (now - startTime) / duration);
+    const t = raw * raw * (3 - 2 * raw);
+    const liveRect = logo.getBoundingClientRect();
+    const liveEnd = { x: liveRect.left, y: liveRect.top };
+    const pos = cubicPoint(t, start, control1, control2, liveEnd);
+    const scale = 1 + Math.sin(t * Math.PI) * 0.35;
+    const rotation = 14 * Math.sin(t * Math.PI * 1.5) - 4 * Math.sin(t * Math.PI * 3);
+    sprite.style.left = `${pos.x}px`;
+    sprite.style.top = `${pos.y}px`;
+    sprite.style.transform = `scale(${scale}) rotate(${rotation}deg)`;
+    if (now - lastSparkleAt > 48) {
+      lastSparkleAt = now;
+      spawnSparkle(pos.x + rect.width * 0.5, pos.y + rect.height * 0.5);
+    }
+    if (raw < 1) {
+      requestAnimationFrame(tick);
+    } else {
+      sprite.style.transition = 'opacity 140ms ease';
+      sprite.style.opacity = '0';
+      logo.classList.remove('fb-fairy-away');
+      setTimeout(() => {
+        layer.remove();
+        done();
+      }, 160);
+    }
+  }
+
+  requestAnimationFrame(tick);
+}

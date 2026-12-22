@@ -9,10 +9,509 @@
   <meta property="og:title" content="Fairybread.me — Multi-AI Desktop Workspace, 100% Local Memory Palace & Live Spend Control" />
   <meta property="og:description" content="Every top AI in one fast Windows app. No subscriptions. Direct BYO API keys, OpenRouter, local Ollama, Automations, 2-way MCP, 3D GPU avatars, and 100% local Memory Palace." />
   <meta property="og:url" content="https://fairybread.me/" />
-  <meta property="og:image" content="https://fairybread.me/fairybread_icon.png" />
+  <meta property="og:image" content="https://fairybread.me/og-card.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Fairybread — Multi-AI Desktop Workstation for Windows 10/11" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Fairybread.me — Multi-AI Desktop Workspace, 100% Local Memory Palace & Live Spend Control" />
+  <meta name="twitter:description" content="Orchestrate 8+ frontier AIs in parallel, keep your memory and DPAPI vault 100% local, generate 300-DPI artwork, speak hands-free, and recover broken jobs with zero loss." />
+  <meta name="twitter:image" content="https://fairybread.me/og-card.png" />
   <link rel="canonical" href="https://fairybread.me/" />
   <link rel="icon" type="image/png" href="fairybread_icon.png" />
-  <link rel="stylesheet" href="styles.css?v=0.98b" />
+  <link rel="stylesheet" href="styles.css?v=0.98c" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Fairybread",
+    "alternateName": "Fairybread.me",
+    "applicationCategory": "DeveloperApplication, ProductivityApplication",
+    "operatingSystem": "Windows 10, Windows 11",
+    "softwareVersion": "0.98b",
+    "description": "Native Windows Multi-AI desktop workstation with 8+ parallel frontier AIs, local Ollama/LM Studio, 100% local SQLite FTS5 Memory Palace, DPAPI vault, 300-DPI Picture Studio, Neural Voice with 3D avatar, durable job recovery, and offline Ed25519 licensing.",
+    "url": "https://fairybread.me/",
+    "downloadUrl": "https://github.com/bm069au/fairybread/releases/latest",
+    "image": "https://fairybread.me/og-card.png",
+    "screenshot": "https://fairybread.me/og-card.png",
+    "author": {
+      "@type": "Person",
+      "name": "Brett Martin Moore",
+      "email": "bm069au@gmail.com"
+    },
+    "offers": [
+      {
+        "@type": "Offer",
+        "name": "Public Beta & Early-Adopter Signup (Free until Dec 31, 2026)",
+        "price": "0",
+        "priceCurrency": "AUD",
+        "availability": "https://schema.org/InStock",
+        "url": "https://fairybread.me/#pricing"
+      },
+      {
+        "@type": "Offer",
+        "name": "Standard v1.0+ Per-Seat License (From Jan 1, 2027)",
+        "price": "29",
+        "priceCurrency": "AUD",
+        "availability": "https://schema.org/PreOrder",
+        "url": "https://fairybread.me/#pricing"
+      }
+    ]
+  }
+  </script>
+  <style id="fb-showcase-polish">
+    #tab-home .fb-future { min-width:0; isolation:isolate; }
+    #tab-home .fb-future *, #tab-home .fb-future *::before, #tab-home .fb-future *::after { box-sizing:border-box; }
+    #tab-home .fb-copy, #tab-home .fb-console { min-width:0; }
+    #tab-home .fb-stage canvas { display:block; width:100%; height:auto; aspect-ratio:16/9; }
+    #tab-home .fb-future button:focus-visible, #tab-home .fb-future a:focus-visible, #tab-home .fb-future input:focus-visible { outline:2px solid #ffd28c; outline-offset:4px; }
+    #tab-home .fb-future button:disabled { opacity:.65; cursor:wait; }
+    #tab-home .fb-future [hidden] { display:none !important; }
+    .fb-showcase-v3 { --gold:#ffbd59; --accent:#ffbd59; position:relative; display:grid; grid-template-columns:minmax(0,.95fr) minmax(0,1.05fr); align-items:center; gap:clamp(24px,4vw,70px); padding:clamp(44px,6vw,96px) clamp(20px,3.5vw,58px); margin:0 0 42px; border:1px solid #ffffff12; border-radius:28px; overflow:hidden; background:radial-gradient(ellipse at 80% 38%,#c77c2320,transparent 52%),radial-gradient(ellipse at 10% 95%,#626fff17,transparent 48%),#0a0b10; color:#f6f6fa; font-family:Inter,"Segoe UI",sans-serif; }
+    .fb-showcase-v3::before { content:""; position:absolute; inset:0; pointer-events:none; z-index:-1; background-image:linear-gradient(#ffffff04 1px,transparent 1px),linear-gradient(90deg,#ffffff04 1px,transparent 1px); background-size:48px 48px; mask-image:linear-gradient(110deg,transparent,#000); }
+    .fb-showcase-v3 .fb-eyebrow { display:flex; align-items:center; gap:10px; color:#e6c79d; font-size:11px; font-weight:700; letter-spacing:.16em; text-transform:uppercase; }
+    .fb-showcase-v3 .fb-eyebrow::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--gold); box-shadow:0 0 16px #ffbd59; }
+    .fb-showcase-v3 .fb-copy h1 { margin:24px 0 20px; font-size:clamp(36px,4.6vw,76px); line-height:1.04; font-weight:780; letter-spacing:-.055em; color:#fafafd; }
+    .fb-showcase-v3 .fb-copy h1 span { display:block; }
+    .fb-showcase-v3 .fb-copy h1 span:last-child { color:var(--gold); }
+    .fb-showcase-v3 .fb-intro { max-width:480px; font-size:clamp(15px,1.25vw,18px); line-height:1.7; color:#b3b5c2; margin:0 0 28px; }
+    .fb-showcase-v3 .fb-actions, .fb-showcase-v3 .fb-row, .fb-showcase-v3 .fb-output, .fb-showcase-v3 .fb-theme-row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+    .fb-showcase-v3 button, .fb-showcase-v3 a { font:inherit; font-size:13px; font-weight:650; cursor:pointer; text-decoration:none; transition:background .2s ease,transform .2s ease,border-color .2s ease; }
+    .fb-showcase-v3 button { border:1px solid #ffffff30; border-radius:10px; padding:11px 16px; background:#ffffff08; color:#e9eaf0; }
+    .fb-showcase-v3 .fb-actions #heroDownloadBtn, .fb-showcase-v3 .fb-render { display:inline-flex; align-items:center; justify-content:center; min-height:46px; padding:12px 19px; border:0; border-radius:11px; color:#211504; background:var(--gold); box-shadow:0 8px 30px #ffbd5920; }
+    .fb-showcase-v3 .fb-actions button { min-height:46px; }
+    .fb-showcase-v3 .fb-actions a:hover, .fb-showcase-v3 .fb-actions button:hover, .fb-showcase-v3 .fb-render:hover { transform:translateY(-2px); }
+    .fb-showcase-v3 .fb-note { margin:18px 0 0; color:#a2a5b3; font-size:12px; line-height:1.6; }
+    .fb-showcase-v3 .fb-console { border-radius:22px; overflow:hidden; border:1px solid #ffffff26; background:linear-gradient(145deg,#202229,#0e0f15 72%); box-shadow:0 38px 80px #0009,0 0 85px #ffad3512,inset 0 1px #ffffff0c; }
+    .fb-showcase-v3 .fb-windowbar, .fb-showcase-v3 .fb-windowbar strong, .fb-showcase-v3 .fb-tutorial-foot { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+    .fb-showcase-v3 .fb-windowbar { padding:15px 18px; border-bottom:1px solid #ffffff15; font-size:13px; }
+    .fb-showcase-v3 .fb-windowbar img { width:24px; height:24px; border-radius:7px; }
+    .fb-showcase-v3 .fb-demo-label { font-size:10px; letter-spacing:.13em; text-transform:uppercase; color:#a6a9b7; }
+    .fb-showcase-v3 .fb-modes { display:flex; gap:5px; flex-wrap:wrap; padding:14px 16px; }
+    .fb-showcase-v3 .fb-modes button { border:0; border-radius:999px; background:transparent; color:#bfc1cc; padding:9px 13px; font-size:12px; }
+    .fb-showcase-v3 .fb-modes button[aria-pressed="true"] { background:var(--gold); color:#211504; }
+    .fb-showcase-v3 .fb-stage { margin:0 16px; overflow:hidden; border-radius:14px; border:1px solid #ffffff24; background:#090b14; }
+    .fb-showcase-v3 .fb-panel { padding:18px; }
+    .fb-showcase-v3 .fb-row, .fb-showcase-v3 .fb-output, .fb-showcase-v3 .fb-theme-row { justify-content:space-between; }
+    .fb-showcase-v3 .fb-prompt { flex:1 1 165px; margin:0; font-size:14px; line-height:1.5; color:#e5e6ed; }
+    .fb-showcase-v3 .fb-panel small { display:block; color:#a6a9b8; font-size:10px; text-transform:uppercase; letter-spacing:.12em; margin:0 0 6px; }
+    .fb-showcase-v3 .fb-output { margin-top:14px; font-size:11px; line-height:1.6; color:#a9acba; }
+    .fb-showcase-v3 .fb-theme-row p { margin:6px 0; font-size:13px; color:#b1b4c3; }
+    .fb-showcase-v3 .fb-swatches { display:grid; grid-template-columns:repeat(3,34px); grid-template-rows:repeat(3,34px); gap:10px; padding:5px; }
+    .fb-showcase-v3 .fb-swatches button { width:34px; height:34px; border-radius:9px; padding:0; background:var(--swatch); border:1px solid #ffffff50; }
+    .fb-showcase-v3 .fb-swatches button[aria-pressed="true"] { outline:2px solid white; outline-offset:3px; }
+    .fb-showcase-v3 .fb-panel input[type="range"] { display:block; width:100%; margin:16px 0 8px; height:24px; cursor:pointer; accent-color:var(--gold); }
+    .fb-showcase-v3 .fb-tutorial-foot { font-size:12px; color:#babdcb; }
+    .fb-showcase-v3 .fb-tutorial-foot button { padding:8px 15px; }
+    @media(max-width:960px) {
+      #tab-home .fb-future { grid-template-columns:minmax(0,1fr); }
+      #tab-home .fb-copy h1 { font-size:clamp(34px,8vw,64px); }
+      #tab-home .fb-copy h1 span { white-space:normal; }
+      .fb-showcase-v3 .fb-console { width:100%; max-width:720px; justify-self:center; }
+    }
+    @media(max-width:600px) {
+      #tab-home .fb-future { padding:34px 15px; border-radius:18px; }
+      #tab-home .fb-actions { flex-direction:column; align-items:stretch; }
+      #tab-home .fb-actions a, #tab-home .fb-actions button { width:100%; }
+      #tab-home .fb-modes { padding:12px 9px; gap:3px; }
+      #tab-home .fb-modes button { padding:9px 10px; font-size:11px; }
+      #tab-home .fb-stage { margin-inline:10px; }
+      #tab-home .fb-panel { padding:14px; }
+      #tab-home .fb-windowbar { padding:12px; }
+      #tab-home .fb-demo-label { letter-spacing:.06em; font-size:9px; }
+    }
+    @media(prefers-reduced-motion:reduce) {
+      #tab-home .fb-future * { animation:none !important; transition:none !important; scroll-behavior:auto !important; }
+      #tab-home .fb-future button:hover, #tab-home .fb-future a:hover { transform:none !important; }
+    }
+  </style>
+  <script id="fb-showcase-bootstrap">
+    document.addEventListener("DOMContentLoaded", function initializeFairybreadShowcase() {
+      const home = document.getElementById("tab-home");
+      if (!home || home.querySelector(".fb-future")) return;
+      const legacy = home.querySelector(".hero-card");
+      if (!legacy) return;
+      const originalDownload = legacy.querySelector("#heroDownloadBtn");
+      const hero = document.createElement("section");
+      hero.className = "fb-future fb-showcase-v3";
+      hero.setAttribute("aria-labelledby", "fb-showcase-title");
+      hero.innerHTML = `
+        <div class="fb-copy">
+          <div class="fb-eyebrow">Fairybread · Windows desktop</div>
+          <h1 id="fb-showcase-title"><span>Every AI.</span><span>One workspace.</span></h1>
+          <p class="fb-intro">Chat across models, create images and automate your work. Bring your own API keys or run local AI. Your Memory Palace stays on your computer.</p>
+          <div class="fb-actions">
+            <a id="heroDownloadBtn" class="dynamic-download-btn" href="https://github.com/bm069au/fairybread/releases/latest">Download free beta</a>
+            <button type="button" data-open-tutorial>Explore the demo →</button>
+          </div>
+          <p class="fb-note">Windows x64 · Free public beta · No monthly Fairybread subscription</p>
+        </div>
+        <div class="fb-console">
+          <div class="fb-windowbar">
+            <strong><img src="fairybread_icon.png" alt="" width="24" height="24" /> Fairybread</strong>
+            <span class="fb-demo-label">Interactive demo</span>
+          </div>
+          <div class="fb-modes" role="group" aria-label="Demo mode">
+            <button type="button" data-mode="studio" aria-pressed="true" aria-controls="fb-v3-studio">Picture Studio</button>
+            <button type="button" data-mode="themes" aria-pressed="false" aria-controls="fb-v3-themes">Themes</button>
+            <button type="button" data-mode="tutorial" aria-pressed="false" aria-controls="fb-v3-tutorial">Tutorial</button>
+          </div>
+          <div class="fb-stage">
+            <canvas width="1280" height="720" role="img" aria-label="Procedural artwork of a luminous sun above a layered mountain landscape">Interactive landscape preview</canvas>
+          </div>
+          <div class="fb-panel" id="fb-v3-studio" data-panel="studio">
+            <div class="fb-row">
+              <p class="fb-prompt"><small>Landscape preset</small>A luminous sun above misty mountain peaks</p>
+              <button type="button" class="fb-render">Generate 4K ↓</button>
+            </div>
+            <div class="fb-output">
+              <span>3840 × 2160 · PNG</span>
+              <span role="status" aria-live="polite" data-export-status>Browser-rendered demo</span>
+            </div>
+          </div>
+          <div class="fb-panel" id="fb-v3-themes" data-panel="themes" hidden>
+            <div class="fb-theme-row">
+              <div><small>Colour palette</small><strong data-theme-name>Solar Amber</strong><p>Choose a colour to repaint the scene.</p></div>
+              <div class="fb-swatches" role="group" aria-label="Landscape colour palettes"></div>
+            </div>
+          </div>
+          <div class="fb-panel" id="fb-v3-tutorial" data-panel="tutorial" hidden>
+            <small>Interactive walkthrough</small>
+            <strong data-tutorial-step>01 · Preview the landscape</strong>
+            <input type="range" min="0" max="30" step="0.1" value="0" aria-label="Tutorial playhead" />
+            <div class="fb-tutorial-foot">
+              <button type="button" data-play>▶ Play</button>
+              <span data-clock>0:00 / 0:30</span>
+            </div>
+          </div>
+        </div>`;
+      const download = hero.querySelector("#heroDownloadBtn");
+      if (originalDownload) {
+        download.href = originalDownload.href;
+        download.textContent = originalDownload.textContent.trim();
+      }
+      const canvas = hero.querySelector("canvas");
+      const context = canvas.getContext("2d");
+      if (!context) return;
+      const palettes = [
+        ["Solar Amber","#ffbd59","#ff7043"],
+        ["Arctic Blue","#64d9ff","#4160ff"],
+        ["Orchid","#c69cff","#773bed"],
+        ["Rose Quartz","#ff9bc5","#e33f78"],
+        ["Emerald","#5ce5b7","#078d8b"],
+        ["Electric Cyan","#59f6ee","#007dc5"],
+        ["Copper","#ff9870","#b74026"],
+        ["Moonlight","#dce4ff","#6575ad"],
+        ["Lime Horizon","#c5ef70","#429f58"]
+      ];
+      let paletteIndex = 0;
+      let activeMode = "studio";
+      let progress = 0;
+      let frame = 0;
+      let previousTime = 0;
+      const play = hero.querySelector("[data-play]");
+      const range = hero.querySelector('input[type="range"]');
+      const clock = hero.querySelector("[data-clock]");
+      const step = hero.querySelector("[data-tutorial-step]");
+      const modeButtons = Array.from(hero.querySelectorAll("[data-mode]"));
+      const swatchGroup = hero.querySelector(".fb-swatches");
+      const renderButton = hero.querySelector(".fb-render");
+      const exportStatus = hero.querySelector("[data-export-status]");
+
+      function drawLandscape(ctx, width, height, position) {
+        const palette = palettes[paletteIndex];
+        const light = palette[1];
+        const deep = palette[2];
+        const sunX = 790 + Math.sin(position * Math.PI) * 60;
+        const sunY = 325 - position * 110;
+        ctx.save();
+        ctx.setTransform(width / 1280, 0, 0, height / 720, 0, 0);
+        const sky = ctx.createLinearGradient(0, 0, 0, 720);
+        sky.addColorStop(0, "#070b1c");
+        sky.addColorStop(.42, "#202441");
+        sky.addColorStop(.72, deep);
+        sky.addColorStop(1, "#12172a");
+        ctx.fillStyle = sky;
+        ctx.fillRect(0, 0, 1280, 720);
+        let seed = 42137;
+        function random() {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          return seed / 4294967296;
+        }
+        for (let i = 0; i < 290; i += 1) {
+          const x = random() * 1280;
+          const y = random() * 380;
+          const size = .45 + random() * 1.4;
+          ctx.globalAlpha = (.2 + random() * .75) * (1 - y / 430);
+          ctx.fillStyle = "#e8efff";
+          ctx.beginPath();
+          ctx.arc(x, y, size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        const glow = ctx.createRadialGradient(sunX, sunY, 50, sunX, sunY, 440);
+        glow.addColorStop(0, light + "dd");
+        glow.addColorStop(.32, deep + "80");
+        glow.addColorStop(1, deep + "00");
+        ctx.fillStyle = glow;
+        ctx.fillRect(0, 0, 1280, 720);
+        const sun = ctx.createLinearGradient(0, sunY - 112, 0, sunY + 112);
+        sun.addColorStop(0, "#fff8dc");
+        sun.addColorStop(1, light);
+        ctx.fillStyle = sun;
+        ctx.beginPath();
+        ctx.arc(sunX, sunY, 112, 0, Math.PI * 2);
+        ctx.fill();
+        const layers = ["#45405a","#36364f","#272b46","#1b2036","#11182b","#090f20"];
+        layers.forEach(function drawRidge(colour, layer) {
+          const base = 330 + layer * 63;
+          const amplitude = 78 - layer * 4;
+          const phase = layer * 1.72 + position * .32 * (layer + 1);
+          ctx.beginPath();
+          ctx.moveTo(-10, 730);
+          for (let x = -10; x <= 1290; x += 5) {
+            const terrain = Math.sin(x * .008 + phase) * .54
+              + Math.cos(x * .017 + phase * 1.7) * .24
+              + Math.sin(x * .034 - phase) * .12
+              + Math.cos(x * .067 + phase) * .055
+              + (random() - .5) * .06;
+            const valley = 55 * Math.exp(-Math.pow((x - sunX) / 220, 2));
+            ctx.lineTo(x, base + terrain * amplitude + valley);
+          }
+          ctx.lineTo(1290, 730);
+          ctx.closePath();
+          const ridge = ctx.createLinearGradient(0, base - 75, 0, base + 125);
+          ridge.addColorStop(0, colour);
+          ridge.addColorStop(1, layer === 5 ? "#060b18" : "#151b31");
+          ctx.fillStyle = ridge;
+          ctx.fill();
+          ctx.strokeStyle = light + (layer < 3 ? "55" : "22");
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          if (layer < 4) {
+            const mist = ctx.createLinearGradient(0, base, 0, base + 125);
+            mist.addColorStop(0, light + "00");
+            mist.addColorStop(.55, light + "20");
+            mist.addColorStop(1, light + "00");
+            ctx.fillStyle = mist;
+            ctx.fillRect(0, base, 1280, 125);
+          }
+        });
+        const vignette = ctx.createRadialGradient(640, 350, 260, 640, 350, 790);
+        vignette.addColorStop(0, "#00000000");
+        vignette.addColorStop(1, "#02040d99");
+        ctx.fillStyle = vignette;
+        ctx.fillRect(0, 0, 1280, 720);
+        ctx.restore();
+      }
+
+      function repaint() {
+        drawLandscape(context, canvas.width, canvas.height, progress / 30);
+      }
+
+      function pauseTutorial() {
+        if (frame) cancelAnimationFrame(frame);
+        frame = 0;
+        previousTime = 0;
+        play.textContent = progress >= 30 ? "↻ Replay" : "▶ Play";
+      }
+
+      function updateTutorial() {
+        range.value = String(progress);
+        const seconds = Math.floor(progress);
+        clock.textContent = "0:" + String(seconds).padStart(2, "0") + " / 0:30";
+        const chapters = [
+          "01 · Preview the landscape",
+          "02 · Open Themes to change the palette",
+          "03 · Scrub to adjust the sun and mountain layers",
+          "04 · Return to Picture Studio to export 4K"
+        ];
+        step.textContent = chapters[Math.min(3, Math.floor(progress / 7.5))];
+        range.setAttribute("aria-valuetext", seconds + " seconds of 30. " + step.textContent);
+        repaint();
+      }
+
+      function animateTutorial(timestamp) {
+        if (activeMode !== "tutorial" || !hero.isConnected) {
+          pauseTutorial();
+          return;
+        }
+        if (previousTime) progress = Math.min(30, progress + (timestamp - previousTime) / 1000);
+        previousTime = timestamp;
+        updateTutorial();
+        if (progress >= 30) {
+          pauseTutorial();
+          return;
+        }
+        frame = requestAnimationFrame(animateTutorial);
+      }
+
+      function selectMode(mode) {
+        if (mode !== "tutorial") pauseTutorial();
+        activeMode = mode;
+        modeButtons.forEach(function updateMode(button) {
+          button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+        });
+        hero.querySelectorAll("[data-panel]").forEach(function updatePanel(panel) {
+          panel.hidden = panel.dataset.panel !== mode;
+        });
+      }
+
+      palettes.forEach(function createSwatch(palette, index) {
+        const swatch = document.createElement("button");
+        swatch.type = "button";
+        swatch.title = palette[0];
+        swatch.setAttribute("aria-label", palette[0]);
+        swatch.setAttribute("aria-pressed", String(index === paletteIndex));
+        swatch.style.setProperty("--swatch", "linear-gradient(135deg," + palette[1] + "," + palette[2] + ")");
+        swatch.addEventListener("click", function choosePalette() {
+          paletteIndex = index;
+          Array.from(swatchGroup.children).forEach(function markSelection(button, position) {
+            button.setAttribute("aria-pressed", String(position === index));
+          });
+          hero.querySelector("[data-theme-name]").textContent = palette[0];
+          hero.style.setProperty("--accent", palette[1]);
+          exportStatus.textContent = palette[0] + " · Ready to render";
+          repaint();
+        });
+        swatchGroup.appendChild(swatch);
+      });
+
+      modeButtons.forEach(function bindMode(button) {
+        button.addEventListener("click", function activateMode() {
+          selectMode(button.dataset.mode);
+        });
+      });
+      hero.querySelector("[data-open-tutorial]").addEventListener("click", function openTutorial() {
+        selectMode("tutorial");
+        range.focus({preventScroll:true});
+        hero.querySelector(".fb-console").scrollIntoView({
+          behavior:window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+          block:"nearest"
+        });
+      });
+      play.addEventListener("click", function toggleTutorial() {
+        if (frame) {
+          pauseTutorial();
+          return;
+        }
+        if (progress >= 30) progress = 0;
+        previousTime = 0;
+        play.textContent = "Ⅱ Pause";
+        frame = requestAnimationFrame(animateTutorial);
+      });
+      range.addEventListener("input", function scrubTutorial() {
+        progress = Number(range.value);
+        pauseTutorial();
+        updateTutorial();
+      });
+      document.addEventListener("visibilitychange", function suspendTutorial() {
+        if (document.hidden) pauseTutorial();
+      });
+
+      renderButton.addEventListener("click", function exportLandscape() {
+        if (renderButton.disabled) return;
+        renderButton.disabled = true;
+        renderButton.textContent = "Rendering…";
+        exportStatus.textContent = "Preparing 3840 × 2160 PNG…";
+        const output = document.createElement("canvas");
+        function finishExport(message) {
+          output.width = 1;
+          output.height = 1;
+          renderButton.disabled = false;
+          renderButton.textContent = "Generate 4K ↓";
+          exportStatus.textContent = message;
+        }
+        try {
+          output.width = 3840;
+          output.height = 2160;
+          const outputContext = output.getContext("2d");
+          if (!outputContext || typeof output.toBlob !== "function") {
+            finishExport("4K export is unavailable in this browser.");
+            return;
+          }
+          const filename = "Fairybread-" + palettes[paletteIndex][0].replace(/\s+/g, "-") + "-4K.png";
+          drawLandscape(outputContext, output.width, output.height, progress / 30);
+          output.toBlob(function savePng(blob) {
+            if (!blob) {
+              finishExport("Could not encode the PNG. Please retry.");
+              return;
+            }
+            let url;
+            try {
+              url = URL.createObjectURL(blob);
+              const link = document.createElement("a");
+              link.href = url;
+              link.download = filename;
+              document.body.appendChild(link);
+              try {
+                link.click();
+              } finally {
+                link.remove();
+              }
+              finishExport("4K PNG ready · Download requested");
+            } catch (error) {
+              finishExport("Download failed. Check browser permissions.");
+            } finally {
+              if (url) setTimeout(function releaseDownload() {
+                URL.revokeObjectURL(url);
+              }, 60000);
+            }
+          }, "image/png");
+        } catch (error) {
+          finishExport("Unable to render 4K. Please retry.");
+        }
+      });
+      updateTutorial();
+      selectMode("studio");
+      legacy.replaceWith(hero);
+    });
+  </script>
+  <style>
+    .fb-future { --gold:#ffbd59; position:relative; display:grid; grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr); gap:clamp(28px,5vw,72px); align-items:center; padding:clamp(48px,6vw,96px) clamp(18px,3vw,48px); margin-bottom:40px; border-bottom:1px solid rgba(255,255,255,.08); background:radial-gradient(1200px 600px at 78% 40%, rgba(255,179,87,.09), transparent 56%), radial-gradient(900px 500px at 8% 88%, rgba(116,132,255,.07), transparent 52%); overflow:hidden; }
+    .fb-eyebrow { display:flex; align-items:center; gap:9px; color:#e5c9a3; font-size:11px; font-weight:700; letter-spacing:.17em; text-transform:uppercase; }
+    .fb-eyebrow::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--gold); box-shadow:0 0 18px rgba(255,176,57,.9); }
+    .fb-copy h1 { margin:22px 0 18px; font-size:clamp(34px,5vw,84px); line-height:.99; font-weight:780; letter-spacing:-.055em; color:#fbfbfc; }
+    .fb-copy h1 span { display:block; white-space:nowrap; }
+    .fb-copy h1 span:last-child { color:var(--gold); }
+    .fb-intro { max-width:480px; margin:0 0 26px; font-size:clamp(15px,1.35vw,18px); line-height:1.65; color:#a8abb6; }
+    .fb-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
+    .fb-actions a, .fb-actions button, .fb-render, .fb-save { display:inline-flex; align-items:center; justify-content:center; min-height:46px; padding:11px 19px; border-radius:11px; font:inherit; font-size:13.5px; font-weight:650; cursor:pointer; text-decoration:none; transition:transform .18s ease, background .18s ease; }
+    .fb-actions #heroDownloadBtn, .fb-render { background:var(--gold); color:#211304; box-shadow:0 10px 30px rgba(255,176,57,.18); }
+    .fb-actions .fb-ghost, .fb-actions button:not(#heroDownloadBtn), .fb-save { background:linear-gradient(180deg,#25262c,#17181e); color:#e6e7ec; border:1px solid rgba(255,255,255,.18); box-shadow:inset 0 1px 0 rgba(255,255,255,.055); }
+    .fb-actions a:hover, .fb-actions button:hover, .fb-render:hover, .fb-save:hover { transform:translateY(-2px); }
+    .fb-future a:focus-visible, .fb-future button:focus-visible { outline:2px solid #ffd28c; outline-offset:3px; }
+    .fb-note { margin-top:18px; color:#90939e; font-size:12px; }
+    .fb-console { border-radius:22px; border:1px solid rgba(255,255,255,.16); background:linear-gradient(145deg,#1e2026,#0c0d12 66%); box-shadow:0 45px 100px rgba(0,0,0,.6), 0 0 90px rgba(228,147,41,.09), inset 0 1px 0 rgba(255,255,255,.08); overflow:hidden; }
+    .fb-windowbar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:15px 18px; border-bottom:1px solid rgba(255,255,255,.1); font-size:13px; color:#dfe0e6; }
+    .fb-windowbar strong { display:flex; gap:8px; align-items:center; }
+    .fb-windowbar img { width:24px; height:24px; border-radius:7px; }
+    .fb-demo-label { color:#9fa1ad; font-size:10px; letter-spacing:.12em; text-transform:uppercase; }
+    .fb-modes { display:flex; flex-wrap:wrap; gap:5px; padding:14px 16px; }
+    .fb-modes button { padding:9px 14px; border:0; border-radius:999px; background:transparent; color:#b5b7c2; cursor:pointer; font:inherit; font-size:12.5px; font-weight:600; }
+    .fb-modes button[aria-pressed="true"] { background:var(--gold); color:#1d1305; }
+    .fb-stage { margin:0 16px 14px; border-radius:14px; border:1px solid rgba(255,255,255,.16); overflow:hidden; background:#080a11; }
+    .fb-stage canvas { width:100%; aspect-ratio:16/9; display:block; }
+    .fb-panel { padding:16px 18px 18px; }
+    .fb-panel[hidden] { display:none !important; }
+    .fb-row { display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; }
+    .fb-prompt { flex:1 1 180px; margin:0; color:#e6e7ec; font-size:14px; line-height:1.55; }
+    .fb-prompt small, .fb-panel small { display:block; font-size:10px; color:#a0a2ad; letter-spacing:.1em; text-transform:uppercase; margin-bottom:6px; }
+    .fb-output { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin-top:14px; }
+    .fb-output span { font-size:11px; color:#a0a2ad; }
+    .fb-save { min-height:35px; font-size:12px; padding:6px 12px; }
+    .fb-theme-row { display:flex; align-items:center; justify-content:space-between; gap:22px; flex-wrap:wrap; }
+    .fb-theme-row p { margin:6px 0 12px; color:#a0a2ad; font-size:13px; }
+    .fb-swatches { display:grid; grid-template-columns:repeat(3,34px); grid-template-rows:repeat(3,34px); gap:10px; padding:5px; }
+    .fb-swatches button { width:34px; height:34px; padding:0; border:1px solid rgba(255,255,255,.3); border-radius:9px; cursor:pointer; background:var(--swatch); }
+    .fb-swatches button[aria-pressed="true"] { outline:2px solid #f8f8fc; outline-offset:3px; }
+    .fb-panel input[type="range"] { display:block; width:100%; margin:16px 0 8px; height:24px; cursor:pointer; accent-color:var(--gold); }
+    .fb-tutorial-foot { display:flex; justify-content:space-between; align-items:center; color:#a0a2ad; font-size:11px; }
+    .fb-tutorial-foot button { border:1px solid rgba(255,255,255,.24); padding:7px 13px; border-radius:8px; background:rgba(255,255,255,.06); color:#f4f4f6; cursor:pointer; }
+    @media (max-width:960px) { .fb-future{grid-template-columns:1fr;} .fb-copy h1{font-size:clamp(32px,8vw,64px);} .fb-copy h1 span{white-space:normal;} }
+    @media (max-width:600px) { .fb-actions{flex-direction:column; align-items:stretch;} .fb-actions a,.fb-actions button{width:100%;} .fb-stage{margin-inline:10px;} .fb-panel{padding:14px;} }
+    @media (prefers-reduced-motion: reduce) { .fb-future *{transition:none !important; animation:none !important;} .fb-actions a:hover,.fb-actions button:hover,.fb-render:hover,.fb-save:hover{transform:none;} }
+  </style>
 </head>
 <body>
   <!-- Top Sprinkles Accent Bar -->
@@ -22,7 +521,7 @@
   <header class="site-header">
     <div class="header-inner">
       <div class="brand" onclick="switchTab('home')">
-        <img src="fairybread_icon.png" alt="Fairybread Logo" class="brand-logo-img" />
+        <img src="fairybread_icon.png" alt="Fairybread Logo" class="brand-logo-img" id="brand-logo-img" />
         <div>
           <span class="brand-name">Fairybread<span class="brand-domain">.me</span></span>
           <span class="brand-tag dynamic-version-tag">v0.98b</span>
@@ -30,15 +529,15 @@
       </div>
 
       <nav class="main-nav" id="mainNav">
-        <button class="nav-btn active" data-tab="home" onclick="switchTab('home')">🏠 Home</button>
-        <button class="nav-btn" data-tab="features" onclick="switchTab('features')">✨ Features</button>
-        <button class="nav-btn" data-tab="guide" onclick="switchTab('guide')">📖 Help &amp; Guide</button>
-        <button class="nav-btn" data-tab="news" onclick="switchTab('news')">📰 News</button>
-        <button class="nav-btn" data-tab="themes" onclick="switchTab('themes')">🎨 Color Themes</button>
-        <button class="nav-btn" data-tab="beta" onclick="switchTab('beta')">🚀 Free Beta &amp; License</button>
-        <button class="nav-btn" data-tab="code" onclick="switchTab('code')">🔍 View Code</button>
-        <button class="nav-btn" data-tab="about" onclick="switchTab('about')">👤 About Brett</button>
-        <a class="nav-btn forum-link-btn" href="https://github.com/bm069au/fairybread/discussions" target="_blank" rel="noopener">💬 Community Forums ↗</a>
+        <button class="nav-btn active" data-tab="home" onclick="switchTab('home')">Home</button>
+        <button class="nav-btn" data-tab="features" onclick="switchTab('features')">Features</button>
+        <button class="nav-btn" data-tab="guide" onclick="switchTab('guide')">Guide</button>
+        <button class="nav-btn" data-tab="news" onclick="switchTab('news')">News</button>
+        <button class="nav-btn" data-tab="themes" onclick="switchTab('themes')">Themes</button>
+        <button class="nav-btn" data-tab="beta" onclick="switchTab('beta')">Licensing</button>
+        <button class="nav-btn" data-tab="code" onclick="switchTab('code')">Source</button>
+        <button class="nav-btn" data-tab="about" onclick="switchTab('about')">About Brett</button>
+        <a class="nav-btn forum-link-btn" href="https://github.com/bm069au/fairybread/discussions" target="_blank" rel="noopener">Community ↗</a>
       </nav>
 
       <div class="header-actions">
@@ -50,66 +549,543 @@
   <main class="site-main">
     <!-- ================= TAB: HOME ================= -->
     <section id="tab-home" class="tab-section active">
-      <div class="hero-card">
-        <div class="hero-left">
-          <div class="pill-badge">🚀 Free Public Beta · Direct BYO API Keys · GPT-6.3 Astra &amp; Gemini 4 · Local Ollama · 100% Local Memory</div>
-          <h1>Every Top AI in One Fast Windows App.<br /><span class="gradient-text">Free Public Beta. Zero Monthly AI Subscriptions. 100% Local Memory.</span></h1>
-          <p class="hero-lead">
-            <strong>Fairybread</strong> replaces multiple $20–$30/month AI subscriptions with one native Windows workspace that <strong>you</strong> control. Bring your own direct keys (<strong>OpenAI GPT-6.3 Astra, Google Gemini 4, DeepSeek V4 Pro, Grok, Mistral, Qwen, Cohere, Cerebras, Groq</strong>) with zero markup, run <strong>free tiers or 100% offline local AI (Ollama / ComfyUI)</strong>, or plug in an <strong>optional OpenRouter key</strong>. Free during Public Beta — transitioning at v1.0 to a <strong>very affordable license fee (to be decided)</strong>, still with zero monthly subscriptions.
-          </p>
-          <div class="hero-cta-row">
-            <a class="btn-primary-lg dynamic-download-btn" id="heroDownloadBtn" href="https://github.com/bm069au/fairybread/releases/latest/download/Fairybread_v0.98b_Win_x64_Setup.exe">
-              ⬇ Download Free Beta v0.98 (Win_x64)
-            </a>
-            <button class="btn-secondary-lg" onclick="switchTab('beta')">🚀 Beta &amp; Upcoming License</button>
-            <a class="btn-outline-lg" href="https://github.com/bm069au/fairybread/discussions" target="_blank" rel="noopener">💬 GitHub Forums ↗</a>
+      <section class="fb-future" id="fb-future" aria-labelledby="fb-future-title">
+        <div class="fb-copy">
+          <div class="fb-eyebrow">Fairybread v0.98b · Free Public Beta · Windows 10/11 · Linux Next</div>
+          <h1 id="fb-future-title"><span>All your AI.</span><span>One workstation.</span></h1>
+          <p class="fb-intro">Orchestrate 8+ frontier AIs in parallel, keep your memory and DPAPI vault 100% local, generate 300-DPI artwork, speak hands-free, and track every fraction of a cent live.</p>
+          <div class="fb-actions">
+            <a class="fb-dl dynamic-download-btn" id="heroDownloadBtn" href="https://github.com/bm069au/fairybread/releases/download/v0.98b/Fairybread_v0.98b_Win_x64_Setup.exe">Download v0.98b ↓</a>
+            <button class="fb-ghost" type="button" onclick="switchTab('features')">Explore features →</button>
+            <a class="fb-ghost" href="verify.html">Verify Ed25519 →</a>
           </div>
-          <div class="hero-meta">
-            <span>✔ Free Public Beta (Win 10/11 x64)</span>
-            <span>✔ GPT-6.3 Astra · Gemini 4 · DeepSeek V4 · Ollama</span>
-            <span>✔ Sunburst &amp; Nano Banana 3 Image Studio</span>
-            <span>✔ Live Voice + 3D Avatar + 8-Hr Audio Transcribe</span>
+          <div class="fb-hero-pills" aria-label="Core specs">
+            <span>132,614 Lines Native Python</span>
+            <span>Zero Subscriptions</span>
+            <span>100% Local DPAPI Vault</span>
+            <span>8+ Providers + Local Ollama</span>
           </div>
         </div>
 
-        <div class="hero-right">
-          <div class="fairy-hero-banner">
-            <img src="fairybread_icon.png" alt="Fairybread Emblem" class="hero-fairy-img" />
-            <div>
-              <strong>🧚 Official Fairybread Desktop Workspace</strong>
-              <div class="muted-sub">Multi-AI Workspace · Local Memory Palace · Live Spend Tickers</div>
+        <div class="fb-console" id="fb-console">
+          <div class="fb-specular-sheen" aria-hidden="true"></div>
+          <div class="fb-windowbar">
+            <strong><img src="fairybread_icon.png" alt="" loading="lazy" />Fairybread</strong>
+            <div class="fb-reel-meta">
+              <span class="fb-live-dot" aria-hidden="true"></span>
+              <span class="fb-demo-label">Live product reel</span>
+              <button type="button" class="fb-reel-toggle" id="fb-reel-toggle" aria-label="Pause product reel">Pause</button>
             </div>
           </div>
-          <div class="app-mockup">
-            <div class="mockup-titlebar">
-              <span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span>
-              <span class="mockup-title">Fairybread — Multi-AI Council &amp; Memory Palace</span>
-              <span class="mockup-pill">💵 Live Spend</span>
-            </div>
-            <div class="mockup-body">
-              <div class="mockup-chat-bubble ai-gemini">
-                <strong>◆ Gemini · Free-Agent Local Recall</strong> · <span>$0.000</span>
-                <p>Pulled directly from your local SQLite Memory Palace—no repeat search fee needed.</p>
-              </div>
-              <div class="mockup-chat-bubble ai-deepseek">
-                <strong>❖ DeepSeek · Direct API</strong> · <span>Multi-Turn Rapport</span>
-                <p>Checked RainViewer radar + 7-day Open-Meteo forecast and rendered your Live Weather Radar Map inline.</p>
-              </div>
-              <div class="mockup-chat-bubble ai-synth">
-                <strong>👑 Unified Response</strong> · <span>🔊 Deepgram Flux</span>
-                <p>Concise, tailored to your preferences, and ready for instant Steer / Queue follow-ups mid-turn.</p>
-              </div>
-              <div class="mockup-bar">
-                <span>Agents: ◆ Gemini · ● OpenAI · ❖ DeepSeek · ▲ Mistral · 🦙 Ollama</span>
-                <span class="voice-meter">Tokens: 1.4k · Conv: ~$0.002 · 💵 Voice: $0.004 · 🎙 ▂▅▇█▄▂</span>
-              </div>
+          <div class="fb-modes fb-reel-chapters" role="tablist" aria-label="Product reel chapters">
+            <button type="button" role="tab" data-fb-act="0" aria-selected="true" aria-controls="fb-art" tabindex="0">01 Multi-AI</button>
+            <button type="button" role="tab" data-fb-act="1" aria-selected="false" aria-controls="fb-art" tabindex="-1">02 Local Vault</button>
+            <button type="button" role="tab" data-fb-act="2" aria-selected="false" aria-controls="fb-art" tabindex="-1">03 Voice &amp; Studio</button>
+            <button type="button" role="tab" data-fb-act="3" aria-selected="false" aria-controls="fb-art" tabindex="-1">04 Tools &amp; Core</button>
+          </div>
+          <div class="fb-reel-progress-track"><div class="fb-reel-progress" id="fb-reel-progress"></div></div>
+          <div class="fb-stage">
+            <canvas id="fb-art" width="1280" height="720" role="img" aria-label="Animated Fairybread product reel">Canvas support required.</canvas>
+            <video id="fb-advert-video" autoplay muted loop playsinline hidden></video>
+          </div>
+          <div class="fb-panel fb-reel-caption">
+            <div class="fb-row">
+              <p class="fb-prompt"><small id="fb-act-kicker">ACT 01 · MULTI-AI SQUAD</small><span id="fb-act-title">One prompt fires across eight frontier AIs and synthesizes one verified answer.</span></p>
+              <span class="fb-telemetry-chip" id="fb-act-chip">8/8 Verified · $0.004</span>
             </div>
           </div>
         </div>
+      </section>
+      <script>
+      (() => {
+        'use strict';
+        const canvas = document.getElementById('fb-art');
+        if (!canvas || !canvas.getContext) return;
+        const ctx = canvas.getContext('2d');
+        const W = canvas.width;
+        const H = canvas.height;
+        const toggleBtn = document.getElementById('fb-reel-toggle');
+        const progressEl = document.getElementById('fb-reel-progress');
+        const kickerEl = document.getElementById('fb-act-kicker');
+        const titleEl = document.getElementById('fb-act-title');
+        const chipEl = document.getElementById('fb-act-chip');
+        const chapterBtns = Array.from(document.querySelectorAll('[data-fb-act]'));
+
+        const ACTS = [
+          {
+            kicker: 'ACT 01 · MULTI-AI SQUAD',
+            title: 'One prompt fires across eight frontier AIs and synthesizes one verified answer.',
+            chip: '8/8 Verified · $0.004',
+          },
+          {
+            kicker: 'ACT 02 · 100% LOCAL MEMORY VAULT',
+            title: 'DPAPI-encrypted keys, SQLite FTS5 Memory Palace, and Zero-Loss Parked Work stay on your PC.',
+            chip: 'Zero Cloud Sync · AES-256',
+          },
+          {
+            kicker: 'ACT 03 · LIVE VOICE & 300-DPI STUDIO',
+            title: 'Full-duplex neural voice, 3D avatar, pixel-anchored editing, and print-ready 300-DPI renders.',
+            chip: '10+ Voices · 300 DPI',
+          },
+          {
+            kicker: 'ACT 04 · AUTO-LOADED TOOLS & DESKTOP CORE',
+            title: 'Built-in Git inspector, headless browser preview, web validator, MCP bridge, and Dual-Gear coding.',
+            chip: 'Win 10/11 Now · Linux Next',
+          },
+        ];
+
+        const ACT_DURATION = 5.5;
+        const homeSection = document.getElementById('tab-home');
+        const reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+        let actIdx = 0;
+        let playing = !(reducedMotionQuery && reducedMotionQuery.matches);
+        let actStart = performance.now();
+        let pausedElapsed = 0.6;
+        let rafId = 0;
+
+        // Deterministic Fairybread sprinkle starfield (no flickering randomness)
+        const SPRINKLE_COLORS = ['#ffbd59', '#60a5fa', '#34d399', '#f472b6', '#a78bfa', '#38bdf8', '#fb7185'];
+        let seed = 42098;
+        const rand = () => {
+          seed = (seed * 1664525 + 1013904223) >>> 0;
+          return seed / 4294967296;
+        };
+        const particles = Array.from({ length: 130 }, (_, i) => ({
+          x: rand() * W,
+          y: rand() * H,
+          vx: (rand() - 0.5) * 14,
+          vy: (rand() - 0.5) * 10,
+          r: 1.2 + rand() * 2.2,
+          len: 3 + rand() * 6,
+          ang: rand() * Math.PI,
+          col: SPRINKLE_COLORS[i % SPRINKLE_COLORS.length],
+          alpha: 0.16 + rand() * 0.34,
+        }));
+
+        const NODES = [
+          { name: 'Gemini', col: '#60a5fa' },
+          { name: 'OpenAI', col: '#34d399' },
+          { name: 'DeepSeek', col: '#38bdf8' },
+          { name: 'Claude', col: '#f59e0b' },
+          { name: 'Mistral', col: '#fb7185' },
+          { name: 'Groq', col: '#fb923c' },
+          { name: 'Qwen', col: '#c084fc' },
+          { name: 'Ollama', col: '#a3e635' },
+        ];
+
+        function drawBackdrop(t, accentHex) {
+          const bg = ctx.createRadialGradient(W * 0.5, H * 0.48, 30, W * 0.5, H * 0.5, W * 0.68);
+          bg.addColorStop(0, '#101829');
+          bg.addColorStop(0.55, '#090d16');
+          bg.addColorStop(1, '#04060b');
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, W, H);
+
+          const glow = ctx.createRadialGradient(W * 0.5, H * 0.5, 10, W * 0.5, H * 0.5, 360);
+          glow.addColorStop(0, accentHex + '26');
+          glow.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = glow;
+          ctx.fillRect(0, 0, W, H);
+
+          // Subtle precision grid
+          ctx.strokeStyle = 'rgba(148,163,184,0.06)';
+          ctx.lineWidth = 1;
+          for (let x = 0; x <= W; x += 80) {
+            ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+          }
+          for (let y = 0; y <= H; y += 80) {
+            ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+          }
+
+          // Fairybread sprinkle particles
+          for (const p of particles) {
+            const px = (p.x + p.vx * t + W * 4) % W;
+            const py = (p.y + p.vy * t + H * 4) % H;
+            ctx.save();
+            ctx.translate(px, py);
+            ctx.rotate(p.ang + t * 0.12);
+            ctx.fillStyle = p.col;
+            ctx.globalAlpha = p.alpha;
+            ctx.beginPath();
+            ctx.roundRect(-p.len / 2, -p.r / 2, p.len, p.r, p.r / 2);
+            ctx.fill();
+            ctx.restore();
+          }
+          ctx.globalAlpha = 1;
+        }
+
+        function drawPill(cx, cy, label, strokeCol, fillCol, txtCol, w, h, fontSize) {
+          ctx.save();
+          ctx.fillStyle = fillCol;
+          ctx.strokeStyle = strokeCol;
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.roundRect(cx - w / 2, cy - h / 2, w, h, 14);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = txtCol || '#f8fafc';
+          ctx.font = `600 ${fontSize || 20}px "Inter", "Segoe UI", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, cx, cy + 1);
+          ctx.restore();
+        }
+
+        function drawActMultiAI(t) {
+          drawBackdrop(t, '#ffbd59');
+          const cx = W * 0.5;
+          const cy = H * 0.5;
+          const rx = 405;
+          const ry = 228;
+
+          // Subtle orbital rings
+          ctx.strokeStyle = 'rgba(255,189,89,0.12)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+          ctx.strokeStyle = 'rgba(96,165,250,0.14)';
+          ctx.beginPath(); ctx.arc(cx, cy, 138 + Math.sin(t * 2) * 5, 0, Math.PI * 2); ctx.stroke();
+
+          NODES.forEach((n, i) => {
+            const ang = (i / NODES.length) * Math.PI * 2 - Math.PI / 2 + t * 0.08;
+            const nx = cx + Math.cos(ang) * rx;
+            const ny = cy + Math.sin(ang) * ry;
+            const mx = (nx + cx) / 2 + (ny - cy) * 0.14;
+            const my = (ny + cy) / 2 - (nx - cx) * 0.14;
+
+            // Curved beam
+            const grad = ctx.createLinearGradient(nx, ny, cx, cy);
+            grad.addColorStop(0, n.col + 'cc');
+            grad.addColorStop(1, '#ffbd5955');
+            ctx.strokeStyle = grad;
+            ctx.lineWidth = 2.6;
+            ctx.beginPath();
+            ctx.moveTo(nx, ny);
+            ctx.quadraticCurveTo(mx, my, cx, cy);
+            ctx.stroke();
+
+            // Traveling pulse dot along quadratic curve
+            const u = ((t * 0.55 + i * 0.13) % 1);
+            const px = (1 - u) * (1 - u) * nx + 2 * (1 - u) * u * mx + u * u * cx;
+            const py = (1 - u) * (1 - u) * ny + 2 * (1 - u) * u * my + u * u * cy;
+            ctx.fillStyle = n.col;
+            ctx.shadowColor = n.col;
+            ctx.shadowBlur = 18;
+            ctx.beginPath();
+            ctx.arc(px, py, 6, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.shadowBlur = 0;
+
+            drawPill(nx, ny, n.name, n.col, 'rgba(13,17,27,0.92)', '#f8fafc', 142, 46, 20);
+          });
+
+          // Central obsidian Consensus Core
+          const coreGlow = ctx.createRadialGradient(cx, cy, 18, cx, cy, 128);
+          coreGlow.addColorStop(0, 'rgba(255,189,89,0.55)');
+          coreGlow.addColorStop(0.5, 'rgba(255,189,89,0.12)');
+          coreGlow.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = coreGlow;
+          ctx.beginPath(); ctx.arc(cx, cy, 128, 0, Math.PI * 2); ctx.fill();
+
+          ctx.fillStyle = 'rgba(12,16,24,0.96)';
+          ctx.strokeStyle = '#ffbd59';
+          ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.arc(cx, cy, 94, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+
+          ctx.fillStyle = '#ffbd59';
+          ctx.font = '700 18px "Inter", "Segoe UI", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('SYNTHESIS', cx, cy - 22);
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 32px "Inter", "Segoe UI", sans-serif';
+          ctx.fillText('8/8 OK', cx, cy + 12);
+          ctx.fillStyle = '#6ee7b7';
+          ctx.font = '600 18px Consolas, monospace';
+          ctx.fillText('$0.0042', cx, cy + 44);
+        }
+
+        function drawActVault(t) {
+          drawBackdrop(t, '#38bdf8');
+          const cx = W * 0.5;
+          const cy = H * 0.5;
+
+          // Concentric rotating crystal rings
+          for (let r = 0; r < 3; r++) {
+            const rad = 115 + r * 58;
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(t * (r % 2 === 0 ? 0.25 : -0.18) + r);
+            ctx.strokeStyle = r === 0 ? '#38bdf8cc' : 'rgba(56,189,248,0.28)';
+            ctx.lineWidth = r === 0 ? 3 : 1.8;
+            ctx.setLineDash([42 + r * 18, 22]);
+            ctx.beginPath(); ctx.arc(0, 0, rad, 0, Math.PI * 2); ctx.stroke();
+            ctx.restore();
+          }
+          ctx.setLineDash([]);
+
+          // Geometric Shield in center
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.fillStyle = 'rgba(10,18,30,0.95)';
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 3.5;
+          ctx.shadowColor = '#38bdf8';
+          ctx.shadowBlur = 24;
+          ctx.beginPath();
+          ctx.moveTo(0, -82);
+          ctx.lineTo(68, -50);
+          ctx.lineTo(58, 24);
+          ctx.quadraticCurveTo(38, 66, 0, 86);
+          ctx.quadraticCurveTo(-38, 66, -58, 24);
+          ctx.lineTo(-68, -50);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 26px "Inter", "Segoe UI", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('DPAPI', 0, -4);
+          ctx.fillStyle = '#7dd3fc';
+          ctx.font = '600 16px Consolas, monospace';
+          ctx.fillText('LOCAL ONLY', 0, 26);
+          ctx.restore();
+
+          const chips = [
+            { x: cx - 340, y: cy - 135, txt: 'SQLite FTS5 Memory Palace', col: '#38bdf8' },
+            { x: cx + 340, y: cy - 135, txt: 'Zero Cloud Screen Streaming', col: '#34d399' },
+            { x: cx - 340, y: cy + 135, txt: 'Zero-Loss Parked Work Library', col: '#ffbd59' },
+            { x: cx + 340, y: cy + 135, txt: 'AES-256-GCM Backups', col: '#a78bfa' },
+          ];
+          chips.forEach((c, i) => {
+            const dy = Math.sin(t * 1.4 + i) * 7;
+            ctx.strokeStyle = c.col + '55';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(c.x, c.y + dy); ctx.stroke();
+            drawPill(c.x, c.y + dy, c.txt, c.col, 'rgba(11,16,26,0.94)', '#f8fafc', 320, 54, 19);
+          });
+        }
+
+        function drawActVoiceStudio(t) {
+          drawBackdrop(t, '#f472b6');
+          // Neural Voice Wave Ribbons (left half)
+          const waveSpecs = [
+            { col: '#60a5fa', amp: 58, freq: 0.011, spd: 2.3, off: 0 },
+            { col: '#f472b6', amp: 46, freq: 0.015, spd: 1.8, off: 1.4 },
+            { col: '#ffbd59', amp: 36, freq: 0.018, spd: 2.9, off: 2.6 },
+          ];
+          for (const ws of waveSpecs) {
+            ctx.save();
+            ctx.strokeStyle = ws.col;
+            ctx.lineWidth = 4;
+            ctx.shadowColor = ws.col;
+            ctx.shadowBlur = 16;
+            ctx.beginPath();
+            for (let x = 70; x <= 610; x += 6) {
+              const env = Math.sin(((x - 70) / 540) * Math.PI);
+              const y = H * 0.5 + Math.sin(x * ws.freq + t * ws.spd + ws.off) * ws.amp * env;
+              if (x === 70) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+            ctx.restore();
+          }
+          drawPill(340, H * 0.24, 'Full-Duplex Neural Voice', '#60a5fa', 'rgba(12,17,28,0.9)', '#f8fafc', 320, 50, 19);
+          drawPill(340, H * 0.78, '10+ TTS Engines · 3D Avatar', '#f472b6', 'rgba(12,17,28,0.9)', '#f8fafc', 320, 50, 19);
+
+          // 300-DPI Render Frame (right half)
+          const fx = 690, fy = 148, fw = 500, fh = 390;
+          ctx.fillStyle = 'rgba(12,16,26,0.95)';
+          ctx.strokeStyle = 'rgba(255,189,89,0.55)';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath(); ctx.roundRect(fx, fy, fw, fh, 18); ctx.fill(); ctx.stroke();
+
+          // Artwork orb inside studio frame
+          const og = ctx.createRadialGradient(fx + 250, fy + 165, 16, fx + 250, fy + 165, 130);
+          og.addColorStop(0, '#ffedd5');
+          og.addColorStop(0.35, '#ffbd59');
+          og.addColorStop(0.75, '#7c3aed66');
+          og.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = og;
+          ctx.beginPath(); ctx.arc(fx + 250, fy + 165, 130, 0, Math.PI * 2); ctx.fill();
+
+          // Crisp scan line sweeping across frame
+          const scanY = fy + 24 + ((t * 110) % (fh - 48));
+          const sg = ctx.createLinearGradient(fx, scanY, fx + fw, scanY);
+          sg.addColorStop(0, 'rgba(56,189,248,0)');
+          sg.addColorStop(0.5, '#38bdf8');
+          sg.addColorStop(1, 'rgba(56,189,248,0)');
+          ctx.strokeStyle = sg;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.moveTo(fx + 14, scanY); ctx.lineTo(fx + fw - 14, scanY); ctx.stroke();
+
+          ctx.fillStyle = '#f8fafc';
+          ctx.font = '700 22px "Inter", "Segoe UI", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('300-DPI Print & 4K Studio', fx + fw / 2, fy + fh - 62);
+          ctx.fillStyle = '#ffbd59';
+          ctx.font = '600 16px Consolas, monospace';
+          ctx.fillText('Pixel-Anchored · Zero Re-Rolls', fx + fw / 2, fy + fh - 30);
+        }
+
+        function drawActToolsCore(t) {
+          drawBackdrop(t, '#34d399');
+          const cx = W * 0.5;
+          const items = [
+            { x: cx - 340, y: 205, label: 'git_inspect', sub: 'Read-Only Hardened', col: '#34d399' },
+            { x: cx,       y: 205, label: 'browser_preview', sub: '127.0.0.1 Headless', col: '#38bdf8' },
+            { x: cx + 340, y: 205, label: 'web_validate', sub: 'Links & DOM Checks', col: '#ffbd59' },
+            { x: cx - 340, y: 365, label: 'syntax_check', sub: 'PY · JS · JSON · SVG', col: '#c084fc' },
+            { x: cx,       y: 365, label: 'MCP Bridge', sub: '2-Way External Agents', col: '#fb7185' },
+            { x: cx + 340, y: 365, label: 'Dual-Gear', sub: 'Heavy Plan + Fast Ops', col: '#60a5fa' },
+          ];
+          items.forEach((it, idx) => {
+            const dy = Math.sin(t * 1.5 + idx * 0.9) * 4;
+            ctx.save();
+            ctx.fillStyle = 'rgba(11,16,25,0.95)';
+            ctx.strokeStyle = it.col;
+            ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.roundRect(it.x - 145, it.y - 54 + dy, 290, 108, 16); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = it.col;
+            ctx.font = '700 22px Consolas, monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(it.label, it.x, it.y - 10 + dy);
+            ctx.fillStyle = '#cbd5e1';
+            ctx.font = '500 17px "Inter", "Segoe UI", sans-serif';
+            ctx.fillText(it.sub, it.x, it.y + 24 + dy);
+            ctx.restore();
+          });
+
+          drawPill(cx, 540, 'Windows 10/11 Native (v0.98b)  ·  Linux Roadmap', '#ffbd59', 'rgba(20,17,12,0.95)', '#ffedd5', 660, 56, 21);
+        }
+
+        const DRAWERS = [drawActMultiAI, drawActVault, drawActVoiceStudio, drawActToolsCore];
+
+        function syncActUI() {
+          const a = ACTS[actIdx];
+          if (kickerEl) kickerEl.textContent = a.kicker;
+          if (titleEl) titleEl.textContent = a.title;
+          if (chipEl) chipEl.textContent = a.chip;
+          chapterBtns.forEach((b, i) => {
+            const active = i === actIdx;
+            b.setAttribute('aria-selected', String(active));
+            b.setAttribute('tabindex', active ? '0' : '-1');
+          });
+        }
+
+        function syncToggleUI() {
+          if (!toggleBtn) return;
+          toggleBtn.textContent = playing ? 'Pause' : 'Play';
+          toggleBtn.setAttribute('aria-label', playing ? 'Pause product reel' : 'Play product reel');
+        }
+
+        function renderCurrentAct(tNow) {
+          if (progressEl) progressEl.style.width = `${Math.min(100, (tNow / ACT_DURATION) * 100)}%`;
+          DRAWERS[actIdx](tNow + 1.2);
+        }
+
+        function isReelVisible() {
+          return !document.hidden && (!homeSection || homeSection.classList.contains('active'));
+        }
+
+        function stopLoop() {
+          if (rafId) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+        }
+
+        function ensureLoop() {
+          if (playing && isReelVisible()) {
+            if (!rafId) {
+              actStart = performance.now() - pausedElapsed * 1000;
+              rafId = requestAnimationFrame(frame);
+            }
+          } else {
+            stopLoop();
+          }
+        }
+
+        function selectAct(nextIdx, focusBtn) {
+          actIdx = ((nextIdx % ACTS.length) + ACTS.length) % ACTS.length;
+          actStart = performance.now();
+          pausedElapsed = playing ? 0 : 0.6;
+          syncActUI();
+          if (focusBtn && chapterBtns[actIdx]) chapterBtns[actIdx].focus();
+          renderCurrentAct(pausedElapsed);
+          ensureLoop();
+        }
+
+        chapterBtns.forEach((btn, idx) => {
+          btn.addEventListener('click', () => {
+            selectAct(Number(btn.getAttribute('data-fb-act')) || 0, false);
+          });
+          btn.addEventListener('keydown', (e) => {
+            let targetIdx = null;
+            if (e.key === 'ArrowRight') targetIdx = (idx + 1) % ACTS.length;
+            else if (e.key === 'ArrowLeft') targetIdx = (idx - 1 + ACTS.length) % ACTS.length;
+            else if (e.key === 'Home') targetIdx = 0;
+            else if (e.key === 'End') targetIdx = ACTS.length - 1;
+            if (targetIdx !== null) {
+              e.preventDefault();
+              selectAct(targetIdx, true);
+            }
+          });
+        });
+
+        if (toggleBtn) {
+          toggleBtn.addEventListener('click', () => {
+            playing = !playing;
+            syncToggleUI();
+            ensureLoop();
+          });
+        }
+
+        document.addEventListener('visibilitychange', ensureLoop);
+        if (homeSection && typeof MutationObserver === 'function') {
+          new MutationObserver(ensureLoop).observe(homeSection, { attributes: true, attributeFilter: ['class'] });
+        }
+        if (reducedMotionQuery && typeof reducedMotionQuery.addEventListener === 'function') {
+          reducedMotionQuery.addEventListener('change', (e) => {
+            if (e.matches && playing) {
+              playing = false;
+              syncToggleUI();
+              ensureLoop();
+            }
+          });
+        }
+
+        function frame(now) {
+          rafId = 0;
+          if (!playing || !isReelVisible()) return;
+          let elapsed = (now - actStart) / 1000;
+          if (elapsed >= ACT_DURATION) {
+            actIdx = (actIdx + 1) % ACTS.length;
+            actStart = now;
+            elapsed = 0;
+            syncActUI();
+          }
+          pausedElapsed = Math.max(0, Math.min(elapsed, ACT_DURATION));
+          renderCurrentAct(pausedElapsed);
+          rafId = requestAnimationFrame(frame);
+        }
+
+        syncActUI();
+        syncToggleUI();
+        // Paint rich initial frame immediately (t = 0.6 + 1.2 = 1.8) without backward snap on frame 1
+        renderCurrentAct(pausedElapsed);
+        ensureLoop();
+      })();
+      </script>
+
+      <!-- Architecture Telemetry Strip (Desktop-First) -->
+      <div class="fb-arch-strip" aria-label="Fairybread v0.98b architecture highlights">
+        <div class="fb-arch-item"><strong>132,614</strong><span>Native Python Lines</span></div>
+        <div class="fb-arch-item"><strong>101</strong><span>Indexed Atlas Modules</span></div>
+        <div class="fb-arch-item"><strong>18+</strong><span>Themes &amp; .fbskin v2</span></div>
+        <div class="fb-arch-item"><strong>$0 / mo</strong><span>BYOK + Offline Ollama</span></div>
       </div>
 
-      <!-- Live Screenshots Showcase -->
-      <h2 class="section-heading">✨ Inside Fairybread v0.96p — Live Desktop Screenshots</h2>
+      <!-- Live Screenshots Showcase (Balanced 3x2 Desktop Grid) -->
+      <h2 class="section-heading">Inside Fairybread v0.98b — Live Desktop Screenshots</h2>
       <p class="muted-sub" style="margin-bottom: 18px;">Click any screenshot to inspect full-size. Zero mockups — captured directly from the live Windows app.</p>
       <div class="screenshot-gallery-grid">
         <figure class="shot-card" onclick="openShotLightbox('screenshots/workspace.jpg', 'Multi-AI Workspace — 8 Cloud AIs + Local Ollama + Live Cost Ticker')">
@@ -139,51 +1115,66 @@
       </div>
 
       <!-- Why Switch Comparison Table -->
-      <h2 class="section-heading">Why Switch to Fairybread Instead of Corporate Web Chats?</h2>
+      <h2 class="section-heading">How Fairybread Stands Apart</h2>
+      <p class="muted-sub" style="margin-bottom: 16px;">Not another browser wrapper, terminal-only agent script, or monthly subscription walled garden — one native desktop workstation built for speed, privacy, and creative range.</p>
       <div class="compare-table-wrap">
-        <table class="compare-table">
+        <table class="compare-table compare-table-3way">
           <thead>
             <tr>
               <th>Capability</th>
-              <th>ChatGPT Plus / Claude Pro / Grok Plans ($20–$80+/mo)</th>
-              <th class="cmp-fb-col">🧚 Fairybread Desktop (BYO Keys · Local AI · Optional OpenRouter)</th>
+              <th>Cloud Plans<br><span class="cmp-sub">ChatGPT Plus · Claude Pro · Grok ($20–$80+/mo)</span></th>
+              <th>Open-Source Wrappers &amp; CLI Tools<br><span class="cmp-sub">Open WebUI · PandaCode · CodePilot · OpenWork</span></th>
+              <th class="cmp-fb-col">Fairybread Native Desktop<br><span class="cmp-sub">Windows 10/11 Native · Linux Next</span></th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td>Monthly Cost &amp; Overpaying</td>
-              <td class="cmp-bad">✕ Fixed monthly fees per vendor whether you use them or not</td>
-              <td class="cmp-fb-col cmp-good">✔ Zero subscriptions — pay pennies for exact tokens or use free tiers &amp; offline local models + 3-layer live spend tickers</td>
+              <td>Cost &amp; Subscriptions</td>
+              <td class="cmp-bad">✕ Fixed monthly fee per vendor whether you use it or not</td>
+              <td class="cmp-mid">△ Free wrapper, but CLI harnesses often need paid subscriptions</td>
+              <td class="cmp-fb-col cmp-good">✔ Zero subscriptions — direct BYOK APIs across 13+ labs or 100% offline Ollama</td>
             </tr>
             <tr>
-              <td>Memory Ownership &amp; Lock-In</td>
-              <td class="cmp-bad">✕ Stored on vendor servers; lost or siloed if you leave</td>
-              <td class="cmp-fb-col cmp-good">✔ 100% local SQLite FTS5 Memory Palace + editable Living Summary you own &amp; back up anytime</td>
+              <td>Multi-AI Consensus &amp; Dual-Gear Coding</td>
+              <td class="cmp-bad">✕ Single vendor locked; no cross-checking between rivals</td>
+              <td class="cmp-mid">△ Side-by-side panes or dropdowns; no adversarial consensus loop</td>
+              <td class="cmp-fb-col cmp-good">✔ 1–8+ AI Round 2 deliberation + Critic Gate + Dual-Gear coding + 1-AI Solo Bypass (~1× cost)</td>
             </tr>
             <tr>
-              <td>Model Freedom &amp; Choice</td>
-              <td class="cmp-bad">✕ Locked to one company; models cannot cross-check each other</td>
-              <td class="cmp-fb-col cmp-good">✔ Bring direct API keys from 13+ direct labs, run offline Ollama/LM Studio, or use our built-in optional OpenRouter 1-key hub (300+ models)</td>
+              <td>300-DPI Picture Studio &amp; Neural Voice</td>
+              <td class="cmp-mid">△ Separate web tools, basic voice, compressed exports</td>
+              <td class="cmp-bad">✕ Terminal/text-focused; no studio editor or 3D voice stage</td>
+              <td class="cmp-fb-col cmp-good">✔ Pixel-anchored 300-DPI print/4K Studio + full-duplex 10-TTS Neural Voice &amp; 3D Avatar</td>
             </tr>
             <tr>
-              <td>Token Efficiency &amp; Repeat Searches</td>
-              <td class="cmp-bad">✕ Fixed context bloat and repeat web fees for facts you already discussed</td>
-              <td class="cmp-fb-col cmp-good">✔ Per-profile Thinking Range &amp; Memory Depth sliders + $0.00 free-agent recall from local Memory Palace</td>
+              <td>Durable Job Recovery &amp; Memory Palace</td>
+              <td class="cmp-bad">✕ Varies by vendor; memory trapped on servers and failed turns drop</td>
+              <td class="cmp-mid">△ Basic Markdown/RAG; failed multi-file patches often lost</td>
+              <td class="cmp-fb-col cmp-good">✔ 4-layer <strong>Durable Job Recovery</strong> (mid-stream checkpoint reconnect, 402 temp-worker borrow + Waiting Jobs, Parked Work Library + 1-click Resubmit, pre-patch rollback + hot-reboot continuation) + local FTS5 Memory Palace</td>
             </tr>
             <tr>
-              <td>Voice &amp; Realistic Avatars</td>
-              <td class="cmp-bad">✕ Static text boxes, robotic voices, or extra subscription tiers</td>
-              <td class="cmp-fb-col cmp-good">✔ Realistic GPU-accelerated 3D &amp; Lifelike Portrait avatars + Full Voice Conversation, Voice Input Only (while reading), Multi-AI Voice Squads (2–4 AIs), 10 TTS engines (Deepgram Flux 89 voices, Cartesia, ElevenLabs, free Windows SAPI 5), anti-cutoff barge-in &amp; live voice cost ticker</td>
+              <td>Runtime, Speed &amp; Setup</td>
+              <td class="cmp-mid">△ Browser tab only; no local filesystem or native desktop control</td>
+              <td class="cmp-mid">△ Docker, Node servers, or heavy Electron memory overhead</td>
+              <td class="cmp-fb-col cmp-good">✔ Native PySide6 desktop app — zero Docker/Node setup, fast startup, 18+ themes</td>
             </tr>
             <tr>
-              <td>Reliability &amp; Deep Thinking</td>
-              <td class="cmp-bad">✕ Silent dropouts or secret model downgrades under load</td>
-              <td class="cmp-fb-col cmp-good">✔ Live token streaming, wire/semantic heartbeat (10–15m+ runs), capability floors &amp; automatic retired-model failover</td>
+              <td>Privacy &amp; Anti-Surveillance Security</td>
+              <td class="cmp-bad">✕ Cloud telemetry; Skydive-style agents stream your screen to servers</td>
+              <td class="cmp-mid">△ Varies wildly; plaintext env keys and unverified third-party plugins</td>
+              <td class="cmp-fb-col cmp-good">✔ Zero cloud screen-streaming, DPAPI key vault, AES-256 backups &amp; Ed25519 signed builds</td>
             </tr>
             <tr>
-              <td>Privacy &amp; Verification</td>
-              <td class="cmp-bad">✕ Closed cloud black box with opaque telemetry</td>
-              <td class="cmp-fb-col cmp-good">✔ Windows DPAPI encrypted keys, zero telemetry, inspectable code, selective AES-256 backups &amp; Ed25519 signatures</td>
+              <td>Auto-Loaded Tools &amp; Exhaustive Email</td>
+              <td class="cmp-bad">✕ Shallow mailbox snippets; no local Git or browser QA tools</td>
+              <td class="cmp-mid">△ Manual MCP JSON setup; limited personal-assistant integrations</td>
+              <td class="cmp-fb-col cmp-good">✔ Hardened auto-loaded Git, headless Browser Preview, Web Validator &amp; 100%-exhaustive IMAP/Graph search</td>
+            </tr>
+            <tr>
+              <td>Live Cost &amp; Token Control</td>
+              <td class="cmp-bad">✕ Opaque message caps and silent model downgrades</td>
+              <td class="cmp-mid">△ Rough token estimates after the fact</td>
+              <td class="cmp-fb-col cmp-good">✔ Live 3-layer spend tickers, 6-Tick Thinking Range &amp; hard capability floors</td>
             </tr>
           </tbody>
         </table>
@@ -240,7 +1231,7 @@
       </div>
 
       <!-- HOW IT WORKS (3 SIMPLE STEPS) -->
-      <h2 class="section-heading">⚡ Up &amp; Running in 2 Minutes</h2>
+      <h2 class="section-heading">Up &amp; Running in Two Minutes</h2>
       <div class="feature-grid">
         <div class="feature-card" style="border-color:#2b4c7e;">
           <div class="pill-badge">STEP 1 · CLEAN WINDOWS INSTALLER</div>
@@ -264,7 +1255,7 @@
     <section id="tab-features" class="tab-section">
       <div class="section-header-row" style="margin-bottom: 18px;">
         <div>
-          <h2 class="section-heading" style="margin: 0 0 6px 0;">✨ Complete Fairybread Feature List (<span class="dynamic-version-text">v0.96q</span>)</h2>
+          <h2 class="section-heading" style="margin: 0 0 6px 0;">Complete Fairybread Feature List (<span class="dynamic-version-text">v0.98b</span>)</h2>
           <p class="muted-sub">Every capability built into Fairybread — 100% local-first, AES-256 + DPAPI encrypted, source-visible, and zero platform subscriptions.</p>
         </div>
         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
@@ -274,21 +1265,23 @@
       </div>
 
       <div class="compare-table-wrap" style="padding: 18px 22px;">
-        <h3>1. Multi-AI Team, OpenRouter &amp; Orchestration</h3>
+        <h3>1. Multi-AI Team, OpenRouter, Dual-Gear Coding &amp; Orchestration</h3>
         <ul>
           <li><strong>Direct BYO API Keys + OpenRouter Hub:</strong> Run <strong>OpenAI, Gemini, DeepSeek, Claude, Mistral, Groq, Qwen, Cohere, Cerebras, xAI, DeepInfra, Together, Perplexity</strong>, <strong>OpenRouter (300+ models)</strong>, and <strong>local Ollama / LM Studio / vLLM</strong> models side by side in one window.</li>
-          <li><strong>Peer Deliberation, Smart Routing &amp; Configured-Only Profiles:</strong> Multi-round peer critique &amp; synthesis with collapsible deliberation cards, <strong>Unified 1-AI Fast Routing</strong>, <strong>3-Path Vision &amp; Vision-Caption Relay</strong> (lets non-vision AIs collaborate on images through a vision captioner), and <strong>Configured-Only AI Profile &amp; Squad Checkboxes</strong> (only shows providers you actually loaded — no phantom unconfigured AIs).</li>
-          <li><strong>Resilient Streaming &amp; 3-Step Failover:</strong> Token streaming with wire/semantic heartbeat protection, automatic stall detection, same-model reconnect with checkpoint continuation, same-family step-down, and cross-provider failover.</li>
+          <li><strong>5-Tier Color Scale, Dual-Gear Coding &amp; True 1-AI Solo Bypass:</strong> Visual model/effort selector pairing fast low-cost workhorses with flagship reasoning/coding models, plus genuine 1-AI Solo bypass (~1× cost) when you don't need full multi-AI deliberation.</li>
+          <li><strong>Peer Deliberation, Smart Routing &amp; Configured-Only Profiles:</strong> Multi-round peer critique &amp; synthesis with collapsible deliberation cards, <strong>Unified Semantic Turn Router</strong>, <strong>3-Path Vision &amp; Vision-Caption Relay</strong>, and <strong>Configured-Only AI Profile &amp; Squad Checkboxes</strong> (only shows providers you actually loaded — no phantom unconfigured AIs).</li>
+          <li><strong>Consumer-First Durable Job Recovery (4-Layer Stack):</strong> (1) Mid-stream same-model checkpoint reconnect &amp; 3-step failover; (2) <code>402</code> credit-exhaustion temp-worker borrowing + <strong>Waiting Jobs</strong>; (3) Persistent <strong>Parked Work Library</strong> with crash/reboot survival, 1-click <strong>Resubmit</strong>, and zero-duplicate auto-clear; (4) Pre-patch rollback snapshots + clean hot-reboot continuation.</li>
           <li><strong>Live Steering, Queueing &amp; Parallel Queries:</strong> Steer an active turn mid-flight (<code>🧭 STEER</code>), queue follow-ups (<code>⏳ QUEUE</code>), or fire parallel queries (<code>⚡ Parallel</code>) while another turn is running.</li>
           <li><strong>3-Layer Live Spend &amp; Billing Ledger:</strong> Cross-process locked real-time per-provider token, image (including Gemini Nano Banana / Imagen), and dollar tracking per conversation, per resettable cycle, and cumulatively, plus per-image cost badges, live voice tickers, and account balance checks.</li>
         </ul>
 
-        <h3>2. Workspace, Parallel Multi-Tab Execution &amp; Customizable Sidebar</h3>
+        <h3>2. Workspace, Typography, Parallel Multi-Tab &amp; First-Time Guides</h3>
         <ul>
+          <li><strong>Bundled <code>Inter v4.1</code> + <code>Cascadia Mono</code> &amp; Dynamic Complementary Chat Accents:</strong> Crisp SIL-OFL reading typography with real nested Markdown lists, 14px / 140% line-height, and theme-linked complementary accent colours (neutral → ice-blue; chromatic themes rotate +180° for ≥5.5:1 WCAG contrast with zero background highlight clutter).</li>
+          <li><strong>First-Time Guides &amp; Searchable Non-Modal Help (<code>F1</code>):</strong> Resizable Help &amp; User Guide window, Drawing Pictures Handbook, Guided Setup Wizard, and inline tips directly where you work.</li>
           <li><strong>True Parallel Multi-Tab Execution:</strong> Start a job, click <strong>+ New Conversation</strong>, or switch chats/Projects — background jobs keep running cleanly in parallel instead of being cancelled.</li>
-          <li><strong>Status-Grouped Sidebar:</strong> Automatically organizes conversations into <strong>Running</strong>, <strong>Unread</strong> (bright green indicator dot), <strong>Projects</strong>, <strong>Idle</strong>, and <strong>Archived</strong>.</li>
-          <li><strong>Movable Sidebar with <code>Alt+Drag</code> Memory:</strong> Click-drag the divider (200–520px) for temporary resizing, <strong><code>Alt+Drag</code></strong> to save your preferred default width, and <strong><code>Alt+Double-Click</code></strong> to reset to 275px.</li>
-          <li><strong>Projects, Folders &amp; Drag-and-Drop:</strong> Group chats into Projects, attach local folders (with customizable <strong>Drive &amp; Folder Write Exclusions</strong> in Access &amp; Permissions to lock off backup drives or private folders), pin, rename, duplicate, or export transcripts.</li>
+          <li><strong>Status-Grouped Sidebar &amp; <code>Alt+Drag</code> Width Memory:</strong> Organizes chats into <strong>Running</strong>, <strong>Unread</strong>, <strong>Projects</strong>, <strong>Idle</strong>, and <strong>Archived</strong>; drag (200–520px), <strong><code>Alt+Drag</code></strong> to persist default width, <strong><code>Alt+Double-Click</code></strong> to reset to 275px.</li>
+          <li><strong>Projects, Folders &amp; Drag-and-Drop:</strong> Group chats into Projects, attach local folders (with customizable <strong>Drive &amp; Folder Write Exclusions</strong> to lock off backup drives or private folders), pin, rename, duplicate, or export transcripts.</li>
         </ul>
 
         <h3>3. Flagship Graphics Studio, Video &amp; Live Weather Radar</h3>
@@ -308,10 +1301,11 @@
           <li><strong>60 FPS 3D Voice Avatar Stage &amp; 10 TTS Engines:</strong> Clean 2-pill header (active AI Model left, clearly labelled Speech Engine right), Lifelike Portraits, 3D Characters, audio-reactive geometric cores, <strong>Deepgram Flux, Cartesia, ElevenLabs, OpenAI Neural, Gemini Neural, DeepSeek Neural, Groq Orpheus, Mistral Voxtral</strong>, and free offline <strong>Windows SAPI 5</strong>.</li>
         </ul>
 
-        <h3>5. Automations &amp; Two-Way MCP Plugins</h3>
+        <h3>5. Auto-Loaded Tool Registry, Automations &amp; Two-Way MCP Plugins</h3>
         <ul>
+          <li><strong>Auto-Loaded Tool Registry (Phase 1):</strong> 8 ready built-in tools (<code>list_tools</code>, hardened read-only <code>git_inspect</code>, isolated headless <code>browser_preview</code>, <code>syntax_check</code>, <code>web_validate</code>, <code>media_inspect</code>, <code>read_web_file</code>, <code>search_web_files</code>) plus Layer 1 drop-in local tools (<code>%LOCALAPPDATA%\Fairybread\tools\*.json</code>), central <code>PermissionBroker</code>, and strict <code>M:</code> / <code>E:</code> path guards.</li>
+          <li><strong>100%-Exhaustive Email Search &amp; Service Connectors:</strong> Built-in integrations for <strong>Jellyfin, Plex, TMDB, Home Assistant, GitHub, Brave Search, Gmail / Outlook / IMAP 100%-Exhaustive Email Search</strong>, and <strong>Custom REST APIs</strong>.</li>
           <li><strong>Built-In Automations Scheduler:</strong> Run recurring prompts (hourly, daily, or weekly) in background tabs — even while minimized to the system tray — with crash recovery and missed-sleep coalescing.</li>
-          <li><strong>Service Connectors &amp; Email Search:</strong> Built-in integrations for <strong>Jellyfin, Plex, TMDB, Home Assistant, GitHub, Brave Search, Gmail / Outlook / IMAP Email Search</strong>, and <strong>Custom REST APIs</strong>.</li>
           <li><strong>Inbound MCP (Foreman Mode + Async Job Handoff):</strong> Link <strong>Google Antigravity, ChatGPT Desktop, Claude Desktop</strong>, or <strong>Grok</strong> directly to Fairybread with background <code>fairybread_submit_job</code> / <code>fairybread_job_status</code> support.</li>
           <li><strong>Outbound MCP Client:</strong> Connect Fairybread straight to external <strong>stdio</strong> and <strong>HTTP/SSE MCP tool servers</strong> with live tool discovery.</li>
         </ul>
@@ -506,41 +1500,94 @@
       <div id="skinGalleryGrid" class="skin-gallery-grid"></div>
     </section>
 
-    <!-- ================= TAB: FREE PUBLIC BETA & UPCOMING LICENSE ================= -->
+    <!-- ================= TAB: LICENSING & PRICING ================= -->
     <section id="tab-beta" class="tab-section">
-      <div class="donation-hero">
+      <div id="pricing" class="donation-hero fb-pricing-anchor">
         <div class="donation-story">
-          <h2>🚀 Free Public Beta — &amp; Simple, Affordable v1.0 Licensing</h2>
+          <div class="fb-eyebrow" style="margin-bottom: 12px;">Zero Subscriptions · Offline Ed25519 Keyring · Source-Available</div>
+          <h2>Simple, Fair Licensing — Free Early Signup Until Dec 31, 2026</h2>
           <p>
-            <strong>Fairybread is 100% free to download and use during Public Beta.</strong> Connect your own direct API keys (OpenAI GPT-6.3 Astra, Google Gemini 4, DeepSeek V4 Pro, Grok, Mistral, Qwen, Cohere, Cerebras), run free tiers, or stay 100% offline with local Ollama &amp; ComfyUI — with zero middleman token markup.
+            <strong>No monthly Fairybread subscriptions. No middleman token markup.</strong> Bring your own direct API keys across 13+ AI labs, run free tiers, or stay 100% offline with local Ollama &amp; ComfyUI — and keep everything encrypted locally on your own Windows PC.
           </p>
           <p>
-            When Fairybread launches <strong>v1.0</strong>, it will move to a <strong>very affordable license fee (exact pricing yet to be decided)</strong> — designed to pay for itself in your very first month compared to stacked $20–$80/month AI web subscriptions.
+            Sign up before <strong>December 31, 2026</strong> and lock in a <strong>free <code>v1.x</code> Founding Early-Adopter license</strong> covering every <code>v1.0–v1.99</code> update (you'll naturally help us squash real-world bugs along the way). Starting <strong>January 1, 2027</strong>, Fairybread moves to a simple <strong>$29 AUD one-time per-seat license</strong>.
           </p>
         </div>
 
-        <div class="tier-cards-grid">
+        <div class="tier-cards-grid fb-licensing-grid">
           <div class="tier-card featured">
-            <div class="tier-ribbon">AVAILABLE NOW</div>
-            <div class="tier-price">$0 <span>Free Beta</span></div>
-            <div class="tier-title">🧚 Public Beta Edition</div>
-            <p>Full access to every desktop feature during Beta: Multi-AI Squads, GPT-6.3 Astra &amp; Gemini 4, Flagship Image Studio, Live Voice Mode, 3D Avatar Stage, and 100% Local Memory Palace.</p>
-            <a class="btn-tier dynamic-download-btn" href="https://github.com/bm069au/fairybread/releases/latest/download/Fairybread_v0.98b_Win_x64_Setup.exe">⬇ Download Free Beta v0.98</a>
+            <div class="tier-ribbon">ENDS DEC 31, 2026</div>
+            <div class="tier-price">$0 <span>Free v1.x Signup</span></div>
+            <div class="tier-title">Founding Early-Adopter</div>
+            <p>Sign up before <strong>Dec 31, 2026</strong> to receive a complimentary <code>v1.x</code> license covering <strong>all <code>v1.0–v1.99</code> iterations</strong> with zero recurring fees. Full access to Multi-AI Squads, Durable Job Recovery, 300-DPI Picture Studio, Neural Voice &amp; Local Memory Palace.</p>
+            <div style="display:flex; flex-direction:column; gap:8px; margin-top:auto;">
+              <a class="btn-tier" href="mailto:bm069au@gmail.com?subject=Fairybread%20Free%20v1.x%20Early%20Signup%20(Dec%202026)&amp;body=Hi%20Brett%2C%0A%0APlease%20sign%20me%20up%20for%20the%20free%20Fairybread%20v1.x%20early-adopter%20license%20(Dec%202026).%0A%0AName%3A%20%0A">✉ Claim Free v1.x Signup</a>
+              <a class="btn-outline dynamic-download-btn" style="text-align:center;" href="https://github.com/bm069au/fairybread/releases/latest/download/Fairybread_v0.98b_Win_x64_Setup.exe">⬇ Download v0.98b Beta</a>
+            </div>
           </div>
+
           <div class="tier-card">
-            <div class="tier-price">TBA <span>at v1.0</span></div>
-            <div class="tier-title">✨ Personal v1.0 License</div>
-            <p>A very affordable license fee (to be announced at v1.0) — still zero monthly AI subscriptions, zero token markup, and 100% local private storage on your own machine.</p>
-            <a class="btn-tier" href="https://github.com/bm069au/fairybread/discussions" target="_blank" rel="noopener">💬 Follow v1.0 Updates ↗</a>
+            <div class="tier-ribbon" style="background:rgba(255,189,89,0.14); color:#ffbd59; border-color:rgba(255,189,89,0.35);">FROM JAN 1, 2027</div>
+            <div class="tier-price">$29 <span>AUD · One-Time / Seat</span></div>
+            <div class="tier-title">Standard v1.0+ License</div>
+            <p>One-time per named person — covers <strong>all personal PCs you own</strong> (desktop, laptop, workshop) plus every <strong><code>v1.0–v1.99</code> update</strong>. Zero monthly fees, zero token markup. Future <code>v2.0</code> upgrades are optional while <code>v1.x</code> keeps working.</p>
+            <a class="btn-tier" href="https://github.com/bm069au/fairybread/discussions" target="_blank" rel="noopener">Follow v1.0 Release ↗</a>
           </div>
+
           <div class="tier-card">
-            <div class="tier-price">Custom <span>Teams</span></div>
-            <div class="tier-title">🏢 Business &amp; Team Licensing</div>
-            <p>For companies, studios, and teams deploying Fairybread across multiple seats (&gt; 2 seats) with negotiable volume licensing.</p>
-            <a class="btn-tier" href="mailto:bm069au@gmail.com?subject=Fairybread%20Team%20License%20Inquiry">✉ Inquire: bm069au@gmail.com</a>
+            <div class="tier-price">Negotiable <span>Teams</span></div>
+            <div class="tier-title">Corporate &amp; Team Licensing</div>
+            <p>Deploying Fairybread across studios, businesses, or engineering teams? Multi-seat licensing is <strong>negotiable</strong> with custom volume pricing and bundled offline Ed25519 keys for your named users.</p>
+            <a class="btn-tier" href="mailto:bm069au@gmail.com?subject=Fairybread%20Corporate%20%26%20Team%20License%20Inquiry">✉ Email: bm069au@gmail.com</a>
+          </div>
+
+          <div class="tier-card">
+            <div class="tier-price">Offer <span>Even $1</span></div>
+            <div class="tier-title">Pay-What-You-Can Hardship</div>
+            <p>Genuinely strapped for cash and can't afford the <strong>$29 AUD</strong>? Email Brett, explain your situation honestly, and offer whatever you can afford — <strong>even $1</strong>. Everyone with skin in the game gets a real key.</p>
+            <a class="btn-tier" href="mailto:bm069au@gmail.com?subject=Fairybread%20Hardship%20Pay-What-You-Can%20License&amp;body=Hi%20Brett%2C%0A%0AI%20am%20genuinely%20short%20on%20cash%20and%20would%20like%20to%20request%20a%20pay-what-you-can%20v1.x%20license.%0A%0AMy%20situation%3A%20%0AWhat%20I%20can%20afford%3A%20%24">✉ Request Hardship Key</a>
           </div>
         </div>
+
+        <div class="compare-table-wrap fb-licensing-details" style="margin-top:24px; padding:22px 26px;">
+          <h3 style="margin-top:0;">How Fairybread Licensing Works</h3>
+          <div class="fb-license-pillars">
+            <div>
+              <h4>Offline Ed25519 Keyring (Zero Phone-Home DRM)</h4>
+              <p>Licenses verify cryptographically 100% offline using signed <code>FB1-</code> (Core <code>v1.x</code>), <code>FBM1-</code> (Add-On Modules), and <code>FBP1-</code> (Product) keys stored locally in <code>%LOCALAPPDATA%\Fairybread\license.json</code>. Zero telemetry, zero activation servers that can lock you out later.</p>
+            </div>
+            <div>
+              <h4>Official Add-On Plugins</h4>
+              <p>Optional future official add-on plugins (such as the planned <strong>Fairybread Movie Maker</strong> plugin) are licensed separately via cryptographic keyring entitlements and may ship as compiled native binaries (<code>.pyd</code>) whose source is available upon direct audit request.</p>
+            </div>
+            <div>
+              <h4>Proprietary Source-Available (Not Open Source)</h4>
+              <p>Core Python source stays visible so you can audit privacy and security yourself and privately modify your own copy. Public redistribution, mirroring, rebranding, or SaaS hosting/wrapping without written permission is prohibited.</p>
+            </div>
+          </div>
+          <p class="muted-sub" style="margin:14px 0 0;">Read the complete legal terms in <code>LICENSE.txt</code> (also viewable in the <strong>Source</strong> tab) or verify signed builds on <a href="verify.html" style="color:#ffbd59;">verify.html →</a></p>
+        </div>
       </div>
+      <script>
+      (() => {
+        function openPricingIfHashed() {
+          if (location.hash === '#pricing' && typeof switchTab === 'function') {
+            switchTab('beta');
+            const target = document.getElementById('pricing');
+            if (target) {
+              const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+              target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+            }
+          }
+        }
+        window.addEventListener('hashchange', openPricingIfHashed);
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', openPricingIfHashed);
+        } else {
+          openPricingIfHashed();
+        }
+      })();
+      </script>
     </section>
 
     <!-- ================= TAB: READ-ONLY SOURCE CODE VIEWER ================= -->
@@ -615,9 +1662,9 @@
   </main>
 
   <!-- Screenshot Lightbox Modal -->
-  <div id="shotLightbox" class="shot-lightbox" onclick="closeShotLightbox()" style="display:none;">
+  <div id="shotLightbox" class="shot-lightbox" role="dialog" aria-modal="true" aria-labelledby="shotLightboxCap" onclick="closeShotLightbox()" style="display:none;">
     <div class="shot-lightbox-inner" onclick="event.stopPropagation()">
-      <button class="shot-lightbox-close" onclick="closeShotLightbox()" aria-label="Close">✕</button>
+      <button class="shot-lightbox-close" type="button" onclick="closeShotLightbox()" aria-label="Close screenshot preview">✕</button>
       <img id="shotLightboxImg" src="" alt="Fairybread Screenshot" />
       <p id="shotLightboxCap"></p>
     </div>
@@ -640,17 +1687,51 @@
   </footer>
 
   <script>
+    var _lastShotTrigger = null;
     function openShotLightbox(src, cap) {
       var lb = document.getElementById('shotLightbox');
-      document.getElementById('shotLightboxImg').src = src;
+      var img = document.getElementById('shotLightboxImg');
+      var closeBtn = lb ? lb.querySelector('.shot-lightbox-close') : null;
+      _lastShotTrigger = document.activeElement;
+      img.src = src;
+      img.alt = cap || 'Fairybread Screenshot';
       document.getElementById('shotLightboxCap').textContent = cap || '';
       lb.style.display = 'flex';
+      if (closeBtn) closeBtn.focus();
     }
     function closeShotLightbox() {
-      document.getElementById('shotLightbox').style.display = 'none';
+      var lb = document.getElementById('shotLightbox');
+      if (!lb || lb.style.display === 'none') return;
+      lb.style.display = 'none';
+      if (_lastShotTrigger && typeof _lastShotTrigger.focus === 'function') {
+        _lastShotTrigger.focus();
+      }
+      _lastShotTrigger = null;
     }
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeShotLightbox(); });
+    document.querySelectorAll('.shot-card[onclick]').forEach(function (card) {
+      if (!card.hasAttribute('tabindex')) card.setAttribute('tabindex', '0');
+      if (!card.hasAttribute('role')) card.setAttribute('role', 'button');
+      card.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          card.click();
+        }
+      });
+    });
+    document.addEventListener('keydown', function (e) {
+      var lb = document.getElementById('shotLightbox');
+      if (!lb || lb.style.display === 'none') return;
+      if (e.key === 'Escape') {
+        closeShotLightbox();
+      } else if (e.key === 'Tab') {
+        var closeBtn = lb.querySelector('.shot-lightbox-close');
+        if (closeBtn) {
+          e.preventDefault();
+          closeBtn.focus();
+        }
+      }
+    });
   </script>
-  <script src="app.js?v=0.98b"></script>
+  <script src="app.js?v=0.98c"></script>
 </body>
 </html>
