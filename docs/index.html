@@ -19,7 +19,7 @@
   <meta name="twitter:image" content="https://fairybread.me/og-card.png" />
   <link rel="canonical" href="https://fairybread.me/" />
   <link rel="icon" type="image/png" href="fairybread_icon.png" />
-  <link rel="stylesheet" href="styles.css?v=0.98d" />
+  <link rel="stylesheet" href="styles.css?v=0.98b" />
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -552,7 +552,41 @@
       <section class="fb-future" id="fb-future" aria-labelledby="fb-future-title">
         <div class="fb-copy">
           <div class="fb-eyebrow">Fairybread v0.98b · Free Public Beta · Windows 10/11 · Linux Next</div>
-          <h1 id="fb-future-title"><span>All your AI.</span><span>One workstation.</span></h1>
+          <h1 id="fb-future-title" style="font-size:clamp(1.75rem,3.6vw,3.75rem);line-height:1.12;max-width:100%;"><span style="display:block;white-space:normal;text-wrap:balance;overflow-wrap:break-word;">Single AI when you want it.</span> <span style="display:block;white-space:normal;text-wrap:balance;overflow-wrap:break-word;">Multi-AI when you need it.</span></h1>
+          <p class="fb-intro">Choose one AI for a quick, focused answer. Bring several together to compare ideas, challenge assumptions and turn different perspectives into one considered response.</p>
+          <details style="margin:1rem 0;max-width:100%;min-width:0;overflow-wrap:anywhere;">
+            <summary style="cursor:pointer;color:var(--gold,#ffbd59);font-weight:600;line-height:1.5;">Beyond chat — explore what Fairybread can do</summary>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr));gap:1rem;margin-top:1rem;">
+              <article style="min-width:0;">
+                <h3 style="color:var(--gold,#ffbd59);">Picture Studio — Create &amp; Edit</h3>
+                <p>Start with a description or refine an existing picture. Create artwork, banners and graphics, then adjust the image to suit your project.</p>
+              </article>
+              <article style="min-width:0;">
+                <h3 style="color:var(--gold,#ffbd59);">Voice Chat &amp; Speech Input Across Profiles</h3>
+                <p>Have a two-way spoken conversation or dictate your message and read the reply on screen. Choose the voice experience that suits your profile, with or without a 3D avatar.</p>
+              </article>
+              <article style="min-width:0;">
+                <h3 style="color:var(--gold,#ffbd59);">Live Weather Radar Maps &amp; Rich Inline Visuals</h3>
+                <p>See approaching rain on live weather radar maps and explore images and visual information directly inside your conversation.</p>
+              </article>
+              <article style="min-width:0;">
+                <h3 style="color:var(--gold,#ffbd59);">Shared Local Memory Palace</h3>
+                <p>Keep useful context on your computer and share it across your connected AIs. Switch models without having to explain your background all over again.</p>
+              </article>
+              <article style="min-width:0;">
+                <h3 style="color:var(--gold,#ffbd59);">Deep Customizability</h3>
+                <p>Personalize profiles, AI teams, model choices, conversation memory depth and visual themes. Keep an eye on live costs as you work.</p>
+              </article>
+              <article style="min-width:0;">
+                <h3 style="color:var(--gold,#ffbd59);">Windows DPAPI Security &amp; Permission Controls</h3>
+                <p>Protect stored credentials with Windows Data Protection API encryption and manage permissions for connected services and tools.</p>
+              </article>
+              <article style="min-width:0;">
+                <h3 style="color:var(--gold,#ffbd59);">AES-256-GCM Encrypted Full Backup &amp; Restore</h3>
+                <p>Create a password-protected backup of your Fairybread workspace and restore it when you need to recover your setup.</p>
+              </article>
+            </div>
+          </details>
           <p class="fb-intro">Orchestrate 8+ frontier AIs in parallel, keep your memory and DPAPI vault 100% local, generate up to 1200-DPI artwork, speak hands-free, and track every fraction of a cent live.</p>
           <div class="fb-actions">
             <a class="fb-dl dynamic-download-btn" id="heroDownloadBtn" href="https://github.com/bm069au/fairybread/releases/download/v0.98b/Fairybread_v0.98b_Win_x64_Setup.exe">Download v0.98b ↓</a>
@@ -1090,7 +1124,7 @@
       <div class="screenshot-gallery-grid">
         <figure class="shot-card" onclick="openShotLightbox('screenshots/workspace.jpg', 'Multi-AI Workspace — 8 Cloud AIs + Local Ollama + Live Cost Ticker')">
           <img src="screenshots/workspace.jpg" alt="Fairybread Multi-AI Desktop Workspace" loading="lazy" />
-          <figcaption><strong>Multi-AI Workspace</strong><span>8 Cloud AIs + Local Ollama + 1× Flagship Image Mode</span></figcaption>
+          <figcaption><strong>Single AI &amp; Multi-AI Council</strong><span>Direct solo answers or multiple perspectives · Cloud AI, local Ollama &amp; live cost tracking</span></figcaption>
         </figure>
         <figure class="shot-card" onclick="openShotLightbox('screenshots/voice-avatar.jpg', 'Live Voice Mode + 3D Voice Avatar Stage (GPT-6.3 Astra + Speech Engine Selector)')">
           <img src="screenshots/voice-avatar.jpg" alt="Fairybread 3D Voice Avatar Stage and Live Voice Mode" loading="lazy" />
@@ -1200,7 +1234,10 @@
         </div>
         <div class="feature-card">
           <div class="feat-icon">🧠</div>
-          <h3>Multi-AI Deliberation, Live Streaming &amp; Auto-Failover</h3>
+          <h3>Single AI or Multi-AI Council — You Choose</h3>
+          <p><strong>Single AI when you want it.</strong> Ask your preferred model directly without the extra deliberation of a multi-AI round.</p>
+          <p><strong>Multi-AI when you need it.</strong> Bring several models together to review a proposal, compare solutions or examine a difficult question from different angles.</p>
+          <h4>Live Streaming &amp; Automatic Failover</h4>
           <p>Let multiple top AIs cross-check and critique each other live token-by-token. Built on <strong>Wire/Semantic Heartbeat</strong> protection (keeping 10–15+ minute deep-thinking runs alive while aborting dead sockets fast), <strong>Hard Capability Floors</strong> against silent low-tier downgrades, autonomous mid-stream continuation, and automatic retired-model <code>404</code> failover.</p>
         </div>
         <div class="feature-card">
