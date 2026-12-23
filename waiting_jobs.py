@@ -118,6 +118,16 @@ def classify_provider_error(
     except (TypeError, ValueError):
         status = None
 
+    # SDK exceptions may expose the HTTP status only in their message.
+    # Preserve an explicit status and avoid matching parts of longer numbers.
+    if status is None:
+        status_match = re.search(
+            r"(?<!\d)(401|402|403|404|413|429|500|502|503|504)(?!\d)",
+            text,
+        )
+        if status_match:
+            status = int(status_match.group(1))
+
     # Billing exhaustion takes precedence over HTTP 429 and rate-limit wording.
     # Normalize SDK error codes such as MONTHLY_SPENDING_CAP_EXCEEDED.
     billing_text = re.sub(r"[\s_-]+", " ", low)

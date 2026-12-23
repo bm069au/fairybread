@@ -43,6 +43,120 @@ _RUN_CMD_BLOCK_RE = re.compile(
 )
 
 
+def _workspace_markdown_spans(text: str) -> list[tuple[int, int]]:
+    """Return protected Markdown code spans without modifying action payloads."""
+    protected: list[tuple[int, int]] = []
+    fence_start: int | None = None
+    fence_width = 0
+    paragraph_start = 0
+    offset = 0
+
+    def protect_inline(start: int, end: int) -> None:
+        # Pair equal-width backtick runs only within this paragraph.
+        # Unmatched delimiters cannot consume delimiters in later paragraphs.
+        runs = list(re.compile(r"`+").finditer(text, start, end))
+        next_equal: dict[int, int] = {}
+        closing_indices: dict[int, int] = {}
+        for index in range(len(runs) - 1, -1, -1):
+            run = runs[index]
+            width = run.end() - run.start()
+            if width in next_equal:
+                closing_indices[index] = next_equal[width]
+            next_equal[width] = index
+
+        index = 0
+        while index < len(runs):
+            opening = runs[index]
+            before = opening.start()
+            while before > start and text[before - 1] == "\\":
+                before -= 1
+            if (opening.start() - before) % 2:
+                index += 1
+                continue
+            closing_index = closing_indices.get(index)
+            if closing_index is None:
+                index += 1
+                continue
+            protected.append((opening.start(), runs[closing_index].end()))
+            index = closing_index + 1
+
+    for line in text.splitlines(keepends=True):
+        line_start = offset
+        offset += len(line)
+        raw = line.rstrip("\r\n")
+
+        if fence_start is not None:
+            closing = re.fullmatch(r"[ \t]{0,3}(`{3,})[ \t]*", raw)
+            if closing and len(closing.group(1)) >= fence_width:
+                protected.append((fence_start, offset))
+                fence_start = None
+                fence_width = 0
+                paragraph_start = offset
+            continue
+
+        opening = re.fullmatch(r"[ \t]{0,3}(`{3,})[^`]*", raw)
+        if opening:
+            protect_inline(paragraph_start, line_start)
+            fence_start = line_start
+            fence_width = len(opening.group(1))
+            continue
+
+        if not raw.strip():
+            protect_inline(paragraph_start, line_start)
+            paragraph_start = offset
+
+    if fence_start is not None:
+        protected.append((fence_start, len(text)))
+    else:
+        protect_inline(paragraph_start, len(text))
+
+    return protected
+
+
+class _UnquotedWorkspaceActionPattern:
+    """Filter action iteration by opening-tag position, retaining original matches."""
+
+    def __init__(self, pattern: re.Pattern[str]) -> None:
+        self._pattern = pattern
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._pattern, name)
+
+    def finditer(self, string: str, pos: int = 0, endpos: int | None = None):
+        limit = len(string) if endpos is None else min(endpos, len(string))
+        if "`" not in string:
+            yield from self._pattern.finditer(string, pos, limit)
+            return
+
+        spans = _workspace_markdown_spans(string)
+        span_index = 0
+        cursor = max(0, pos)
+        while cursor < limit:
+            match = self._pattern.search(string, cursor, limit)
+            if match is None:
+                break
+
+            while span_index < len(spans) and spans[span_index][1] <= match.start():
+                span_index += 1
+
+            if span_index < len(spans):
+                start, end = spans[span_index]
+                if start <= match.start() < end:
+                    # A quoted incomplete example may have matched through
+                    # a later genuine action. Resume at the protected boundary.
+                    cursor = end
+                    continue
+
+            # Preserve the original match and every byte of its payload.
+            yield match
+            cursor = match.end()
+
+
+_FILE_WRITE_BLOCK_RE = _UnquotedWorkspaceActionPattern(_FILE_WRITE_BLOCK_RE)
+_FILE_PATCH_BLOCK_RE = _UnquotedWorkspaceActionPattern(_FILE_PATCH_BLOCK_RE)
+_RUN_CMD_BLOCK_RE = _UnquotedWorkspaceActionPattern(_RUN_CMD_BLOCK_RE)
+
+
 def _parse_attrs(attr_str: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for k, s_val, i_val in _KV_ATTR_RE.findall(attr_str or ""):

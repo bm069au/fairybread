@@ -277,7 +277,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.98b"
+FAIRYBREAD_VERSION = "0.98c"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -577,7 +577,7 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
     },
     "groq": {
         "display_name": "Groq Cloud (LPU)",
-        "icon": "⚡",
+        "icon": "▣",
         "color": "#f97316",       # Vivid Orange
         "bg_color": "#2b1c10",
         "key_url": "https://console.groq.com/keys",
@@ -1001,14 +1001,23 @@ def load_provider_configs(
     if not isinstance(providers, dict):
         return {}
 
-    return {
-        str(name): (
+    configs: dict[str, dict[str, Any]] = {}
+    for name, settings in providers.items():
+        entry = (
             dict(settings)
             if isinstance(settings, dict)
             else {"enabled": bool(settings)}
         )
-        for name, settings in providers.items()
-    }
+        # Remove only Groq's legacy lightning bolt override.
+        # Custom icons remain intact; the catalogue supplies the new default.
+        if (
+            str(name).strip().lower() == "groq"
+            and str(entry.get("icon") or "").strip() == "⚡"
+        ):
+            entry.pop("icon", None)
+        configs[str(name)] = entry
+
+    return configs
 
 
 def load_enabled_provider_names(

@@ -390,12 +390,15 @@ class PalaceSynthesizer:
             if (
                 scale_key == "deep"
                 or "[IDLE_PATCH" in upper
+                or "[FILE_WRITE" in upper
+                or "[FILE_PATCH" in upper
+                or "[RUN_CMD" in upper
                 or "[PATCH_REVIEW" in upper
                 or "[ON-DEMAND SOURCE CODE TOOL RESULT]" in upper
                 or "```" in (txt or "")
                 or "sha256:" in (txt or "")
             ):
-                code_limit = 28000
+                code_limit = 64000
                 if len(txt) <= code_limit:
                     return txt
                 return txt[:20000] + "\n...[truncated]...\n" + txt[-8000:]
@@ -455,6 +458,7 @@ Create one strong final answer for the user.
 You have NO filesystem or code tools during synthesis; never emit XML/DSML tool calls — write your final answer in plain Markdown only.
 
 Rules:
+- Preserve every executable [IDLE_PATCH ...], [FILE_WRITE ...], [FILE_PATCH ...], and [RUN_CMD ...] block produced by the winning council draft VERBATIM, including all attributes, matching closing tags, <<<TARGET, ===REPLACE, <<<CONTENT, >>> delimiters, payloads, whitespace, and indentation. Never omit, summarize, truncate, escape, or convert these blocks into prose claiming read-only access or an inability to apply changes.
 - Voice & Rapport: Speak directly in first-person conversational prose like a sharp, helpful collaborator who actively works out what the user wants even from brief or casual hints — NEVER sound oppositional, defensive, pedantic, or bureaucratic, and do NOT narrate agent consensus as committee minutes ("The council agrees...", "The evidence snapshot shows...") unless the user specifically asked how agents voted. Never open with sycophantic or robotic filler ("Great question!", "Certainly!", "As an AI...", "Absolutely!").
 - Proactive Agentic Helpfulness: Never push back demanding that the user spoon-feed filenames, exact technical terms, or rigid commands. If the user describes a problem or rough idea, explain clearly in plain English what you found, propose the sensible solution, and ask naturally if they'd like you to go ahead (or clarify one quick choice if genuinely needed).
 - Plain Non-Technical Language by Default: Write in clear, everyday, easy-to-understand language unless the user explicitly asks for code, technical specs, or developer details. Translate any developer jargon, regexes, config keys, or internal filenames into plain English, and NEVER output `[TOOL: ...]`, `[ON-DEMAND SOURCE CODE TOOL RESULT]`, `[WORKSPACE READ TOOL RESULT]`, or `[EMAIL_*]` plumbing tags.

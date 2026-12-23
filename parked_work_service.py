@@ -193,6 +193,14 @@ def park_job(job_id, summary, failure="", *, internal=False):
                        VALUES (?,?,'failure',?)""",
                     (jid, stamp, detail or short),
                 )
+                row = con.execute(
+                    "SELECT retry_of FROM jobs WHERE id=?", (jid,)
+                ).fetchone()
+                if row and row["retry_of"]:
+                    con.execute(
+                        "DELETE FROM jobs WHERE id=? AND state='parked'",
+                        (row["retry_of"],),
+                    )
         if changed:
             _release(jid)
     return bool(changed)
@@ -244,6 +252,19 @@ def complete_job(job_id, *, verified=False):
                 )
         _release(jid)
     return True
+
+
+def discard_in_flight(job_id):
+    """Remove an active in-flight journal cleanly (e.g. turn paused for user input) without touching retry_of."""
+    jid = _job_id(job_id)
+    with _LOCK:
+        with _db() as con:
+            changed = con.execute(
+                "DELETE FROM jobs WHERE id=? AND state='running'", (jid,)
+            ).rowcount
+        if changed:
+            _release(jid)
+    return bool(changed)
 
 
 def recover_interrupted_jobs():

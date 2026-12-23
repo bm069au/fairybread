@@ -657,12 +657,20 @@ def _last_assistant_has_patch_proposal(session_context: str) -> bool:
             "SAY “PROCEED”",
             "WANT ME TO SCOPE IT",
             "BEFORE PATCHING",
+            "APPLY THIS TO",
+            "APPLY CHANGES TO",
+            "REWRITE THE WEBSITE",
+            "BEFORE ANYTHING GOES LIVE",
+            "READY FOR ME TO APPLY",
         )
     ):
         return True
     return bool(
         re.search(
-            r"\b(?:patch|edit|modify|update|apply\s+fix\s+to)\s+(?:`?[a-z0-9_]+\.py`?|the\s+code(?:base)?|the\s+source\s+file)\b",
+            r"\b(?:patch|edit|modify|update|apply\s+fix\s+to)\s+"
+            r"(?:`?docs/[a-z0-9_./-]+\.(?:html|css|js|md|json|py)`?"
+            r"|`?[a-z0-9_.-]+\.(?:py|html|css|js|md|json|qss)`?"
+            r"|the\s+code(?:base)?|the\s+website|the\s+source\s+file)\b",
             last_asst,
             re.IGNORECASE,
         )
@@ -1492,11 +1500,24 @@ def _execute_internal_agent_tools(
                     outputs.append(f"[INTERNAL MCP_CALL ERROR ({srv_ref} / {tool_n})]: {args_err}")
                 else:
                     mcp_res = call_mcp_tool(srv_ref, tool_n, parsed_args)
-                    outputs.append(
+                    _mcp_img_paths: list[str] = []
+                    for _img_p in (mcp_res.get("image_paths") or []):
+                        try:
+                            _img_abs = str(Path(_img_p).resolve())
+                            if Path(_img_abs).is_file():
+                                _mcp_img_paths.append(_img_abs)
+                        except Exception:
+                            continue
+                    _mcp_call_out = (
                         f"[INTERNAL MCP_CALL RESULT ({mcp_res.get('server')} / {mcp_res.get('tool')})]: "
                         f"ok={mcp_res.get('ok')} error={mcp_res.get('error')} "
                         f"output={str(mcp_res.get('text') or '')[:6000]}"
                     )
+                    if _mcp_img_paths:
+                        _mcp_call_out += " " + " ".join(
+                            f'[MCP_IMAGE path="{_p_abs}"]' for _p_abs in _mcp_img_paths
+                        )
+                    outputs.append(_mcp_call_out)
             elif tag_kind in {
                 "SET_VOICE_SENSITIVITY",
                 "ADD_IGNORED_NOISE",
@@ -2818,7 +2839,25 @@ def _handle_provider_runtime_exception(
                 "billing_url": billing_url,
             }
 
-        if waiting_jobs.should_show_credit_popup(provider_name):
+        failsafe_registered = False
+        if action != "PAUSE_WALLET_EMPTY":
+            try:
+                failsafe_registered = bool(
+                    waiting_jobs.mark_provider_failsafe(
+                        provider_name,
+                        reason=str(sel.get("reason") or error_text)[:240],
+                        error_kind="CREDIT_EXHAUSTED",
+                        replacement=str(sel.get("replacement") or ""),
+                        replacement_model=str(sel.get("replacement_model") or ""),
+                        billing_url=billing_url,
+                    )
+                )
+            except Exception:
+                # Retain the existing credit warning if standby registration fails.
+                failsafe_registered = False
+
+        # A new or existing standby outage owns its notification.
+        if not failsafe_registered and waiting_jobs.should_show_credit_popup(provider_name):
             waiting_jobs.mark_credit_popup_shown(provider_name)
             if callable(on_phase_status):
                 try:
@@ -2867,6 +2906,7 @@ def _run_multi_ai_closed_loop_patch_engine(
     health_reg: Any = None,
     cancel_event: Any = None,
     max_review_cycles: int = 4,
+    outer_parked_job_id: str = "",
 ) -> dict[str, Any]:
     """Closed-loop multi-AI staged coding engine: Edit -> Validate -> Repair -> Real-Diff Audit -> Promote."""
     import difflib as _difflib
@@ -3428,7 +3468,11 @@ def _run_multi_ai_closed_loop_patch_engine(
             f"All staged file(s) ALREADY passed AST validation and `py_compile`: {', '.join(staged_files)}.\n\n"
             f"USER REQUEST:\n{effective_question}\n\n"
             f"REAL COMPILED UNIFIED DIFF:\n{unified_diff_text[:96000]}\n\n"
-            "Verify every requirement in USER REQUEST is actually implemented in the diff with no missing helpers, bugs, or regressions.\n"
+            "PARTIAL DIFF RULE: When earlier files in a multi-file or continuation turn were already promoted to `LIVE_DIR`, "
+            f"`REAL COMPILED UNIFIED DIFF` contains ONLY the remaining staged subset (`staged_files`: {', '.join(staged_files)}). "
+            "Audit ONLY whether the staged diff itself is valid, complete for those files, and regression-free. "
+            "Do NOT reject it solely because already-applied files are absent from this partial diff.\n"
+            "Verify every applicable requirement in USER REQUEST for the staged files is implemented with no missing helpers, bugs, or regressions.\n"
             "Reply with ONLY:\n"
             "- `VERDICT: APPROVE` if complete and safe, OR\n"
             "- `VERDICT: FIX: <filename>: <exact bug or missing requirement>` if anything needs fixing."
@@ -3517,16 +3561,22 @@ def _run_multi_ai_closed_loop_patch_engine(
         if staged_files or unified_diff_text or failed_blocks_by_file:
             import parked_work_service as _pws
             _pw_payload = unified_diff_text or "\n\n".join(failed_blocks_by_file.values())
-            _pw_title = f"Unpromoted patch: {', '.join(staged_files or target_files)[:80]}"
-            _pw_jid = _pws.begin_job(effective_question, target="fairybread", title=_pw_title)
-            if _pw_payload:
-                _pws.preserve_code(_pw_jid, _pw_payload, patch=True)
-            _pws.park_job(
-                _pw_jid,
-                summary="; ".join(last_hold_notes or last_rejs or ["Closed-loop patch engine stopped before promotion"])[:400],
-                failure="\n".join(repair_log[-8:]),
-                internal=True,
-            )
+            if outer_parked_job_id:
+                # The outer turn journal owns parking and finalization.
+                if _pw_payload:
+                    _pws.preserve_code(outer_parked_job_id, _pw_payload, patch=True)
+            else:
+                # Standalone callers still need their own parked-work record.
+                _pw_title = f"Unpromoted patch: {', '.join(staged_files or target_files)[:80]}"
+                _pw_jid = _pws.begin_job(effective_question, target="fairybread", title=_pw_title)
+                if _pw_payload:
+                    _pws.preserve_code(_pw_jid, _pw_payload, patch=True)
+                _pws.park_job(
+                    _pw_jid,
+                    summary="; ".join(last_hold_notes or last_rejs or ["Closed-loop patch engine stopped before promotion"])[:400],
+                    failure="\n".join(repair_log[-8:]),
+                    internal=True,
+                )
     except Exception:
         pass
     try:
@@ -3939,12 +3989,13 @@ Rules:
             prior_snip = ""
             if session_context:
                 last_asst = session_context.rsplit("\n\nASSISTANT", 1)[-1].strip()
-                prior_snip = last_asst[:900]
+                prior_snip = last_asst if len(last_asst) <= 2100 else (last_asst[:700] + "\n...[middle omitted]...\n" + last_asst[-1400:])
             try:
                 from palace_ouroboros import get_editable_palace_files
                 palace_files_hint = ", ".join(sorted(f for f in get_editable_palace_files() if f.endswith(".py"))[:20])
             except Exception:
                 palace_files_hint = "orchestrator.py, palace_gui.py, dispatcher.py, idle_service.py, session_store.py, synthesizer.py, search_service.py"
+            palace_files_hint += ", docs/index.html, docs/styles.css, docs/app.js, CHANGELOG.md"
             cls_prompt = (
                 "You are Fairybread's unified semantic intent classifier.\n\n"
                 "Inputs:\n"
@@ -3971,7 +4022,7 @@ Rules:
                 "}\n\n"
                 "Classification rules:\n"
                 "1. DOMAIN:\n"
-                f'   - "fairybread_code" when the user means Fairybread\'s own source code, UI, buttons, scroll bars, settings, icons, tests, runtime services, self-modification behavior, OR any known Fairybread module (e.g. {palace_files_hint}), OR when asking in the Fairybread desktop app to re-check/fix code with no separate external project or repo named.\n'
+                f'   - "fairybread_code" when the user means Fairybread\'s own source code, UI, buttons, scroll bars, settings, icons, tests, runtime services, self-modification behavior, OR any known Fairybread module (e.g. {palace_files_hint}), OR when asking in the Fairybread desktop app to re-check/fix code with no separate external project or repo named. This INCLUDES Fairybread\'s own website/homepage/docs (docs/index.html, docs/styles.css, docs/app.js, docs/*, fairybread.me, CHANGELOG.md).\n'
                 '   - "external_code" ONLY when the user explicitly names/attaches a separate non-Fairybread project, repository (e.g. C#/C++/JS repo, NfoMaker, external Python module), or asks a standalone general programming question unrelated to Fairybread.\n'
                 '   - "visual" when the user wants an image/banner/logo/picture drawn, rendered, edited, retried, refined, or mocked up.\n'
                 '   - "web_search" for weather, current news, latest facts, live prices, and similar requests needing current external info.\n'
@@ -4124,6 +4175,7 @@ Instructions:
         timing_profile: str = "",
         control_coordinator: Any = None,
         dual_gear_mode: str = "",
+        retry_of_job_id: str = "",
     ) -> PalaceRunResult:
         _dg_mode = str(dual_gear_mode or "").strip().lower()
         if _dg_mode not in ("med", "high"):
@@ -4180,6 +4232,7 @@ Instructions:
                 context_depth=context_depth,
                 timing_profile=timing_profile,
                 control_coordinator=control_coordinator,
+                retry_of_job_id=retry_of_job_id,
                 _health_reg=health_reg,
                 _emit_telemetry=_emit_telemetry,
             )
@@ -4211,6 +4264,7 @@ Instructions:
         context_depth: str = "standard",
         timing_profile: str = "",
         control_coordinator: Any = None,
+        retry_of_job_id: str = "",
         _health_reg: Any = None,
         _emit_telemetry: Callable[[dict[str, Any]], None] | None = None,
     ) -> PalaceRunResult:
@@ -4567,7 +4621,10 @@ Instructions:
 
         # Unified Semantic Intent Classifier (replaces natural-language phrase regexes on live turns;
         # deterministic slash commands and offscreen unit tests keep exact backward-compatible paths).
-        _has_prop_ctx = bool(pending_prop is not None or _last_assistant_has_patch_proposal(session_context))
+        # Let the semantic classifier determine whether a prior turn contains
+        # an actionable proposal, without a live keyword or regex pre-filter.
+        _has_prior_turn = bool(pending_prop is not None or _extract_last_assistant_block(session_context).strip())
+        _has_prop_ctx = _has_prior_turn
         _manual_code_cmd = bool(cmd_info.get("include_code")) if "cmd_info" in locals() and isinstance(cmd_info, dict) else False
         _has_explicit_typed_cmd = bool(
             re.match(r"^/(?:autopatch|auto-patch|authpatch|code|tangent|fullrender|single)\b", str(question or "").lstrip(), re.IGNORECASE)
@@ -4578,7 +4635,11 @@ Instructions:
             _has_img_hint = bool(_extract_refs_sem(question))
         except Exception:
             _has_img_hint = False
-        _skip_trivial_router = bool(len((cleaned_q or question or "").strip()) < 8 and not include_palace_code and not _has_prop_ctx)
+        _skip_trivial_router = bool(
+            len((cleaned_q or question or "").strip()) < 8
+            and not include_palace_code
+            and not _has_prior_turn
+        )
         if (
             self.dispatcher is not None
             and not _has_explicit_typed_cmd
@@ -4741,8 +4802,24 @@ Instructions:
                 )
         except Exception:
             pass
+        try:
+            _q_low_tr = str(cleaned_q or question or "").lower()
+            if (
+                include_palace_code
+                or is_autopatch
+                or bool(project_folder)
+                or any(k in _q_low_tr for k in ("website", "docs", "html", "css", "git", "browser", "preview", "tool"))
+            ):
+                import tool_registry as _tr_dir
+                _tr_block = _tr_dir.format_tool_directory_for_prompt()
+                if _tr_block:
+                    extra_blocks.append(_tr_block)
+        except Exception:
+            pass
         _pw_turn_jid = ""
-        if is_autopatch or (bool(include_palace_code) and sm_intent in {"patch"}):
+        _synthesis_paused_for_user = False
+        _pw_retry_of = str(retry_of_job_id or "").strip()
+        if is_autopatch or (bool(include_palace_code) and sm_intent in {"patch"}) or bool(_pw_retry_of):
             try:
                 import parked_work_service as _pws_run
                 _pw_turn_jid = _pws_run.begin_job(
@@ -4750,6 +4827,7 @@ Instructions:
                     target="fairybread" if is_autopatch else "external",
                     title=" ".join(str(cleaned_q or question).split())[:100],
                     project_folder=str(project_folder or ""),
+                    retry_of=_pw_retry_of,
                 )
             except Exception:
                 _pw_turn_jid = ""
@@ -6601,6 +6679,21 @@ Instructions:
                 f_params = inspect.signature(fn).parameters
                 f_vk = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in f_params.values())
                 f_kw: dict[str, Any] = {"provider_names": [target_p]}
+                _mcp_imgs: list[Path] = []
+                if fu_prompt:
+                    _seen_mcp_imgs: set[str] = set()
+                    for _mcp_path_s in re.findall(r'\[MCP_IMAGE\s+path="([^"]+)"\]', fu_prompt or ""):
+                        try:
+                            _mcp_abs = str(Path(_mcp_path_s).resolve())
+                            if _mcp_abs not in _seen_mcp_imgs and Path(_mcp_abs).is_file():
+                                _seen_mcp_imgs.add(_mcp_abs)
+                                _mcp_imgs.append(Path(_mcp_abs))
+                                if len(_mcp_imgs) >= 4:
+                                    break
+                        except Exception:
+                            continue
+                if _mcp_imgs and (f_vk or "images" in f_params):
+                    f_kw["images"] = _mcp_imgs
                 _fu_overrides = dict(eff_overrides) if eff_overrides else {}
                 if use_executor and _dg_mode in ("med", "high"):
                     try:
@@ -7679,6 +7772,11 @@ Instructions:
                                             "otherwise explain briefly why no patch is warranted.\n\n"
                                             + "\n\n".join(_r2_sections)
                                         )
+                                        if on_phase_status is not None:
+                                            try:
+                                                on_phase_status({"event": "phase", "text": f"{r_name.capitalize()}: writing Round {round_num} post-read follow-up…"})
+                                            except Exception:
+                                                pass
                                         _r2_followup = _dispatch_internal_followup(
                                             r_name, _r2_followup_prompt
                                         )
@@ -7714,6 +7812,11 @@ Instructions:
                                     if is_technical_turn
                                     else "Summarize the finding cleanly in plain everyday language without raw code or tool tags."
                                 )
+                                if on_phase_status is not None:
+                                    try:
+                                        on_phase_status({"event": "phase", "text": f"{r_name.capitalize()}: writing Round {round_num} post-read follow-up…"})
+                                    except Exception:
+                                        pass
                                 _r2_fu = _dispatch_internal_followup(
                                     r_name,
                                     f"USER QUESTION:\n{effective_question}\n\nYOUR ROUND 2 DRAFT:\n{txt}\n\nLIVE INTERNAL RESULT:\n{_r2_tool_out[:36_000]}\n\n"
@@ -9254,20 +9357,65 @@ Instructions:
                         if _h_cnt > 0:
                             peer_patch_candidates.append((_h_cnt, _p_name, _p_txt))
                 peer_patch_candidates.sort(key=lambda x: x[0], reverse=True)
+
+                try:
+                    from palace_ouroboros import normalize_editable_relpath as _norm_rel
+                except Exception:
+                    _norm_rel = None
+
+                def _peer_patch_file_key(raw: Any) -> str:
+                    """Compare relative paths without merging unrelated nested files."""
+                    rel = str(raw or "").strip().replace("\\", "/")
+                    if not rel:
+                        return ""
+                    if _norm_rel is not None:
+                        try:
+                            normalized = _norm_rel(rel)
+                            if normalized:
+                                rel = str(normalized).replace("\\", "/")
+                        except Exception:
+                            pass
+                    while rel.startswith("./"):
+                        rel = rel[2:]
+                    rel = rel.lower()
+                    return Path(rel).name if "/" not in rel else rel
+
+                _syn_evaluated_keys = {
+                    _peer_patch_file_key(f) for f in _syn_evaluated_files if f
+                }
+
                 for _, _bp_name, _bp_txt in peer_patch_candidates:
                     _saw_structured_patch_blocks = True
-                    try:
-                        from palace_ouroboros import normalize_editable_relpath as _norm_rel
-                    except Exception:
-                        _norm_rel = lambda raw: Path(raw).name
                     _bp_blocks = _extract_structured_patch_blocks(_bp_txt)
-                    _bp_files = [_norm_rel(b["file"]) for b in _bp_blocks]
-                    _applied_keys = {Path(af).name.lower() for af in applied_files}
-                    if all(
-                        (Path(f).name.lower() in _applied_keys and not rejection_notes)
-                        or (Path(f).name.lower() in _syn_evaluated_files and Path(f).name.lower() in _final_held_files)
-                        for f in _bp_files
-                    ):
+                    _applied_keys = {
+                        _peer_patch_file_key(af) for af in applied_files if af
+                    }
+                    _held_keys = {
+                        _peer_patch_file_key(hf) for hf in _final_held_files if hf
+                    }
+
+                    # Applied Synthesis files remain resolved even if another
+                    # file generated a rejection. Preserve Synthesis holds too.
+                    _resolved_peer_keys = _syn_evaluated_keys & (
+                        _applied_keys | _held_keys
+                    )
+                    if not rejection_notes:
+                        _resolved_peer_keys.update(_applied_keys)
+                    _resolved_peer_keys.discard("")
+
+                    # Strip resolved blocks before review, including mixed
+                    # proposals containing both completed and outstanding files.
+                    _skip_peer_files = {
+                        b["file_key"]
+                        for b in _bp_blocks
+                        if _peer_patch_file_key(b["file"]) in _resolved_peer_keys
+                    }
+                    if _skip_peer_files:
+                        _bp_txt = _strip_patch_blocks_safely(
+                            _bp_txt, only_files=_skip_peer_files
+                        )
+                        _bp_blocks = _extract_structured_patch_blocks(_bp_txt)
+                    if not _bp_blocks:
                         continue
                     _peer_extra_reviews: dict[str, list[dict[str, str]]] = {}
                     _peer_verdicts = _evaluate_patch_consensus_by_file(
@@ -9287,13 +9435,14 @@ Instructions:
                     _peer_conf_files = {
                         f
                         for f, v in _peer_verdicts.items()
-                        if v["status"] == "confirmed" and (not applied_files or bool(rejection_notes) or f not in _applied_keys)
+                        if v["status"] == "confirmed"
+                        and _peer_patch_file_key(f) not in _resolved_peer_keys
                     }
                     _peer_fresh_conf = _filter_stale_base_files(_peer_conf_files)
                     _peer_held_files |= (_peer_conf_files - _peer_fresh_conf)
                     _peer_conf_files = _peer_fresh_conf
                     for _phf in _peer_held_files:
-                        if _phf in _syn_evaluated_files:
+                        if _peer_patch_file_key(_phf) in _syn_evaluated_keys:
                             continue
                         _ph_note = (_peer_verdicts.get(_phf) or {}).get("hold_note", "")
                         if _phf not in _final_held_files:
@@ -9304,7 +9453,11 @@ Instructions:
                             synthesis.text = f"{synthesis.text}\n\n---\n{_ph_note}".strip()
                     if _peer_conf_files:
                         _bp_exec_txt = _bp_txt
-                        _strip_peer_keys = _peer_held_files | (_applied_keys if (applied_files and not rejection_notes) else set())
+                        _strip_peer_keys = _peer_held_files | {
+                            b["file_key"]
+                            for b in _extract_structured_patch_blocks(_bp_txt)
+                            if _peer_patch_file_key(b["file"]) in _resolved_peer_keys
+                        }
                         if _strip_peer_keys:
                             _bp_exec_txt = _strip_patch_blocks_safely(_bp_txt, only_files=_strip_peer_keys)
                         if _extract_structured_patch_blocks(_bp_exec_txt):
@@ -9359,11 +9512,36 @@ Instructions:
                 )
                 _syn_raw_txt = (synthesis.text or "") if synthesis else ""
                 _syn_upper = _syn_raw_txt.upper()
+                _pause_excuse_hit = False
+                if "PAUSED — WAITING FOR USER INPUT" in _syn_upper or "[PAUSED" in _syn_upper:
+                    _pause_line = next(
+                        (
+                            ln.lower()
+                            for ln in _syn_raw_txt.splitlines()
+                            if ("paused — waiting for user input" in ln.lower() or "[paused" in ln.lower())
+                        ),
+                        "",
+                    )
+                    _pause_excuse_hit = any(
+                        tok in _pause_line
+                        for tok in (
+                            "no patch bridge",
+                            "lack a patch bridge",
+                            "no file-write",
+                            "cannot write files",
+                            "can't write files",
+                            "unable to write files",
+                            "no consensus gate",
+                        )
+                    )
                 if (is_autopatch or explicit_autopatch_requested) and not approval_gated_request:
                     _synthesis_paused_for_user = bool(
                         synthesis
                         and _syn_raw_txt
-                        and "[NEEDS_USER_DECISION:" in _syn_upper
+                        and (
+                            "[NEEDS_USER_DECISION:" in _syn_upper
+                            or ("PAUSED — WAITING FOR USER INPUT" in _syn_upper and not _pause_excuse_hit)
+                        )
                     )
                 else:
                     _synthesis_paused_for_user = bool(
@@ -9387,16 +9565,6 @@ Instructions:
                     _is_post_reboot_continuation_prompt(effective_question)
                     or _is_post_reboot_continuation_prompt(cleaned_q or question)
                 )
-                _post_reboot_done = bool(
-                    _is_post_reboot_cont
-                    and not _saw_structured_patch_blocks
-                    and not rejection_notes
-                    and not _final_held_files
-                    and _is_post_reboot_verified_complete(
-                        synthesis.text if (synthesis and synthesis.text) else "",
-                        active_results,
-                    )
-                )
                 _missing_manifest_targets = [
                     _tf
                     for _tf in _collect_multi_ai_target_files(
@@ -9409,6 +9577,19 @@ Instructions:
                     )
                     if Path(_tf).name.lower() not in {Path(af).name.lower() for af in applied_files}
                 ]
+                _post_reboot_done = bool(
+                    _is_post_reboot_cont
+                    and not _saw_structured_patch_blocks
+                    and not rejection_notes
+                    and not _final_held_files
+                    and (
+                        _is_post_reboot_verified_complete(
+                            synthesis.text if (synthesis and synthesis.text) else "",
+                            active_results,
+                        )
+                        or not _missing_manifest_targets
+                    )
+                )
                 _synthesis_verified_already_in_place = bool(
                     not _saw_structured_patch_blocks
                     and not rejection_notes
@@ -9463,6 +9644,7 @@ Instructions:
                         health_reg=_health_reg,
                         cancel_event=cancel_event,
                         max_review_cycles=4,
+                        outer_parked_job_id=locals().get("_pw_turn_jid") or "",
                     )
                     if _closed_res.get("ran"):
                         _closed_loop_handled = True
@@ -9941,7 +10123,7 @@ Instructions:
                     if _pw_turn_jid and (
                         _held_by_consensus_notes
                         or rejection_notes
-                        or (is_autopatch and not _synthesis_paused_for_user and not _post_reboot_done and not bool(_closed_res.get("no_op_verified")))
+                        or (is_autopatch and not _synthesis_paused_for_user and not _post_reboot_done and not bool(_closed_res.get("no_op_verified")) and not _synthesis_verified_already_in_place)
                     ):
                         try:
                             import parked_work_service as _pws_fail
@@ -9962,7 +10144,12 @@ Instructions:
                             _pw_turn_jid = ""
                         except Exception:
                             pass
-                    elif _pw_turn_jid and (_post_reboot_done or bool(_closed_res.get("no_op_verified"))):
+                    elif _pw_turn_jid and (
+                        _post_reboot_done
+                        or bool(_closed_res.get("no_op_verified"))
+                        or _synthesis_verified_already_in_place
+                        or (bool(_pw_retry_of) and not _synthesis_paused_for_user and not is_autopatch)
+                    ):
                         try:
                             import parked_work_service as _pws_done
                             _pws_done.complete_job(_pw_turn_jid, verified=True)
@@ -10663,6 +10850,16 @@ Instructions:
                         session_id=sess_id,
                         contributors=result.contributors,
                     )
+            except Exception:
+                pass
+        if _pw_turn_jid:
+            try:
+                import parked_work_service as _pws_end
+                if _synthesis_paused_for_user:
+                    _pws_end.discard_in_flight(_pw_turn_jid)
+                else:
+                    _pws_end.complete_job(_pw_turn_jid, verified=True)
+                _pw_turn_jid = ""
             except Exception:
                 pass
         return result

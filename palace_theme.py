@@ -336,6 +336,38 @@ def no_history_qicon(active: bool = False) -> QIcon:
     return QIcon(pix)
 
 
+def sidebar_toggle_qicon(collapsed: bool = False, is_light: bool = False) -> QIcon:
+    """Draw the sidebar outline and illuminate only its expanded left pane."""
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QPainterPath
+
+    pix = QPixmap(18, 18)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        accent = QColor("#2563eb" if is_light else "#58a6ff")
+        muted = QColor("#64748b" if is_light else NEUTRAL_GREY)
+        ink = muted if collapsed else accent
+
+        frame = QRectF(1.5, 2.5, 15.0, 13.0)
+        outline = QPainterPath()
+        outline.addRoundedRect(frame, 2.5, 2.5)
+
+        if not collapsed:
+            painter.save()
+            painter.setClipPath(outline)
+            painter.fillRect(QRectF(1.5, 2.5, 5.0, 13.0), accent)
+            painter.restore()
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(ink, 1.0))
+        painter.drawPath(outline)
+        painter.drawLine(QPointF(6.5, 3.0), QPointF(6.5, 15.0))
+    finally:
+        painter.end()
+    return QIcon(pix)
+
 def tangent_qicon(active: bool = False) -> QIcon:
     """Branching Y-fork icon: Pure Grey when OFF, Yellow (#eab308) when ON."""
     pix = QPixmap(18, 18)
@@ -3908,8 +3940,12 @@ def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
     txt_body = "#1f2328" if is_light else "#c9d1d9"
     txt_code = "#1f2328" if is_light else "#d0d7de"
     txt_muted = "#57606a" if is_light else "#8b949e"
+    _dyn_bg = f"#{bg_hex}" if len(bg_hex) == 6 else "#0d1117"
+    _dyn_acc = derive_complementary_chat_accents(_dyn_bg, is_light=is_light)
+    txt_inline_code = str(t_dict.get("chat_code_fg") or _dyn_acc["code_fg"])
+    txt_link = str(t_dict.get("chat_link_fg") or _dyn_acc["link_fg"])
 
-    cache_key = f"{raw}\n@@THEME:{'L' if is_light else 'D'}"
+    cache_key = f"{raw}\n@@THEME:{'L' if is_light else 'D'}:{bg_hex}"
     has_snapshot_tag = "[PALACE_UI_SNAPSHOT" in raw
     if has_snapshot_tag:
         snap_gen_mtime = -1
@@ -3977,12 +4013,12 @@ def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
         lang = (match.group(1) or "").strip()
         code_txt = html.escape(match.group(2) or "")
         lang_hdr = (
-            f'<div style="color:{txt_muted}; font-size:11px; font-family:Consolas,monospace; margin-bottom:4px;">{html.escape(lang)}</div>'
+            f'<div style="color:{txt_muted}; font-size:11px; font-family:\'Cascadia Mono\', Consolas, monospace; margin-bottom:4px;">{html.escape(lang)}</div>'
             if lang else ""
         )
         block = (
             f'<table width="100%" cellspacing="0" cellpadding="10" style="margin:8px 0; background:{card_bg}; border:1px solid {card_border};">'
-            f'<tr><td style="font-family:Consolas,monospace; font-size:12px; color:{txt_code}; white-space:pre-wrap;">'
+            f'<tr><td style="font-family:\'Cascadia Mono\', Consolas, monospace; font-size:12.5px; color:{txt_code}; white-space:pre-wrap;">'
             f'{lang_hdr}{code_txt}</td></tr></table>'
         )
         idx = len(code_blocks)
@@ -3993,8 +4029,8 @@ def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
 
     def _replace_inline_code(match: re.Match) -> str:
         code_span = (
-            f'<span style="background:{code_inline_bg}; color:{txt_code}; font-family:Consolas,monospace; '
-            f'padding:1px 5px; border-radius:4px;">{html.escape(match.group(1))}</span>'
+            f'<span style="color:{txt_inline_code}; font-family:\'Cascadia Mono\', Consolas, monospace; '
+            f'font-size:13px;">{html.escape(match.group(1))}</span>'
         )
         idx = len(inline_codes)
         inline_codes.append(code_span)
@@ -4273,6 +4309,48 @@ def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
         cells = _split_md_row(s)
         return bool(cells) and all(re.match(r"^:?-{2,}:?$", c.replace(" ", "")) for c in cells)
 
+    html_parts: list[str] = []
+    list_stack: list[tuple[str, int]] = []
+    para_buf: list[str] = []
+
+    def _close_lists(target_depth: int = 0) -> None:
+        while len(list_stack) > target_depth:
+            html_parts.append(f"</{list_stack.pop()[0]}>")
+
+    def _flush_para() -> None:
+        if para_buf:
+            joined = "<br>".join(para_buf)
+            html_parts.append(
+                f'<p style="margin-top:0px; margin-bottom:9px; line-height:140%; color:{txt_body}; font-size:14px;">{joined}</p>'
+            )
+            para_buf.clear()
+
+    def _format_inline(seg: str) -> str:
+        # Markdown links [label](https://...) first, then bare https:// URLs, then bold **text**.
+        link_tokens: list[str] = []
+
+        def _stash_link(m: re.Match) -> str:
+            lbl = m.group(1)
+            url = m.group(2)
+            tok = f'<a href="{url}" style="color:{txt_link}; text-decoration:none;">{lbl}</a>'
+            idx_l = len(link_tokens)
+            link_tokens.append(tok)
+            return f"@@PALACE_LINK_{idx_l}@@"
+
+        seg = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", _stash_link, seg)
+        seg = re.sub(
+            r"(https?://[^\s<)]+)",
+            lambda m: (
+                link_tokens.append(f'<a href="{m.group(1)}" style="color:{txt_link}; text-decoration:none;">{m.group(1)}</a>')
+                or f"@@PALACE_LINK_{len(link_tokens) - 1}@@"
+            ),
+            seg,
+        )
+        seg = re.sub(r"\*\*(.+?)\*\*", rf'<b style="color:{txt_subhead};">\1</b>', seg)
+        for idx_l, tok in enumerate(link_tokens):
+            seg = seg.replace(f"@@PALACE_LINK_{idx_l}@@", tok)
+        return seg
+
     li = 0
     n_lines = len(lines)
     while li < n_lines:
@@ -4284,6 +4362,8 @@ def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
             and (li + 1) < n_lines
             and _is_md_table_sep(lines[li + 1].strip())
         ):
+            _flush_para()
+            _close_lists(0)
             headers = _split_md_row(stripped)
             li += 2
             body_rows: list[list[str]] = []
@@ -4296,7 +4376,7 @@ def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
                     break
             th_cells = "".join(
                 f'<th align="left" style="background:{card_hdr_bg}; color:{txt_subhead}; font-weight:700; '
-                f'border:1px solid {tbl_border}; padding:6px 10px; font-size:12px;">{h}</th>'
+                f'border:1px solid {tbl_border}; padding:6px 10px; font-size:12.5px;">{_format_inline(h)}</th>'
                 for h in headers
             )
             tr_blocks: list[str] = []
@@ -4305,45 +4385,79 @@ def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
                 padded = list(row_cells) + [""] * max(0, len(headers) - len(row_cells))
                 tds = "".join(
                     f'<td style="background:{bg_row}; color:{txt_body}; border:1px solid {card_border}; '
-                    f'padding:5px 10px; font-size:12.5px;">{c}</td>'
+                    f'padding:6px 10px; font-size:13px;">{_format_inline(c)}</td>'
                     for c in padded[:len(headers)]
                 )
                 tr_blocks.append(f"<tr>{tds}</tr>")
             tbl_html = (
                 f'<table cellspacing="0" cellpadding="0" '
-                f'style="margin:8px 0; border-collapse:collapse; border:1px solid {tbl_border}; width:100%;">'
+                f'style="margin:10px 0; border-collapse:collapse; border:1px solid {tbl_border}; width:100%;">'
                 f'<tr>{th_cells}</tr>{"".join(tr_blocks)}</table>'
             )
-            out_lines.append(tbl_html)
+            html_parts.append(tbl_html)
+            continue
+        if not stripped:
+            _flush_para()
+            _close_lists(0)
+            li += 1
+            continue
+        if re.fullmatch(r"@@PALACE_(?:CODE|IMG)_\d+@@", stripped):
+            _flush_para()
+            _close_lists(0)
+            html_parts.append(stripped)
+            li += 1
             continue
         if stripped in {"---", "***", "___"}:
-            out_lines.append(f'<hr style="border:none; border-top:1px solid {card_border}; margin:10px 0;">')
+            _flush_para()
+            _close_lists(0)
+            html_parts.append(f'<hr style="border:none; border-top:1px solid {card_border}; margin:12px 0;">')
             li += 1
             continue
-        if stripped.startswith("#### "):
-            out_lines.append(f'<div style="font-size:13.5px; font-weight:700; color:{txt_subhead}; margin-top:8px;">{stripped[5:]}</div>')
+        m_h = re.match(r"^(#{1,4})\s+(.*)$", stripped)
+        if m_h:
+            _flush_para()
+            _close_lists(0)
+            lvl = len(m_h.group(1))
+            fs = {1: 18, 2: 16, 3: 15, 4: 14}.get(lvl, 14)
+            h_col = txt_head if lvl <= 2 else txt_subhead
+            html_parts.append(
+                f'<p style="margin-top:{14 if lvl <= 3 else 10}px; margin-bottom:6px; '
+                f'font-size:{fs}px; font-weight:700; color:{h_col}; line-height:130%;">{_format_inline(m_h.group(2))}</p>'
+            )
             li += 1
             continue
-        if stripped.startswith("### "):
-            out_lines.append(f'<div style="font-size:14.5px; font-weight:700; color:{txt_subhead}; margin-top:10px; margin-bottom:2px;">{stripped[4:]}</div>')
+        m_ul = re.match(r"^(\s*)[*-]\s+(.*)$", line)
+        m_ol = re.match(r"^(\s*)\d+\.\s+(.*)$", line)
+        if m_ul or m_ol:
+            _flush_para()
+            m_li = m_ul or m_ol
+            indent = len(m_li.group(1))
+            tag = "ul" if m_ul else "ol"
+            while list_stack and list_stack[-1][1] > indent:
+                html_parts.append(f"</{list_stack.pop()[0]}>")
+            if list_stack and list_stack[-1][1] == indent and list_stack[-1][0] != tag:
+                html_parts.append(f"</{list_stack.pop()[0]}>")
+            if not list_stack or list_stack[-1][1] < indent:
+                ml = 18 if indent == 0 else 22
+                mt = 3 if indent > 0 else 2
+                mb = 3 if indent > 0 else 8
+                html_parts.append(
+                    f'<{tag} style="margin-top:{mt}px; margin-bottom:{mb}px; margin-left:{ml}px; -qt-list-indent:1;">'
+                )
+                list_stack.append((tag, indent))
+            li_mb = 3 if indent > 0 else 5
+            html_parts.append(
+                f'<li style="margin-bottom:{li_mb}px; line-height:140%; color:{txt_body}; font-size:14px;">{_format_inline(m_li.group(2))}</li>'
+            )
             li += 1
             continue
-        if stripped.startswith("## "):
-            out_lines.append(f'<div style="font-size:15.5px; font-weight:700; color:{txt_head}; margin-top:12px; margin-bottom:3px;">{stripped[3:]}</div>')
-            li += 1
-            continue
-        if stripped.startswith("# "):
-            out_lines.append(f'<div style="font-size:16.5px; font-weight:700; color:{txt_head}; margin-top:12px; margin-bottom:4px;">{stripped[2:]}</div>')
-            li += 1
-            continue
-        if stripped.startswith("* ") or stripped.startswith("- "):
-            line = f"&nbsp;&nbsp;• {stripped[2:]}"
-        out_lines.append(line)
+        _close_lists(0)
+        para_buf.append(_format_inline(stripped))
         li += 1
 
-    formatted = "<br>".join(out_lines)
-    # Bold **text**
-    formatted = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", formatted)
+    _flush_para()
+    _close_lists(0)
+    formatted = "\n".join(html_parts)
 
     # Restore inline code, fenced code blocks, and rendered images
     for idx, icblock in enumerate(inline_codes):
@@ -5344,6 +5458,42 @@ def ensure_min_contrast_color(
     return primary if contrast_ratio(primary, bg_hex) > best_cr else best_hex
 
 
+def derive_complementary_chat_accents(bg_hex: str, is_light: bool = False) -> dict[str, str]:
+    """Compute readable, background-contrasting inline code & link text colors (no highlight boxes).
+
+    Neutral themes (HSL saturation < 0.28) use crisp Antigravity ice-blue.
+    Chromatic themes rotate +180° on the hue wheel (e.g. blue ocean -> warm gold)
+    and enforce >= 5.5:1 WCAG contrast via ensure_min_contrast_color().
+    """
+    import colorsys
+
+    br, bg, bb = _parse_rgb_hex(bg_hex, (13, 17, 23))
+    hue, _lum, sat = colorsys.rgb_to_hls(br / 255.0, bg / 255.0, bb / 255.0)
+    h_deg = hue * 360.0
+    if sat < 0.28:
+        acc_h = 214.0
+    else:
+        acc_h = (h_deg + 180.0) % 360.0
+        if 75.0 <= acc_h <= 135.0:
+            acc_h = 42.0 if acc_h < 105.0 else 188.0
+
+    def _hls_hex(hd: float, lum: float, st: float) -> str:
+        rf, gf, bf = colorsys.hls_to_rgb((hd % 360.0) / 360.0, max(0.0, min(1.0, lum)), max(0.0, min(1.0, st)))
+        return f"#{int(round(rf * 255)):02x}{int(round(gf * 255)):02x}{int(round(bf * 255)):02x}"
+
+    if is_light:
+        raw_code_fg = _hls_hex(acc_h, 0.34, 0.78)
+        raw_link_fg = _hls_hex((acc_h + 8.0) % 360.0, 0.38, 0.85)
+    else:
+        raw_code_fg = _hls_hex(acc_h, 0.76, 0.82)
+        raw_link_fg = _hls_hex((acc_h + 8.0) % 360.0, 0.70, 0.88)
+
+    return {
+        "code_fg": ensure_min_contrast_color(raw_code_fg, bg_hex, min_ratio=5.5),
+        "link_fg": ensure_min_contrast_color(raw_link_fg, bg_hex, min_ratio=5.5),
+    }
+
+
 def enforce_theme_readability_guardrails(theme_dict: dict[str, Any]) -> dict[str, Any]:
     """Enforce minimum visible difference on all menus, text, buttons, bubbles, and borders."""
     t = dict(theme_dict or {})
@@ -5384,6 +5534,9 @@ def enforce_theme_readability_guardrails(theme_dict: dict[str, Any]) -> dict[str
     ub_bd = str(t.get("user_bubble_border") or send_bg)
     t["user_bubble_border"] = ensure_min_contrast_color(ub_bd, bg_main, min_ratio=1.65)
     t["bg_hover"] = bg_hover
+    _dyn_acc = derive_complementary_chat_accents(bg_main, is_light=(color_luma_255(bg_main) >= 150.0))
+    t["chat_code_fg"] = _dyn_acc["code_fg"]
+    t["chat_link_fg"] = _dyn_acc["link_fg"]
     return t
 
 
@@ -5549,7 +5702,7 @@ def build_theme_stylesheet(theme_id: str = "dark") -> str:
     txt_muted = t["text_muted"]
     send_bg = t["send_bg"]
     send_fg = t["send_fg"]
-    font_main = _sanitize_skin_font(t.get("font_main"), "Segoe UI Variable")
+    font_main = _sanitize_skin_font(t.get("font_main"), "Inter")
     font_accent = _sanitize_skin_font(t.get("font_accent"), font_main)
     btn_style = str(t.get("button_style") or "modern").strip().lower()
     bdr_style = str(t.get("border_style") or "clean").strip().lower()
@@ -5658,7 +5811,7 @@ def build_theme_stylesheet(theme_id: str = "dark") -> str:
         sidebar_bg = bg_side
     chk_qss = build_checkbox_qss(send_bg, bg_card, border, bg_main)
     return f"""
-QMainWindow {{ background: {bg_main}; color: {txt}; font-family: "{font_main}", "Segoe UI"; font-size: 13px; }}
+QMainWindow {{ background: {bg_main}; color: {txt}; font-family: "{font_main}", "Inter", "Segoe UI Variable Text", "Segoe UI"; font-size: 13px; }}
 QDialog, QDialog QLabel, QDialog QCheckBox, QDialog QPushButton, QDialog QComboBox, QDialog QLineEdit, QDialog QSpinBox, QDialog QTextEdit, QDialog QListWidget#sidebarList {{ background: transparent; color: {txt}; font-family: "Segoe UI Variable Text", "Inter", "Aptos", "Segoe UI", sans-serif; font-size: 11.5px; }}
 QDialog {{ background: {bg_main}; color: {txt}; }}
 QDialog QScrollArea, QDialog QScrollArea > QWidget, QDialog QScrollArea > QWidget > QWidget, QDialog QStackedWidget {{ background: {bg_main}; color: {txt}; border: none; }}

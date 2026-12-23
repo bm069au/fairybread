@@ -120,12 +120,25 @@ def update_all_version_references(ver: str) -> str:
         )
         p_ug.write_text(ug, encoding="utf-8")
 
-    # 4. Website: docs/index.html, docs/app.js, catalog_feed_template.json & docs/feed/catalog.json
+    # 4. Website: docs/app.js (update FIRST so SHA-256 hash matches committed bytes), docs/index.html, catalog_feed_template.json & docs/feed/catalog.json
+    p_js = ROOT / "docs" / "app.js"
+    if p_js.is_file():
+        js = p_js.read_text(encoding="utf-8")
+        js = re.sub(r"const currentSiteVersion = 'v0\.\d+[a-z]?';", f"const currentSiteVersion = 'v{ver}';", js)
+        p_js.write_text(js, encoding="utf-8")
+
+    p_css = ROOT / "docs" / "styles.css"
+    css_sha8 = hashlib.sha256(p_css.read_bytes()).hexdigest()[:8] if p_css.is_file() else ""
+    js_sha8 = hashlib.sha256(p_js.read_bytes()).hexdigest()[:8] if p_js.is_file() else ""
+
     p_idx = ROOT / "docs" / "index.html"
     if p_idx.is_file():
         idx = p_idx.read_text(encoding="utf-8")
-        idx = re.sub(r"styles\.css\?v=0\.\d+[a-z]?", f"styles.css?v={ver}", idx)
-        idx = re.sub(r"app\.js\?v=0\.\d+[a-z]?", f"app.js?v={ver}", idx)
+        css_q = f"styles.css?v={ver}-{css_sha8}" if css_sha8 else f"styles.css?v={ver}"
+        js_q = f"app.js?v={ver}-{js_sha8}" if js_sha8 else f"app.js?v={ver}"
+        idx = re.sub(r'styles\.css(?:\?v=[^"\'>\s]+)?', css_q, idx)
+        idx = re.sub(r'app\.js(?:\?v=[^"\'>\s]+)?', js_q, idx)
+        idx = re.sub(r'"softwareVersion"\s*:\s*"0\.\d+[a-z]?"', f'"softwareVersion": "{ver}"', idx)
         idx = re.sub(
             r'(<span class="brand-tag dynamic-version-tag">)v0\.\d+[a-z]?(</span>)',
             rf"\g<1>v{ver}\2",
@@ -139,12 +152,6 @@ def update_all_version_references(ver: str) -> str:
         idx = re.sub(r"⬇ Download v0\.\d+[a-z]? \(Win_x64\)", f"⬇ Download v{ver} (Win_x64)", idx)
         idx = re.sub(r"⬇ Download Fairybread v0\.\d+[a-z]?", f"⬇ Download Fairybread v{ver}", idx)
         p_idx.write_text(idx, encoding="utf-8")
-
-    p_js = ROOT / "docs" / "app.js"
-    if p_js.is_file():
-        js = p_js.read_text(encoding="utf-8")
-        js = re.sub(r"const currentSiteVersion = 'v0\.\d+[a-z]?';", f"const currentSiteVersion = 'v{ver}';", js)
-        p_js.write_text(js, encoding="utf-8")
 
     for cat_p in (ROOT / "catalog_feed_template.json", ROOT / "docs" / "feed" / "catalog.json"):
         if cat_p.is_file():
@@ -198,7 +205,7 @@ def sync_local_directories() -> None:
             for dst_root in dst_roots:
                 if dst_root.exists():
                     for f in s_sub.rglob("*"):
-                        if not f.is_file() or "__pycache__" in f.parts or f.suffix == ".pyc":
+                        if not f.is_file() or "__pycache__" in f.parts or ".fairybread" in f.parts or f.suffix == ".pyc":
                             continue
                         if f.suffix == ".py":
                             compile(f.read_text(encoding="utf-8", errors="replace"), str(f), "exec")
@@ -265,6 +272,8 @@ def commit_and_push_git(ver: str, notes: str) -> None:
     extra_paths = [
         "streaming/",
         "docs/",
+        ":(exclude)docs/.fairybread",
+        ":(exclude)docs/ARCHITECTURE_MAP.md",
         "assets/avatars/",
         "theme_assets/",
         "fairybread_setup.iss",

@@ -990,7 +990,7 @@ class GuidedSetupWizardDialog(QDialog):
             if hasattr(self, "wizard_perm_mode_combo"):
                 from access_policy import save_access_permissions
                 sel_perm = str(self.wizard_perm_mode_combo.currentData() or "default")
-                save_access_permissions({"mode": sel_perm}, config_path=self.config_path)
+                save_access_permissions({"permission_mode": sel_perm}, config_path=self.config_path)
             save_ui_settings({"setup_wizard_completed": True}, config_path=self.config_path)
         except Exception as exc:
             QMessageBox.warning(self, "Setup Save Error", str(exc))
@@ -1129,7 +1129,7 @@ class GuidedSetupWizardDialog(QDialog):
         s_lay.addWidget(s_lbl)
 
         from access_policy import load_access_permissions
-        cur_perm = str(load_access_permissions(self.config_path).get("mode") or "default")
+        cur_perm = str(load_access_permissions(self.config_path).get("permission_mode") or "default")
         self.wizard_perm_mode_combo = QComboBox()
         self.wizard_perm_mode_combo.addItem("Request Review — Ask before every file edit or command (Safest)", "request_review")
         self.wizard_perm_mode_combo.addItem("Default — Safe read-only tools automatic; ask before writes (Recommended)", "default")

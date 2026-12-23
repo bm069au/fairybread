@@ -169,13 +169,15 @@ def load_access_permissions(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
         "allow_self_patch": True,
     }
 
-    if has_ap and raw_dict.get("permission_mode"):
-        out["permission_mode"] = normalize_permission_mode(raw_dict.get("permission_mode"))
+    raw_pm = raw_dict.get("permission_mode") or raw_dict.get("mode")
+    if has_ap and raw_pm:
+        out["permission_mode"] = normalize_permission_mode(raw_pm)
     else:
         ad_raw = data.get("agent_defaults")
         if isinstance(ad_raw, dict) and ad_raw.get("approval_policy"):
             out["permission_mode"] = normalize_permission_mode(ad_raw.get("approval_policy"))
 
+    # Honour the selected permission mode without changing it during reads.
     if "write_exclusions" in raw_dict:
         out["write_exclusions"] = _sanitize_exclusions(raw_dict.get("write_exclusions"))
     if "allow_workspace_writes" in raw_dict:
@@ -195,8 +197,12 @@ def save_access_permissions(
     data = _read_raw_config(config_path)
     merged = load_access_permissions(config_path)
 
-    if "permission_mode" in (settings or {}):
-        merged["permission_mode"] = normalize_permission_mode(settings["permission_mode"])
+    if "permission_mode" in (settings or {}) or "mode" in (settings or {}):
+        merged["permission_mode"] = normalize_permission_mode(
+            settings.get("permission_mode")
+            if "permission_mode" in settings
+            else settings.get("mode")
+        )
     if "write_exclusions" in (settings or {}):
         merged["write_exclusions"] = _sanitize_exclusions(settings["write_exclusions"])
     for flag in ("allow_workspace_writes", "allow_shell_commands", "allow_self_patch"):

@@ -458,7 +458,7 @@ def parse_turn_commands(
         _strip_cmd(tm)
         cleaned_user = cleaned_user[:tm.start()].rstrip(" ,;:-")
 
-    cleaned_user = re.sub(r"[ \t]{2,}", " ", cleaned_user.strip()).strip(" ,;:-")
+    cleaned_user = re.sub(r"(?<=\S)[ \t]{2,}", " ", cleaned_user.strip()).strip(" ,;:-")
     if found_cmds:
         cleaned_user = re.sub(
             r"(?:\s+\b(?:and|then|with|to|please|now))+\s*$",

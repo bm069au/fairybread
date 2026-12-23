@@ -19,7 +19,7 @@ from uuid import uuid4
 import webbrowser
 
 from PySide6.QtCore import QBuffer, QEvent, QIODevice, QMimeData, QObject, QPoint, QRect, QRectF, QSize, QStringListModel, QThread, QTimer, Qt, QUrl, Signal, Slot
-from PySide6.QtGui import QAction, QActionGroup, QBrush, QCloseEvent, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon, QImage, QImageReader, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut, QSyntaxHighlighter, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QAction, QActionGroup, QBrush, QCloseEvent, QColor, QCursor, QFont, QFontDatabase, QFontMetrics, QGuiApplication, QIcon, QImage, QImageReader, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut, QSyntaxHighlighter, QTextCharFormat, QTextCursor
 try:
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
 except Exception:
@@ -323,6 +323,7 @@ def _is_light_theme(t_dict: dict) -> bool:
 
 
 from palace_theme import (
+    sidebar_toggle_qicon,
     AI_BG_COLORS,
     AI_COLORS,
     AI_DISPLAY_NAMES,
@@ -362,7 +363,7 @@ from palace_theme import (
 if os.name == 'nt':
     try:
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('Fairybread.Palace.Desktop.1')
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('BrettMoore.Fairybread.Palace.Desktop.v3')
     except Exception:
         pass
 
@@ -11872,7 +11873,7 @@ class ManageAIsDialog(QDialog):
             self.setup_status_profiles_lbl.setText(
                 f'✅ Profiles & Multi-AI Squads: Built-in defaults ready ({squads_n} custom preset(s) saved)'
             )
-            ap_mode = str(load_access_permissions(self.config_path).get('mode') or 'default')
+            ap_mode = str(load_access_permissions(self.config_path).get('permission_mode') or 'default')
             self.setup_status_voice_lbl.setText(
                 f'✅ Voice, Memory & Safety: Speak Only & Full Conversation enabled · Permission Mode: {ap_mode}'
             )
@@ -13088,6 +13089,8 @@ class PalaceWindow(QMainWindow):
                 app_inst.setWindowIcon(icon)
         except Exception:
             pass
+        QTimer.singleShot(150, self._apply_win32_taskbar_icon)
+        QTimer.singleShot(150, self._refresh_top_dock_geometry)
         self.resize(1120, 740)
         self.setMinimumSize(860, 600)
         self.setAcceptDrops(True)
@@ -13395,6 +13398,7 @@ class PalaceWindow(QMainWindow):
 
         self.chat = ChatBrowser()
         self.chat.setObjectName('chatView')
+        self.chat.document().setDocumentMargin(14)
         self.chat.setAccessibleName('Conversation history')
         self.chat.setOpenLinks(False)
         self.chat.setAcceptDrops(True)
@@ -14708,10 +14712,32 @@ class PalaceWindow(QMainWindow):
         self._pending_saved_sidebar_width: int | None = None
         splitter.splitterMoved.connect(self._on_main_splitter_moved)
         self._setup_sidebar_splitter_handle()
+        self.sidebar_widget = splitter.widget(0)
+        self._sidebar_collapsed = bool(load_ui_settings(self.config_path).get('sidebar_collapsed', False))
+        # The current UI settings loader filters unrecognized preference keys.
+        # Retain a config-specific Qt fallback across unrelated settings saves.
+        from PySide6.QtCore import QSettings
+        self._sidebar_visibility_settings = QSettings('Fairybread', 'Palace')
+        self._sidebar_visibility_key = f'left_sidebar/{self.config_path}/collapsed'
+        self._sidebar_collapsed = self._sidebar_visibility_settings.value(
+            self._sidebar_visibility_key, self._sidebar_collapsed, type=bool
+        )
         QTimer.singleShot(0, self._apply_default_splitter_width)
+        if self._sidebar_collapsed:
+            QTimer.singleShot(0, lambda: self.toggle_left_sidebar(True, save=False))
+        QShortcut(QKeySequence('Ctrl+B'), self, self.toggle_left_sidebar)
         QShortcut(QKeySequence('Ctrl+O'), self, self.choose_files)
         QShortcut(QKeySequence('Ctrl+N'), self, self.new_conversation)
         QShortcut(QKeySequence('Escape'), self, self.stop_active_turn)
+        self._mcp_emergency_shortcut = QShortcut(
+            QKeySequence('Ctrl+Shift+Backspace'), self
+        )
+        self._mcp_emergency_shortcut.setContext(
+            Qt.ShortcutContext.ApplicationShortcut
+        )
+        self._mcp_emergency_shortcut.activated.connect(
+            self._trigger_mcp_emergency_stop
+        )
         QShortcut(QKeySequence('Ctrl+Alt+F'), self, lambda: self._toggle_show_skipped_fillers())
         self.apply_theme(self.active_theme, render_chat=False)
         self._last_session_mtime = 0.0
@@ -15119,6 +15145,12 @@ class PalaceWindow(QMainWindow):
         self.theme_menu.setToolTipsVisible(True)
         self._rebuild_theme_menu()
         view_menu.addSeparator()
+        self.view_sidebar_act = QAction('Left Sidebar\tCtrl+B', self)
+        self.view_sidebar_act.setCheckable(True)
+        self.view_sidebar_act.setChecked(True)
+        self.view_sidebar_act.setToolTip('Hide / Show Left Sidebar (Ctrl+B)')
+        self.view_sidebar_act.triggered.connect(lambda _checked=False: self.toggle_left_sidebar())
+        view_menu.addAction(self.view_sidebar_act)
         mem_act = QAction('Shared Memory Panel', self)
         mem_act.setToolTip('Show or hide the right-hand Memory Palace side panel')
         mem_act.triggered.connect(lambda: self.memory_button.click())
@@ -15240,8 +15272,10 @@ class PalaceWindow(QMainWindow):
         # Right-docked top-bar controls (single source of truth; reclaims old 40px header strip)
         top_dock_widget = QWidget(menubar)
         top_dock_layout = QHBoxLayout(top_dock_widget)
-        top_dock_layout.setContentsMargins(6, 2, 32, 2)
+        top_dock_layout.setContentsMargins(6, 0, 32, 0)
         top_dock_layout.setSpacing(6)
+        self._top_dock_widget = top_dock_widget
+        self._top_dock_layout = top_dock_layout
 
         self.conversation_title = ResponsiveBarLabel('New conversation')
         self.conversation_title.hide()
@@ -15258,7 +15292,7 @@ class PalaceWindow(QMainWindow):
         )
         self.attached_folder_chip.clicked.connect(self.attach_folder_to_current_project)
         self.attached_folder_chip.hide()
-        top_dock_layout.addWidget(self.attached_folder_chip)
+        top_dock_layout.addWidget(self.attached_folder_chip, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.update_available_btn = QPushButton('⬆ Update Available')
         self.update_available_btn.setObjectName('updateAvailableButton')
@@ -15272,7 +15306,7 @@ class PalaceWindow(QMainWindow):
         )
         self.update_available_btn.clicked.connect(self.show_update_available_dialog)
         self.update_available_btn.hide()
-        top_dock_layout.addWidget(self.update_available_btn)
+        top_dock_layout.addWidget(self.update_available_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.idle_switch_btn = QPushButton(' Experimental: OFF')
         self.idle_switch_btn.setIcon(idle_moon_qicon(False))
@@ -15290,7 +15324,7 @@ class PalaceWindow(QMainWindow):
         )
         self.idle_switch_btn.toggled.connect(self._on_idle_switch_toggled)
         self.idle_switch_btn.hide()
-        top_dock_layout.addWidget(self.idle_switch_btn)
+        top_dock_layout.addWidget(self.idle_switch_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.parked_work_btn = QPushButton('⚠ 0 Parked')
         self.parked_work_btn.setObjectName('parkedWorkButton')
@@ -15299,7 +15333,7 @@ class PalaceWindow(QMainWindow):
         self.parked_work_btn.setToolTip('View failed or interrupted jobs safely parked in Memory Palace')
         self.parked_work_btn.clicked.connect(self.show_parked_work_dialog)
         self.parked_work_btn.hide()
-        top_dock_layout.addWidget(self.parked_work_btn)
+        top_dock_layout.addWidget(self.parked_work_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.no_history_btn = QPushButton(' History')
         self.no_history_btn.setIcon(no_history_qicon(False))
@@ -15315,7 +15349,7 @@ class PalaceWindow(QMainWindow):
             'QPushButton:checked { background: #2c1517; color: #ef4444; border: 1px solid #ef4444; font-weight: 700; }'
         )
         self.no_history_btn.toggled.connect(self._on_no_history_toggled)
-        top_dock_layout.addWidget(self.no_history_btn)
+        top_dock_layout.addWidget(self.no_history_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.memory_split_frame = QFrame()
         self.memory_split_frame.setObjectName('memorySplitFrame')
@@ -15341,10 +15375,28 @@ class PalaceWindow(QMainWindow):
         self.memory_menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.memory_split_layout.addWidget(self.memory_menu_btn)
         self.memory_menu_btn.clicked.connect(self._show_memory_split_menu)
-        top_dock_layout.addWidget(self.memory_split_frame)
+        top_dock_layout.addWidget(self.memory_split_frame, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._refresh_memory_split_button_style()
         menubar.setCornerWidget(top_dock_widget, Qt.Corner.TopRightCorner)
+
+        left_dock_widget = QWidget(menubar)
+        left_dock_layout = QHBoxLayout(left_dock_widget)
+        left_dock_layout.setContentsMargins(6, 0, 2, 0)
+        left_dock_layout.setSpacing(0)
+        self.sidebar_toggle_btn = QPushButton()
+        self.sidebar_toggle_btn.setObjectName('topIconButton')
+        self.sidebar_toggle_btn.setCheckable(True)
+        self.sidebar_toggle_btn.setChecked(True)
+        self.sidebar_toggle_btn.setFixedSize(28, 24)
+        self.sidebar_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sidebar_toggle_btn.setToolTip('Hide / Show Left Sidebar (Ctrl+B)')
+        self.sidebar_toggle_btn.setIcon(sidebar_toggle_qicon(collapsed=False, is_light=False))
+        self.sidebar_toggle_btn.clicked.connect(lambda _checked=False: self.toggle_left_sidebar())
+        left_dock_layout.addWidget(self.sidebar_toggle_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        menubar.setCornerWidget(left_dock_widget, Qt.Corner.TopLeftCorner)
+
+        self._refresh_top_dock_geometry()
         self._top_menus = {
             'file': file_menu,
             'edit': edit_menu,
@@ -15355,6 +15407,67 @@ class PalaceWindow(QMainWindow):
             'settings': tools_menu,
             'help': help_menu,
         }
+
+    def _refresh_top_dock_geometry(self) -> None:
+        """Force QMenuBar to recalculate its TopRightCorner width & height so pills stay vertically centered."""
+        try:
+            dock = getattr(self, '_top_dock_widget', None)
+            lay = getattr(self, '_top_dock_layout', None)
+            mb = self.menuBar()
+            if dock is None or lay is None or mb is None:
+                return
+            lay.invalidate()
+            lay.activate()
+            dock.adjustSize()
+            hint_w = max(0, int(lay.sizeHint().width() or dock.sizeHint().width()))
+            bar_h = max(28, int(mb.height() or 0), int(mb.sizeHint().height() or 0))
+            dock.setFixedSize(hint_w, bar_h)
+            mb.setCornerWidget(dock, Qt.Corner.TopRightCorner)
+            mb.updateGeometry()
+            mb.repaint()
+        except Exception:
+            pass
+
+    def _apply_win32_taskbar_icon(self) -> None:
+        """Apply native Win32 ICON_BIG / ICON_SMALL from fairybread_icon.ico so pythonw.exe shows the mascot on the taskbar."""
+        if sys.platform != 'win32' or os.environ.get('QT_QPA_PLATFORM') == 'offscreen':
+            return
+        try:
+            import ctypes
+            ico_path = Path(__file__).resolve().parent / 'fairybread_icon.ico'
+            if not ico_path.is_file():
+                try:
+                    from palace_theme import get_resource_path
+                    ico_path = Path(get_resource_path('fairybread_icon.ico'))
+                except Exception:
+                    return
+            if not ico_path.is_file():
+                return
+            user32 = ctypes.windll.user32
+            user32.LoadImageW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+            user32.LoadImageW.restype = ctypes.c_void_p
+            user32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p]
+            user32.SendMessageW.restype = ctypes.c_ssize_t
+            IMAGE_ICON = 1
+            LR_LOADFROMFILE = 0x00000010
+            WM_SETICON = 0x0080
+            ICON_SMALL = 0
+            ICON_BIG = 1
+            cx_big = int(user32.GetSystemMetrics(11) or 32)
+            cy_big = int(user32.GetSystemMetrics(12) or 32)
+            cx_sm = int(user32.GetSystemMetrics(49) or 16)
+            cy_sm = int(user32.GetSystemMetrics(50) or 16)
+            h_big = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, cx_big, cy_big, LR_LOADFROMFILE)
+            h_sm = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, cx_sm, cy_sm, LR_LOADFROMFILE)
+            hwnd = ctypes.c_void_p(int(self.winId()))
+            if h_big:
+                self._win32_hicon_big = h_big
+                user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, ctypes.c_void_p(h_big))
+            if h_sm:
+                self._win32_hicon_small = h_sm
+                user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, ctypes.c_void_p(h_sm))
+        except Exception:
+            pass
 
     def open_emergency_rescue_dialog(self):
         """High-contrast failsafe dialog to restore Default Theme Only or All Default Settings."""
@@ -16072,6 +16185,7 @@ class PalaceWindow(QMainWindow):
             total, critical = 0, 0
         if total <= 0:
             btn.setVisible(False)
+            self._refresh_top_dock_geometry()
             return
         btn.setText(f'⚠ {total} Parked')
         if critical > 0:
@@ -16089,6 +16203,7 @@ class PalaceWindow(QMainWindow):
             )
             btn.setToolTip(f'{total} parked job(s) waiting — click for summary')
         btn.setVisible(True)
+        self._refresh_top_dock_geometry()
 
     def show_parked_work_dialog(self, parent_widget: QWidget | None = None):
         """Two-step Zero-Loss Parked Work Library viewer (Summary first, Full Record on demand)."""
@@ -16166,14 +16281,17 @@ class PalaceWindow(QMainWindow):
 
         cur_rec_id = {'id': '', 'input': '', 'target': 'external'}
         det_btns = QHBoxLayout()
-        det_fix_btn = QPushButton('Fix Bug First / Retry')
-        det_fix_btn.setStyleSheet('background:#0078d4; color:#ffffff; border:1px solid #1a8be0; border-radius:5px; padding:5px 14px; font-weight:600;')
+        det_resubmit_btn = QPushButton('Resubmit')
+        det_resubmit_btn.setStyleSheet('background:#238636; color:#ffffff; border:1px solid #2ea043; border-radius:5px; padding:5px 14px; font-weight:600;')
+        det_fix_btn = QPushButton('Fix Fairybread Bug')
+        det_fix_btn.setStyleSheet('background:#3e1d20; color:#ff8a80; border:1px solid #dc3545; border-radius:5px; padding:5px 12px; font-weight:600;')
         det_copy_btn = QPushButton('Copy All')
         det_copy_btn.setStyleSheet('background:#2b2d30; color:#f0f6fc; border:1px solid #3c4048; border-radius:5px; padding:5px 12px;')
         det_clear_btn = QPushButton('Clear')
         det_clear_btn.setStyleSheet('background:#2b2d30; color:#f0f6fc; border:1px solid #3c4048; border-radius:5px; padding:5px 12px;')
         det_back_btn = QPushButton('Back')
         det_back_btn.setStyleSheet('background:#2b2d30; color:#f0f6fc; border:1px solid #3c4048; border-radius:5px; padding:5px 12px;')
+        det_btns.addWidget(det_resubmit_btn)
         det_btns.addWidget(det_fix_btn)
         det_btns.addWidget(det_copy_btn)
         det_btns.addStretch(1)
@@ -16188,6 +16306,36 @@ class PalaceWindow(QMainWindow):
             if hasattr(self, 'composer') and txt:
                 self.composer.setPlainText(txt)
             dlg.accept()
+
+        def _resubmit_job(jid: str):
+            rec = _pws.full_record(jid)
+            if not rec:
+                self.show_notice('That parked record is no longer present.')
+                _rebuild_cards()
+                return
+            orig = str(rec.get('original_input') or '').strip()
+            if self._is_post_reboot_continuation_msg(orig):
+                m_req = re.findall(r'for user request:\s*"([^"]+)"', orig)
+                if m_req:
+                    prompt_txt = f'Finish and verify this previously parked task:\n\n{m_req[-1].strip()}'
+                else:
+                    stripped = re.sub(r'^(?:/code\s*)?\[POST-REBOOT CONTINUATION[^\]]*\]:\s*', '', orig).strip()
+                    prompt_txt = stripped or orig
+            else:
+                prompt_txt = orig
+            self._pending_retry_parked_id = ''
+            if hasattr(self, 'composer') and prompt_txt:
+                self.composer.setPlainText(prompt_txt)
+            try:
+                _pws.clear_parked(jid, confirmed=True)
+            except Exception:
+                pass
+            try:
+                self._refresh_parked_work_pill()
+            except Exception:
+                pass
+            dlg.accept()
+            QTimer.singleShot(50, self.send_message)
 
         def _open_details(jid: str):
             rec = _pws.full_record(jid)
@@ -16218,7 +16366,8 @@ class PalaceWindow(QMainWindow):
                     log_lines.append(f"[{ev.get('stamp') or ''}] ({ek}) {str(ev.get('body') or '')[:400]}")
             det_log_box.setPlainText('\n'.join(log_lines).strip())
             det_code_box.setPlainText('\n\n'.join(code_parts) if code_parts else '(No patch or code blocks were captured before exit.)')
-            det_fix_btn.setText('Fix Fairybread Bug' if is_crit else 'Retry / Load Prompt')
+            det_fix_btn.setVisible(is_crit)
+            det_fix_btn.setText('Fix Fairybread Bug')
             stack.setCurrentIndex(1)
 
         def _rebuild_cards():
@@ -16269,17 +16418,21 @@ class PalaceWindow(QMainWindow):
                 det_b = QPushButton('View Full Details')
                 det_b.setStyleSheet('background:#0078d4; color:#ffffff; border:1px solid #1a8be0; border-radius:4px; padding:4px 12px; font-weight:600; font-size:11.5px;')
                 det_b.clicked.connect(lambda _c=False, j=r['id']: _open_details(j))
-                act_b = QPushButton('Fix Bug First' if is_crit else 'Retry')
-                act_b.setStyleSheet(f'background:{badge_bg}; color:{badge_fg}; border:1px solid {bar_col}; border-radius:4px; padding:4px 12px; font-size:11.5px;')
-                act_b.clicked.connect(lambda _c=False, j=r['id'], crit=is_crit: _send_to_composer(
-                    f"Investigate and fix the parked Fairybread bug ({j[:8]}) first, preserving its original work."
-                    if crit else str((_pws.full_record(j) or {}).get('original_input') or '')
-                ))
+                resub_b = QPushButton('Resubmit')
+                resub_b.setStyleSheet('background:#238636; color:#ffffff; border:1px solid #2ea043; border-radius:4px; padding:4px 12px; font-weight:600; font-size:11.5px;')
+                resub_b.clicked.connect(lambda _c=False, j=r['id']: _resubmit_job(j))
                 clr_b = QPushButton('Clear')
                 clr_b.setStyleSheet('background:#2b2d30; color:#c9d1d9; border:1px solid #3c4048; border-radius:4px; padding:4px 10px; font-size:11.5px;')
                 clr_b.clicked.connect(lambda _c=False, j=r['id']: (_pws.clear_parked(j, confirmed=True), _rebuild_cards()))
                 b_row.addWidget(det_b)
-                b_row.addWidget(act_b)
+                b_row.addWidget(resub_b)
+                if is_crit:
+                    act_b = QPushButton('Fix Bug First')
+                    act_b.setStyleSheet(f'background:{badge_bg}; color:{badge_fg}; border:1px solid {bar_col}; border-radius:4px; padding:4px 12px; font-size:11.5px;')
+                    act_b.clicked.connect(lambda _c=False, j=r['id']: _send_to_composer(
+                        f"Investigate and fix the parked Fairybread bug ({j[:8]}) first, preserving its original work."
+                    ))
+                    b_row.addWidget(act_b)
                 b_row.addStretch(1)
                 b_row.addWidget(clr_b)
                 cl.addLayout(b_row)
@@ -16291,9 +16444,9 @@ class PalaceWindow(QMainWindow):
             f"=== INPUT ===\n{det_inp_box.toPlainText()}\n\n=== LOG ===\n{det_log_box.toPlainText()}\n\n=== CODE/PATCHES ===\n{det_code_box.toPlainText()}"
         ))
         det_clear_btn.clicked.connect(lambda: (_pws.clear_parked(cur_rec_id['id'], confirmed=True), stack.setCurrentIndex(0), _rebuild_cards()))
+        det_resubmit_btn.clicked.connect(lambda: _resubmit_job(cur_rec_id['id']))
         det_fix_btn.clicked.connect(lambda: _send_to_composer(
             f"Investigate and fix the parked Fairybread bug ({cur_rec_id['id'][:8]}) first, preserving its original work."
-            if cur_rec_id['target'] == 'fairybread' else cur_rec_id['input']
         ))
 
         foot = QHBoxLayout()
@@ -18360,10 +18513,17 @@ class PalaceWindow(QMainWindow):
         else:
             should_auto_start = bool(auto_start_voice)
 
-        if not should_auto_start and (
-            getattr(self, '_talk_only_mode', False)
-            or (hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())
-        ):
+        cur_vm = str(getattr(self, 'active_voice_mode', '') or '').strip().lower()
+        mic_live = hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked()
+        preserve_dictation = (
+            not should_auto_start
+            and raw_vm != 'fast_voice'
+            and mic_live
+            and cur_vm in {'input_only', 'auto_send_silent'}
+        )
+        if preserve_dictation:
+            eff_voice_mode = cur_vm
+        elif not should_auto_start and (getattr(self, '_talk_only_mode', False) or mic_live):
             self.stop_all_voice_modes(exit_talk_only=True)
         self._talk_only_mode = (raw_vm == 'fast_voice')
         self.current_squad_label = label
@@ -18503,20 +18663,25 @@ class PalaceWindow(QMainWindow):
             pass
 
     def _on_top_provider_badge_clicked(self, name: str):
-        if self.worker is not None:
-            self._show_provider_badge_info(name)
-            return
         cur_active = (self.provider_states.get(name) is True)
         cur_vis_status = str((self.provider_details.get(name) or {}).get('status') or '')
         if cur_active and cur_vis_status in {
             'Timeout', 'Cutoff', 'Limited', 'No Plan', 'Auth Err',
             'Bad Model', 'Unavailable', 'Failed', 'Stopped', 'Too Big', 'Tier Cap',
         }:
-            # Clicking a warning/stopped chip clears the transient state and resets its circuit for retry!
+            # Allow manual circuit recovery even while a turn is running.
             self._reset_provider_health(name)
+            try:
+                import waiting_jobs
+                waiting_jobs.clear_provider_failsafe(name)
+            except Exception:
+                pass
             self.set_provider_status(name, 'Enabled', provider_color(name))
             self.status_label.setTextFormat(Qt.TextFormat.RichText)
             self.status_label.setText(f'{format_ai_badge_html(name)} · Ready & active (circuit reset)')
+            return
+        if self.worker is not None:
+            self._show_provider_badge_info(name)
             return
         self._toggle_provider_quick(name, not cur_active)
 
@@ -18529,7 +18694,10 @@ class PalaceWindow(QMainWindow):
     ):
         """Exclusive Solo-AI selector for menus: activates ONLY `name` and unselects all other AIs."""
         from local_cli_provider import CLI_PROVIDER_TO_PLATFORM
-        if getattr(self, '_talk_only_mode', False) or (hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked()):
+        cur_vm = str(getattr(self, 'active_voice_mode', '') or '').strip().lower()
+        mic_live = hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked()
+        preserve_dictation = mic_live and cur_vm in {'input_only', 'auto_send_silent'}
+        if not preserve_dictation and (getattr(self, '_talk_only_mode', False) or mic_live):
             self.stop_all_voice_modes(exit_talk_only=True)
         self._talk_only_mode = False
         self.current_squad_label = ''
@@ -19409,6 +19577,88 @@ class PalaceWindow(QMainWindow):
         try:
             import mcp_client
 
+            # One-click MCP presets and backend-authoritative control mode.
+            preset_row = QHBoxLayout()
+            preset_row.setContentsMargins(0, 0, 0, 0)
+            preset_row.setSpacing(6)
+
+            def _add_mcp_preset(preset_id):
+                try:
+                    mcp_client.add_preset_mcp_server(preset_id)
+                except Exception as exc:
+                    self.show_notice(f'Could not add MCP preset: {exc}')
+                    return
+                self._refresh_plugins_view()
+
+            for preset_label, preset_id in (
+                ('＋ Web Browser (agent-browser)', 'agent_browser_isolated'),
+                ('＋ Live Chrome/Edge CDP', 'agent_browser_live_cdp'),
+                ('＋ Windows Desktop (Windows-MCP)', 'windows_mcp_desktop'),
+            ):
+                preset_btn = QPushButton(preset_label)
+                preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                preset_btn.clicked.connect(
+                    lambda _checked=False, target=preset_id: _add_mcp_preset(target)
+                )
+                preset_row.addWidget(preset_btn)
+
+            preset_row.addStretch(1)
+
+            mode_combo = QComboBox()
+            self.mcp_control_mode_combo = mode_combo
+            mode_combo.addItem('Observer (Read-Only)', 'observer')
+            mode_combo.addItem('Active Control', 'active')
+            mode_combo.setToolTip('Select the MCP control mode')
+            mode_combo.setPlaceholderText('Mode unavailable')
+            mode_combo.setCurrentIndex(-1)
+
+            def _sync_mcp_control_mode():
+                previous = mode_combo.blockSignals(True)
+                try:
+                    mode_combo.setCurrentIndex(-1)
+                    actual_mode = mcp_client.get_mcp_control_mode()
+                    actual_index = mode_combo.findData(actual_mode)
+                    if actual_index < 0:
+                        raise ValueError(f'Unknown MCP control mode: {actual_mode!r}')
+                    mode_combo.setCurrentIndex(actual_index)
+                finally:
+                    mode_combo.blockSignals(previous)
+
+            def _change_mcp_control_mode(index):
+                if index < 0:
+                    return
+                mode = mode_combo.itemData(index)
+                error = None
+                try:
+                    mcp_client.set_mcp_control_mode(mode)
+                except Exception as exc:
+                    error = str(exc)
+
+                try:
+                    _sync_mcp_control_mode()
+                except Exception as sync_exc:
+                    message = f'Could not verify MCP control mode: {sync_exc}'
+                    if error is not None:
+                        message = f'Could not change MCP control mode: {error}. {message}'
+                    self.show_notice(message)
+                    return
+
+                if error is not None:
+                    self.show_notice(f'Could not change MCP control mode: {error}')
+                elif mode_combo.currentData() != mode:
+                    self.show_notice(
+                        f'MCP control mode remains {mode_combo.currentText()}.'
+                    )
+
+            try:
+                _sync_mcp_control_mode()
+            except Exception as exc:
+                self.show_notice(f'Could not read MCP control mode: {exc}')
+
+            mode_combo.currentIndexChanged.connect(_change_mcp_control_mode)
+            preset_row.addWidget(mode_combo)
+            lay.addLayout(preset_row)
+
             mcp_servers = mcp_client.load_mcp_servers()
             if not mcp_servers:
                 empty_mcp = QFrame()
@@ -19595,24 +19845,98 @@ class PalaceWindow(QMainWindow):
         splitter = getattr(self, 'main_splitter', None)
         if splitter is None:
             return
-        target_w = self._get_default_sidebar_width()
+        is_collapsed = bool(
+            getattr(self, '_sidebar_collapsed', False)
+            or (hasattr(self, 'sidebar_widget') and not self.sidebar_widget.isVisible())
+        )
+        left_w = 0 if is_collapsed else self._get_default_sidebar_width()
         total_w = max(900, splitter.width() or self.width() or 1120)
         mem_vis = hasattr(self, 'memory_panel') and self.memory_panel.isVisible()
         mem_w = 295 if mem_vis else 0
-        mid_w = max(380, total_w - target_w - mem_w - splitter.handleWidth())
-        splitter.setSizes([target_w, mid_w, mem_w])
+        handle_w = 0 if is_collapsed else splitter.handleWidth()
+        mid_w = max(380, total_w - left_w - mem_w - handle_w)
+        splitter.setSizes([left_w, mid_w, mem_w])
 
     def _on_memory_panel_toggled_preserve_sidebar(self, visible: bool):
         splitter = getattr(self, 'main_splitter', None)
         if splitter is None or not visible:
             return
+        is_collapsed = bool(
+            getattr(self, '_sidebar_collapsed', False)
+            or (hasattr(self, 'sidebar_widget') and not self.sidebar_widget.isVisible())
+        )
         cur_sizes = splitter.sizes()
-        left_w = cur_sizes[0] if cur_sizes and cur_sizes[0] >= 200 else 275
-        left_w = max(200, min(520, left_w))
+        if is_collapsed:
+            left_w = 0
+        else:
+            left_w = (
+                cur_sizes[0] if cur_sizes and cur_sizes[0] >= 200
+                else self._get_default_sidebar_width()
+            )
+            left_w = max(200, min(520, left_w))
         total_w = max(860, sum(cur_sizes) if cur_sizes else self.width())
         mem_w = 295
         mid_w = max(360, total_w - left_w - mem_w)
         splitter.setSizes([left_w, mid_w, mem_w])
+
+    def toggle_left_sidebar(self, collapsed: bool | None = None, *, save: bool = True):
+        splitter = getattr(self, 'main_splitter', None)
+        if splitter is None or getattr(self, 'sidebar_widget', None) is None:
+            return
+
+        target_collapsed = (
+            not bool(getattr(self, '_sidebar_collapsed', False))
+            if collapsed is None else bool(collapsed)
+        )
+        cur_sizes = splitter.sizes()
+        total_w = max(900, splitter.width() or self.width() or 1120)
+        mem_vis = hasattr(self, 'memory_panel') and self.memory_panel.isVisible()
+        mem_w = (
+            cur_sizes[2] if len(cur_sizes) > 2 and cur_sizes[2] > 0 else 295
+        ) if mem_vis else 0
+
+        # Never treat a programmatic collapse as a saved sidebar resize.
+        self._sidebar_collapsed = target_collapsed
+        previous_block = splitter.blockSignals(True)
+        try:
+            self.sidebar_widget.setVisible(not target_collapsed)
+            if target_collapsed:
+                splitter.setSizes([0, max(380, total_w - mem_w), mem_w])
+            else:
+                left_w = self._get_default_sidebar_width()
+                mid_w = max(380, total_w - left_w - mem_w - splitter.handleWidth())
+                splitter.setSizes([left_w, mid_w, mem_w])
+        finally:
+            splitter.blockSignals(previous_block)
+
+        btn = getattr(self, 'sidebar_toggle_btn', None)
+        if btn is not None:
+            previous_block = btn.blockSignals(True)
+            try:
+                btn.setChecked(not target_collapsed)
+                btn.setIcon(sidebar_toggle_qicon(
+                    collapsed=target_collapsed,
+                    is_light=btn.palette().window().color().lightness() > 127,
+                ))
+            finally:
+                btn.blockSignals(previous_block)
+
+        act = getattr(self, 'view_sidebar_act', None)
+        if act is not None:
+            previous_block = act.blockSignals(True)
+            try:
+                act.setChecked(not target_collapsed)
+            finally:
+                act.blockSignals(previous_block)
+
+        if save:
+            self._sidebar_visibility_settings.setValue(
+                self._sidebar_visibility_key, bool(target_collapsed)
+            )
+            save_ui_settings(
+                {'sidebar_collapsed': bool(target_collapsed)},
+                config_path=self.config_path,
+            )
 
     def _open_mcp_server_editor(self, srv: dict[str, Any] | None = None):
         import mcp_client
@@ -19955,9 +20279,12 @@ class PalaceWindow(QMainWindow):
             include_given_name=_is_custom_or_local,
             include_provider_tag=False,
         )
+        label.setProperty('_base_chip_name', display_name)
         fg = provider_color(name)
 
         icon_sz = int(getattr(self, '_agent_chip_icon_size', 13) or 13)
+        _chip_h = 19 if icon_sz <= 11 else 22
+        _chip_sp = QSizePolicy.Policy.Fixed if label.minimumWidth() > 0 else QSizePolicy.Policy.Preferred
         if status in {'Enabled', 'Responded', 'Working'}:
             state_key = 'working' if status == 'Working' else 'active'
             label.setIcon(provider_token_qicon(name, state_key, self.pulse_step, size=icon_sz))
@@ -19965,10 +20292,8 @@ class PalaceWindow(QMainWindow):
             suffix = ' …' if status == 'Working' else ''
             chip_text = f' {display_name}{suffix}'
             label.setText(chip_text)
-            label.setFixedHeight(22)
-            label.setMinimumWidth(0)
-            label.setMaximumWidth(16777215)
-            label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            label.setFixedHeight(_chip_h)
+            label.setSizePolicy(_chip_sp, QSizePolicy.Policy.Fixed)
             label.setStyleSheet(
                 f'QPushButton {{ background: transparent; color: {fg}; border: none; '
                 f'padding: 2px 6px; border-radius: 4px; font-size: 11.5px; font-weight: 600; '
@@ -19992,10 +20317,8 @@ class PalaceWindow(QMainWindow):
             label.setIconSize(QSize(icon_sz, icon_sz))
             chip_text = f' {display_name}{suffix}'
             label.setText(chip_text)
-            label.setFixedHeight(22)
-            label.setMinimumWidth(0)
-            label.setMaximumWidth(16777215)
-            label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            label.setFixedHeight(_chip_h)
+            label.setSizePolicy(_chip_sp, QSizePolicy.Policy.Fixed)
             label.setStyleSheet(
                 f'QPushButton {{ background: transparent; color: {chip_col}; border: none; '
                 f'padding: 2px 6px; border-radius: 4px; font-size: 11.5px; font-weight: {chip_weight}; '
@@ -20003,7 +20326,17 @@ class PalaceWindow(QMainWindow):
                 f'QPushButton:hover {{ background: #1c2128; }}'
             )
             label.setToolTip(self._format_human_agent_issue_tooltip(display_name, status, detail))
-        needs_relayout = (label.text() != prev_text) or (label.isVisible() != prev_vis) or (status != prev_status)
+        _active_set = {'Enabled', 'Responded', 'Working'}
+        _in_place_active_swap = (
+            label.isVisible() == prev_vis
+            and label.minimumWidth() > 0
+            and prev_status in _active_set
+            and status in _active_set
+        )
+        needs_relayout = (
+            not _in_place_active_swap
+            and ((label.text() != prev_text) or (label.isVisible() != prev_vis) or (status != prev_status))
+        )
         if needs_relayout and not getattr(self, '_in_agent_bar_relayout', False):
             self._relayout_agent_bar()
 
@@ -21084,6 +21417,7 @@ class PalaceWindow(QMainWindow):
         if tooltip:
             self.update_available_btn.setToolTip(tooltip)
         self.update_available_btn.show()
+        self._refresh_top_dock_geometry()
 
     def _start_background_update_download(self, info: dict | None = None, *, manual: bool = False):
         import threading
@@ -21225,6 +21559,7 @@ class PalaceWindow(QMainWindow):
             import shiboken6
             if getattr(self, 'update_available_btn', None) is not None and shiboken6.isValid(self.update_available_btn):
                 self.update_available_btn.hide()
+                self._refresh_top_dock_geometry()
 
         if manual:
             if data.get('has_newer_version') or data.get('update_available'):
@@ -21494,6 +21829,7 @@ class PalaceWindow(QMainWindow):
             save_ui_settings({'dismissed_update_version': latest_ver}, config_path=self.config_path)
             if getattr(self, 'update_available_btn', None) is not None and shiboken6.isValid(self.update_available_btn):
                 self.update_available_btn.hide()
+                self._refresh_top_dock_geometry()
             dlg.accept()
 
         primary_btn.clicked.connect(_do_primary)
@@ -22176,11 +22512,19 @@ class PalaceWindow(QMainWindow):
             else (self.bottom_token_label.text() if hasattr(self, 'bottom_token_label') else '')
         )
 
+        def _stable_chip_text(btn):
+            base = str(btn.property('_base_chip_name') or '').strip()
+            cur = btn.text().strip()
+            if not base:
+                base = cur.rstrip('…').strip()
+            working_txt = f' {base} …' if base else cur
+            return working_txt if len(working_txt) >= len(cur) else f' {cur}'
+
         chip_widths = [
             max(
-                QFontMetrics(btn.font()).horizontalAdvance(btn.text().strip()) + 13 + 16,
+                QFontMetrics(btn.font()).horizontalAdvance(_stable_chip_text(btn)) + 13 + 16,
                 24,
-            ) if btn.text().strip() else 24
+            ) if _stable_chip_text(btn).strip() else 24
             for _, btn in visible
         ]
         col_gap = 8
@@ -22195,17 +22539,19 @@ class PalaceWindow(QMainWindow):
                 widest = max(widest, row_px)
             return widest
 
-        # Right status + token labels width on 1 row
-        right_normal_1row_px = (len(status_plain) * 7.0 + 14) + (len(token_plain) * 7.2 + 16) + 16
-        right_compact_1row_px = (len(status_plain) * 5.8 + 10) + (len(token_plain) * 6.0 + 12) + 12
+        # Constant right-side reservation so status text length NEVER re-wraps or shifts left agent chips.
+        right_normal_1row_px = 320
+        right_compact_1row_px = 260
 
         cols_2row = max(4, (n_vis + 1) // 2)
         if (58 + _columns_width(n_vis) + 8 + right_compact_1row_px) <= bar_w:
             MAX_COLS = n_vis
-        elif (58 + _columns_width(cols_2row) + 8 + min(right_compact_1row_px, 260)) <= bar_w:
+        elif (58 + _columns_width(cols_2row) + 8 + right_compact_1row_px) <= bar_w:
             MAX_COLS = cols_2row
+        elif cols_2row > 3 and (58 + _columns_width(cols_2row - 1) + 8 + 160) <= bar_w:
+            MAX_COLS = max(3, cols_2row - 1)
         else:
-            MAX_COLS = 4
+            MAX_COLS = max(3, min(4, cols_2row))
         left_block_px = 58 + _columns_width(MAX_COLS) + 8
 
         chip_rows = max(1, (len(visible) + MAX_COLS - 1) // MAX_COLS)
@@ -22233,14 +22579,16 @@ class PalaceWindow(QMainWindow):
         btn_h = 19 if compact else 22
         icon_sz = 11 if compact else 13
         self._agent_chip_icon_size = icon_sz
-        chip_widths = [
-            max(
-                QFontMetrics(btn.font()).horizontalAdvance(btn.text().strip())
-                + icon_sz + (12 if compact else 16),
-                24,
-            ) if btn.text().strip() else 24
-            for _, btn in visible
-        ]
+        chip_widths = []
+        for _, btn in visible:
+            st_txt = _stable_chip_text(btn)
+            if st_txt.strip():
+                cf = QFont(btn.font())
+                cf.setPixelSize(10 if compact else 12)
+                cf.setWeight(QFont.Weight.DemiBold)
+                chip_widths.append(max(QFontMetrics(cf).horizontalAdvance(st_txt) + icon_sz + (22 if compact else 26), 24))
+            else:
+                chip_widths.append(24)
         left_block_px = 58 + _columns_width(MAX_COLS) + 8
 
         styled_chips = []
@@ -22265,9 +22613,8 @@ class PalaceWindow(QMainWindow):
             btn.setIcon(provider_token_qicon(name, state_key, self.pulse_step, size=icon_sz))
             btn.setIconSize(QSize(icon_sz, icon_sz))
             btn.setFixedHeight(btn_h)
-            btn.setMinimumWidth(0)
-            btn.setMaximumWidth(16777215)
-            btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            btn.setFixedWidth(int(est_w))
+            btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             btn.setStyleSheet(
                 f'QPushButton {{ background: transparent; color: {fg}; border: none; '
                 f'padding: {pad}; border-radius: 4px; font-size: {font_sz}; font-weight: {weight}; '
@@ -22281,6 +22628,9 @@ class PalaceWindow(QMainWindow):
 
         self.agent_chips_grid.setHorizontalSpacing(0)
         self.agent_chips_grid.setVerticalSpacing(2)
+        if hasattr(self, 'agent_chips_host'):
+            self.agent_chips_host.setMinimumWidth(int(_columns_width(MAX_COLS)))
+            self.agent_chips_host.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         for row_idx, start in enumerate(range(0, len(styled_chips), MAX_COLS)):
             row_lay = QHBoxLayout()
             row_lay.setContentsMargins(0, 0, 0, 0)
@@ -22319,7 +22669,7 @@ class PalaceWindow(QMainWindow):
                 f'font-family: Consolas, monospace; font-size: {font_sz}; color: {cost_col}; padding: {token_pad};'
             )
 
-            used_left_px = min(bar_w // 2, left_block_px) if chip_rows >= 2 else left_block_px
+            used_left_px = left_block_px
             avail_right_px = max(130, bar_w - used_left_px - 20)
 
             align_r = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
@@ -23275,8 +23625,10 @@ class PalaceWindow(QMainWindow):
                 self.attached_folder_chip.setText(f'📁 {folder_short}')
                 self.attached_folder_chip.setToolTip(f'Attached Project Folder: {folder}\nClick to change attached folder')
                 self.attached_folder_chip.show()
+                self._refresh_top_dock_geometry()
             else:
                 self.attached_folder_chip.hide()
+                self._refresh_top_dock_geometry()
 
     def refresh_projects(self):
         self.project_list.blockSignals(True)
@@ -23968,11 +24320,18 @@ class PalaceWindow(QMainWindow):
     def _sync_voice_footer_state(self):
         talk_only = bool(getattr(self, '_talk_only_mode', False))
         live_voice = hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked()
+        cur_vm = str(getattr(self, 'active_voice_mode', '') or '').strip().lower()
         voice_on = talk_only or live_voice
+        if not talk_only and cur_vm in {'input_only', 'auto_send_silent'}:
+            voice_on = False
+        voice_squad = (
+            talk_only
+            and sum(1 for v in self.provider_states.values() if v is True) >= 2
+        )
         if hasattr(self, 'loaded_agents_caption'):
             if talk_only:
                 self.loaded_agents_caption.setText('Voice 🧠:')
-            elif live_voice:
+            elif voice_on:
                 self.loaded_agents_caption.setText('Voice 🧠 + Team:')
             else:
                 self.loaded_agents_caption.setText('Agents:')
@@ -23994,6 +24353,8 @@ class PalaceWindow(QMainWindow):
                     continue
                 if name == active_p:
                     self.set_provider_status(name, 'Enabled', provider_color(name), 'Active Thinking AI (🧠) for Voice Mode')
+                elif voice_squad and self.provider_states.get(name) is True:
+                    self.set_provider_status(name, 'Enabled', provider_color(name), 'Voice Squad member (ready in quorum)')
                 elif talk_only:
                     self.set_provider_status(name, 'Inactive', NEUTRAL_GREY, 'Standing by (not active in Talk Mode)')
                 else:
@@ -25544,7 +25905,7 @@ class PalaceWindow(QMainWindow):
         if live_on:
             menu.addSeparator()
             stop_act = QAction('⏹ Stop Speech Microphone', menu)
-            stop_act.triggered.connect(lambda: self.stop_all_voice_modes(exit_talk_only=True, notice='Speech microphone turned OFF.'))
+            stop_act.triggered.connect(lambda: self.stop_all_voice_modes(exit_talk_only=False, notice='Speech microphone turned OFF.'))
             menu.addAction(stop_act)
 
         menu.addSeparator()
@@ -26392,12 +26753,10 @@ class PalaceWindow(QMainWindow):
                 return
             decision = beats[0]
 
-            _is_draw_delegate = bool(
-                decision.action == 'delegate'
-                and decision.delegated_task
-                and ("draw" in decision.delegated_task.lower() or "illustrat" in decision.delegated_task.lower() or "cartoon" in decision.delegated_task.lower())
-            )
-            if ((not talk_only) or _is_draw_delegate) and decision.action == 'delegate' and decision.delegated_task:
+            if getattr(decision, 'pending_actions', None):
+                self._show_pending_actions_banner(list(decision.pending_actions))
+
+            if decision.action == 'delegate' and decision.delegated_task:
                 task_text = decision.delegated_task.strip()
                 active_cnt = sum(1 for v in (getattr(self, 'provider_states', {}) or {}).values() if v is True)
                 if self.worker is None:
@@ -26524,7 +26883,7 @@ class PalaceWindow(QMainWindow):
 
                 if role == 'user':
                     u_txt = str(message.get('content') or '')
-                    if '[POST-REBOOT CONTINUATION' in u_txt:
+                    if self._is_post_reboot_continuation_msg(u_txt):
                         continue
                     self.append_message(
                         'user',
@@ -26611,6 +26970,7 @@ class PalaceWindow(QMainWindow):
         is_queued: bool = False,
         queue_id: str = '',
         is_steer: bool = False,
+        steer_payload: str = '',
     ) -> int:
         item_idx = len(self.chat_items)
         import time as _t
@@ -26630,6 +26990,8 @@ class PalaceWindow(QMainWindow):
             'is_queued': bool(is_queued),
             'queue_id': str(queue_id or ''),
             'is_steer': bool(is_steer),
+            'steer_payload': str(steer_payload or ''),
+            'steer_id': self._register_live_steer_bubble(str(steer_payload or '')) if is_steer and steer_payload else '',
         })
         if role not in {'user', 'system_status'}:
             self.reply_archive.append(content)
@@ -26734,6 +27096,11 @@ class PalaceWindow(QMainWindow):
     def _get_or_create_external_agent_session_id(self, preferred_sid: str = '') -> str:
         sessions = self.store.data.get('sessions', []) or []
         preferred_sid = str(preferred_sid or '').strip()
+        if preferred_sid and any(
+            isinstance(s, dict) and str(s.get('id') or '').strip() == preferred_sid
+            for s in sessions
+        ):
+            return preferred_sid
 
         external_candidates = []
         for session in sessions:
@@ -26793,6 +27160,34 @@ class PalaceWindow(QMainWindow):
             self.refresh_sessions()
         return str(new_sid or '')
 
+    class _QueuedExternalOverrides(dict):
+        """Carry per-turn IPC options through the existing external queue drain."""
+
+        def __init__(self, overrides, providers, retry_of_job_id):
+            super().__init__(overrides or {})
+            self.providers = list(providers) if providers is not None else None
+            self.retry_of_job_id = retry_of_job_id
+
+    def _resolve_external_parked_jobs(self, job_ids: list[str] | None) -> None:
+        import parked_work_service
+
+        try:
+            if isinstance(job_ids, list):
+                seen = set()
+                for raw_jid in job_ids:
+                    if not isinstance(raw_jid, str):
+                        continue
+                    jid = raw_jid.strip()
+                    if not jid or jid in seen:
+                        continue
+                    seen.add(jid)
+                    try:
+                        parked_work_service.clear_parked(jid, confirmed=True)
+                    except Exception as exc:
+                        append_runtime_error_log('ipc.resolve_parked', str(exc))
+        finally:
+            self._refresh_parked_work_pill()
+
     def _dispatch_external_prompt_isolated(
         self,
         prompt_text: str,
@@ -26800,14 +27195,82 @@ class PalaceWindow(QMainWindow):
         target_sid: str = '',
         thinking_tier: str = '',
         model_overrides: dict[str, str] | None = None,
+        new_session: bool = False,
+        focus: bool = False,
+        title: str = '',
+        providers: list[str] | None = None,
+        retry_of_job_id: str = '',
+        clear_parked_ids: list[str] | None = None,
     ) -> str | None:
         p_txt = str(prompt_text or '').strip()
         if not p_txt:
             return None
 
-        ext_sid = self._get_or_create_external_agent_session_id(preferred_sid=target_sid)
-        if not ext_sid:
+        if isinstance(model_overrides, self._QueuedExternalOverrides):
+            providers = model_overrides.providers
+            retry_of_job_id = model_overrides.retry_of_job_id
+            model_overrides = dict(model_overrides)
+
+        retry_of_job_id = str(retry_of_job_id or '').strip()
+        tab_title = ' '.join(str(title or '').split())[:90]
+        provider_states = getattr(self, 'provider_states', {}) or {}
+        if providers is not None:
+            if not isinstance(providers, list):
+                self.show_notice('External prompt rejected: providers must be a list.')
+                return None
+            requested = list(dict.fromkeys(
+                name.strip().lower() for name in providers
+                if isinstance(name, str) and name.strip()
+            ))
+            selected_providers = [
+                name for name in requested if name in provider_states
+            ]
+            if not selected_providers:
+                self.show_notice('External prompt rejected: no recognized providers requested.')
+                return None
+        else:
+            selected_providers = [
+                name for name, enabled in provider_states.items()
+                if enabled is True
+            ]
+            max_ais = getattr(self, 'max_ais_per_turn', 0)
+            if max_ais > 0 and len(selected_providers) > max_ais:
+                selected_providers = selected_providers[:max_ais]
+
+        try:
+            if new_session:
+                ext_sid = self.store.create_background_session(
+                    project_id=None,
+                    title=tab_title or '🤖 External Agent',
+                )
+            else:
+                ext_sid = self._get_or_create_external_agent_session_id(
+                    preferred_sid=target_sid,
+                )
+                if ext_sid and tab_title:
+                    self.store.rename_session(ext_sid, tab_title)
+            if not ext_sid:
+                return None
+            if focus:
+                if self.session_id != ext_sid and getattr(self, 'worker', None) is not None:
+                    self._background_active_worker()
+                self.store.select(ext_sid)
+                self.session_id = self.store.selected
+                if hasattr(self, 'workspace_tabs') and self.workspace_tabs.currentIndex() != 0:
+                    self.workspace_tabs.setCurrentIndex(0)
+                self.refresh_projects()
+                self.refresh_sessions()
+                self.load_history()
+                self._attach_session_turn_if_running(ext_sid)
+            elif new_session or tab_title:
+                self.refresh_sessions()
+        except Exception as exc:
+            append_runtime_error_log('ipc.external_session', str(exc))
+            self.show_notice(f'Could not prepare external session: {exc}')
             return None
+
+        if clear_parked_ids:
+            self._resolve_external_parked_jobs(clear_parked_ids)
 
         if ext_sid in (getattr(self, '_session_turns', None) or {}):
             q_list = getattr(self, 'queued_prompts', None)
@@ -26819,17 +27282,14 @@ class PalaceWindow(QMainWindow):
                 'text': p_txt,
                 'is_external_ipc': True,
                 'thinking_tier': str(thinking_tier or ''),
-                'model_overrides': dict(model_overrides or {}),
+                'model_overrides': self._QueuedExternalOverrides(
+                    model_overrides,
+                    selected_providers if providers is not None else None,
+                    retry_of_job_id,
+                ),
             })
+            self._refresh_busy_mode_controls()
             return ext_sid
-
-        selected_providers = [
-            name for name, enabled in (getattr(self, 'provider_states', {}) or {}).items()
-            if enabled is True
-        ]
-        max_ais = getattr(self, 'max_ais_per_turn', 0)
-        if max_ais > 0 and len(selected_providers) > max_ais:
-            selected_providers = selected_providers[:max_ais]
 
         ext_ov: dict[str, str] = {}
         t_clean = str(thinking_tier or '').strip().lower()
@@ -26871,25 +27331,32 @@ class PalaceWindow(QMainWindow):
             'provider_errors': {},
             'final_reply': '',
         })
-        self._launch_session_turn(
-            target_session_id=ext_sid,
-            question=p_txt,
-            prompt=p_txt,
-            save_history=True,
-            use_history=True,
-            is_tangent=False,
-            selected_providers=selected_providers,
-            rounds=rounds,
-            use_palace_code=(
-                p_txt.lstrip().lower().startswith('/code')
-                or bool(hasattr(self, 'palace_code_btn') and self.palace_code_btn.isChecked())
-            ),
-            proj_folder='',
-            project_name='',
-            explicit_model_overrides=ext_ov or None,
-        )
+        previous_retry_id = getattr(self, '_pending_retry_parked_id', '')
+        try:
+            self._pending_retry_parked_id = retry_of_job_id
+            launched = self._launch_session_turn(
+                target_session_id=ext_sid,
+                question=p_txt,
+                prompt=p_txt,
+                save_history=True,
+                use_history=True,
+                is_tangent=False,
+                selected_providers=selected_providers,
+                rounds=rounds,
+                use_palace_code=(
+                    p_txt.lstrip().lower().startswith('/code')
+                    or bool(hasattr(self, 'palace_code_btn') and self.palace_code_btn.isChecked())
+                ),
+                proj_folder='',
+                project_name='',
+                explicit_model_overrides=ext_ov or None,
+            )
+        finally:
+            self._pending_retry_parked_id = previous_retry_id
         self.refresh_sessions()
-        self.show_notice('🤖 External Agent task running in "🤖 External Agent" sidebar tab.')
+        if launched is None:
+            return None
+        self.show_notice('🤖 External Agent task running in the selected sidebar session.')
         return ext_sid
 
     def handle_external_ipc_payload(self, raw_line: str | dict) -> None:
@@ -26941,7 +27408,20 @@ class PalaceWindow(QMainWindow):
             t_tier = str(payload.get('thinking_tier') or '').strip().lower()
             m_ov = payload.get('model_overrides') if isinstance(payload.get('model_overrides'), dict) else None
             if p_txt:
-                self._dispatch_external_prompt_isolated(p_txt, thinking_tier=t_tier, model_overrides=m_ov)
+                self._dispatch_external_prompt_isolated(
+                    p_txt,
+                    target_sid=str(payload.get('target_sid') or payload.get('session_id') or '').strip(),
+                    thinking_tier=t_tier,
+                    model_overrides=m_ov,
+                    new_session=payload.get('new_session') is True,
+                    focus=payload.get('focus') is True,
+                    title=str(payload.get('title') or '').strip(),
+                    providers=payload.get('providers'),
+                    retry_of_job_id=str(payload.get('retry_of_job_id') or '').strip(),
+                    clear_parked_ids=payload.get('clear_parked_ids') or [],
+                )
+        elif cmd == 'RESOLVE_PARKED_JOBS':
+            self._resolve_external_parked_jobs(payload.get('job_ids') or [])
         elif cmd == 'EXTERNAL_INSPECT_TAB':
             self._write_foreman_tab_snapshot(
                 target_sid=str(payload.get('session_id') or '').strip(),
@@ -26994,10 +27474,24 @@ class PalaceWindow(QMainWindow):
             disp_user_text = clean_user_text
             user_tag_row = ''
             if is_queued_item:
+                from urllib.parse import quote as _quote_queue_id
+                _qid = str(item.get('queue_id') or '')
+                _queue_delete = ''
+                if _qid and any(
+                    isinstance(entry, dict)
+                    and str(entry.get('queue_id') or '') == _qid
+                    for entry in (getattr(self, 'queued_prompts', None) or [])
+                ):
+                    _queue_delete = (
+                        f'<a href="cancel-queued:{_quote_queue_id(_qid, safe="")}" '
+                        'style="color:#f87171; text-decoration:none; margin-left:8px; font-weight:700;" '
+                        'title="Delete queued prompt">✕ Delete</a>'
+                    )
                 user_tag_row = (
                     '<tr><td align="right" style="padding-bottom:4px;">'
                     '<span style="background:#29230f; color:#eab308; border:1px solid #854d0e; '
                     'border-radius:5px; padding:1px 7px; font-size:10.5px; font-weight:700;">⏳ QUEUE · Waiting for turn</span>'
+                    f'{_queue_delete}'
                     '</td></tr>'
                 )
             elif is_steer_item:
@@ -27009,10 +27503,28 @@ class PalaceWindow(QMainWindow):
                 else:
                     job_lbl = ''
                     num_lbl = ''
+                from urllib.parse import quote as _quote_steer_payload
+                _sp = str(item.get('steer_payload') or '')
+                _steer_id = str(item.get('steer_id') or '')
+                _steer_delete = ''
+                _active_state = getattr(self, 'active_steering_state', None) or {}
+                _active_notes = _active_state.get('notes') or []
+                if (
+                    _sp
+                    and _sp in _active_notes
+                    and _steer_id
+                    and self._live_steer_note_index(_steer_id, _sp) is not None
+                ):
+                    _steer_delete = (
+                        f'<a href="cancel-steer:{_quote_steer_payload(_sp, safe="")}#{_steer_id}" '
+                        'style="color:#f87171; text-decoration:none; margin-left:8px; font-weight:700;" '
+                        'title="Delete steering instruction">✕ Delete</a>'
+                    )
                 user_tag_row = (
                     '<tr><td align="right" style="padding-bottom:4px;">'
                     '<span style="background:#132238; color:#58a6ff; border:1px solid #3b82f6; '
                     f'border-radius:5px; padding:1px 7px; font-size:10.5px; font-weight:700;">🧭 STEER{html.escape(job_lbl)}{html.escape(num_lbl)}</span>'
+                    f'{_steer_delete}'
                     '</td></tr>'
                 )
             safe_user = self._format_skipped_fillers_html(disp_user_text)
@@ -27230,11 +27742,11 @@ class PalaceWindow(QMainWindow):
         )
 
         return (
-            f'<div style="margin-top:16px; margin-bottom:10px; padding:4px 2px;">'
+            f'<div style="margin-top:16px; margin-bottom:10px; padding:4px 6px;">'
             f'{handoff_banner_html}'
             f'{delib_html}'
             f'{expanded_steps_html}'
-            f'<div style="color:{asst_txt_col}; font-size:13.5px;">{rendered_body}</div>'
+            f'<div style="color:{asst_txt_col}; font-family:\'Inter\', \'Segoe UI Variable Text\', \'Segoe UI\', sans-serif; font-size:14px; line-height:140%;">{rendered_body}</div>'
             f'{actions_row_html}'
             f'{test_meta_html}'
             f'</div>'
@@ -27293,7 +27805,7 @@ class PalaceWindow(QMainWindow):
         for i, item in enumerate(self.chat_items):
             if (
                 item.get('role') == 'user'
-                and '[POST-REBOOT CONTINUATION' in str(item.get('content') or '')
+                and self._is_post_reboot_continuation_msg(item.get('content'))
             ):
                 continue
             curr_ts = item.get('timestamp')
@@ -27322,6 +27834,9 @@ class PalaceWindow(QMainWindow):
             can_cache_item = (
                 '[PALACE_UI_SNAPSHOT' not in item_content
                 and '[GENERATE_IMAGE' not in item_content.upper()
+                and not item.get('is_queued')
+                and not item.get('is_steer')
+                and not item.get('steer_payload')
             )
             cache_key = (
                 i,
@@ -27403,6 +27918,22 @@ class PalaceWindow(QMainWindow):
     @Slot(QUrl)
     def _on_chat_anchor_clicked(self, url: QUrl):
         import urllib.parse
+        scheme = url.scheme().lower()
+        if scheme == 'cancel-queued':
+            encoded = bytes(url.toEncoded()).decode('ascii')
+            qid = urllib.parse.unquote(encoded.partition(':')[2])
+            if qid:
+                self._delete_queued_prompts(queue_id=qid)
+            return
+        if scheme == 'cancel-steer':
+            encoded = bytes(url.toEncoded()).decode('ascii')
+            encoded_payload, separator, steer_id = encoded.partition(':')[2].partition('#')
+            payload = urllib.parse.unquote(encoded_payload)
+            if payload and separator and steer_id:
+                self._delete_live_steer(payload, steer_id=steer_id)
+            else:
+                self.show_notice('That steering instruction is no longer active.')
+            return
         raw = urllib.parse.unquote(url.toString())
         if raw.startswith('toggle-peer:'):
             try:
@@ -28135,6 +28666,11 @@ class PalaceWindow(QMainWindow):
             return
         self.files_ready(([item], []))
 
+    @staticmethod
+    def _is_post_reboot_continuation_msg(txt: object) -> bool:
+        s = str(txt or '').lstrip()
+        return s.startswith('/code [POST-REBOOT CONTINUATION') or s.startswith('[POST-REBOOT CONTINUATION')
+
     @Slot(list)
     def add_files(self, paths):
         if not paths:
@@ -28148,6 +28684,16 @@ class PalaceWindow(QMainWindow):
                 known.add(key)
         if not selected:
             return
+        # Show immediate pending chips before extraction blocks on multi-page PDFs.
+        batch_names = [Path(n).name for n in selected]
+        pending = getattr(self, '_pending_attachment_names', None)
+        if pending is None:
+            self._pending_attachment_names = []
+            pending = self._pending_attachment_names
+        pending.extend(batch_names)
+        self.refresh_attachments()
+        QApplication.processEvents()
+
         # Unlimited multi-batch staging. If an AI turn is currently running in self.worker,
         # extract synchronously so we never overwrite or block the active AI worker!
 
@@ -28160,10 +28706,20 @@ class PalaceWindow(QMainWindow):
                     errors.append(f'{Path(name).name}: {exc}')
             return items, errors
 
+        def _on_done(payload):
+            cur_pending = getattr(self, '_pending_attachment_names', None)
+            if cur_pending:
+                for bn in batch_names:
+                    try:
+                        cur_pending.remove(bn)
+                    except ValueError:
+                        pass
+            self.files_ready(payload)
+
         if self.worker is not None:
-            self.files_ready(extract())
+            _on_done(extract())
         else:
-            self.start_task(extract, self.files_ready, 'Reading attachments locally…')
+            self.start_task(extract, _on_done, 'Reading attachments locally…')
 
     @Slot(object)
     def files_ready(self, payload):
@@ -28302,8 +28858,22 @@ class PalaceWindow(QMainWindow):
                     rm_btn.clicked.connect(lambda _c=False, i=idx: self._remove_attachment_at(i))
                     chip_lay.addWidget(rm_btn)
                     self.staged_attachments_layout.addWidget(chip)
+            pending_names = list(getattr(self, '_pending_attachment_names', []) or [])
+            for pname in pending_names:
+                pchip = QFrame()
+                pchip.setStyleSheet(
+                    'QFrame { background: #1c2128; border: 1px solid #388bfd; border-radius: 12px; }'
+                )
+                pchip_lay = QHBoxLayout(pchip)
+                pchip_lay.setContentsMargins(10, 5, 10, 5)
+                pchip_lay.setSpacing(6)
+                plbl = QLabel(f'⏳  Reading <b>{html.escape(pname)}</b>…')
+                plbl.setTextFormat(Qt.TextFormat.RichText)
+                plbl.setStyleSheet('color: #c9d1d9; font-size: 12.5px; border: none; background: transparent;')
+                pchip_lay.addWidget(plbl)
+                self.staged_attachments_layout.addWidget(pchip)
             self.staged_attachments_layout.addStretch(1)
-            self.staged_attachments_frame.setVisible(bool(self.attachments))
+            self.staged_attachments_frame.setVisible(bool(self.attachments) or bool(pending_names))
 
     def _remove_attachment_at(self, idx: int):
         if 0 <= idx < len(self.attachments):
@@ -29530,6 +30100,204 @@ class PalaceWindow(QMainWindow):
             else:
                 self.send_button.setToolTip('Send message (Enter)')
 
+    def _register_live_steer_bubble(self, payload: str) -> str:
+        """Keep duplicate steering instructions individually addressable within their active notes list."""
+        import uuid
+        steer_id = uuid.uuid4().hex
+        state = getattr(self, 'active_steering_state', None) or {}
+        notes = state.get('notes')
+        if not isinstance(notes, list):
+            return steer_id
+
+        if getattr(self, '_live_steer_notes_ref', None) is not notes:
+            self._live_steer_notes_ref = notes
+            self._live_steer_bubble_ids = {}
+
+        bindings = self._live_steer_bubble_ids
+        for token, binding in list(bindings.items()):
+            idx, bound_payload = binding
+            if idx >= len(notes) or notes[idx] != bound_payload:
+                bindings.pop(token, None)
+
+        occupied = {idx for idx, _ in bindings.values()}
+        for idx in range(len(notes) - 1, -1, -1):
+            if idx not in occupied and notes[idx] == payload:
+                bindings[steer_id] = (idx, payload)
+                break
+        return steer_id
+
+    def _live_steer_note_index(self, steer_id: str, payload: str):
+        """Resolve a bubble to its own active note, never another equal-valued note."""
+        state = getattr(self, 'active_steering_state', None) or {}
+        notes = state.get('notes')
+        if not isinstance(notes, list) or getattr(self, '_live_steer_notes_ref', None) is not notes:
+            return None
+        binding = getattr(self, '_live_steer_bubble_ids', {}).get(steer_id)
+        if binding is None:
+            return None
+        idx, bound_payload = binding
+        if bound_payload != payload or not 0 <= idx < len(notes) or notes[idx] != payload:
+            return None
+        return idx
+
+    def _finish_busy_prompt_deletion(self, removed_indices: set[int], notice: str):
+        """Refresh the chat and busy controls without changing the scroll position."""
+        if removed_indices:
+            expanded = set(getattr(self, 'expanded_deliberations', set()))
+            remaining = []
+            remapped_expanded = set()
+            for old_idx, item in enumerate(self.chat_items):
+                if old_idx in removed_indices:
+                    continue
+                new_idx = len(remaining)
+                if old_idx in expanded:
+                    remapped_expanded.add(new_idx)
+                if 'idx' in item:
+                    item['idx'] = new_idx
+                remaining.append(item)
+            self.chat_items[:] = remaining
+            if hasattr(self, 'expanded_deliberations'):
+                self.expanded_deliberations = remapped_expanded
+        self._item_html_cache.clear()
+        self._render_chat_items(scroll_to_bottom=False)
+        self._refresh_busy_mode_controls()
+        self.show_notice(notice)
+
+    def _delete_queued_prompts(self, queue_id: str = '', *, clear_all: bool = False):
+        """Cancel one identified queued prompt or every pending entry, including voice strings."""
+        queue = getattr(self, 'queued_prompts', None)
+        if not queue:
+            self.show_notice('No queued prompts are still pending.')
+            return
+
+        if clear_all:
+            removed_entries = list(queue)
+            queue.clear()
+        else:
+            queue_id = str(queue_id or '')
+            if not queue_id:
+                return
+            match_idx = next(
+                (
+                    idx for idx, entry in enumerate(queue)
+                    if isinstance(entry, dict)
+                    and str(entry.get('queue_id') or '') == queue_id
+                ),
+                None,
+            )
+            if match_idx is None:
+                self.show_notice('That queued prompt is no longer pending.')
+                return
+            removed_entries = [queue.pop(match_idx)]
+
+        removed_ids = {
+            str(entry.get('queue_id') or '')
+            for entry in removed_entries
+            if isinstance(entry, dict) and entry.get('queue_id')
+        }
+        removed_indices = {
+            idx for idx, item in enumerate(self.chat_items)
+            if item.get('is_queued')
+            and str(item.get('queue_id') or '') in removed_ids
+        }
+        count = len(removed_entries)
+        notice = (
+            f'✕ Cleared {count} queued prompt{"s" if count != 1 else ""}.'
+            if clear_all else '✕ Queued prompt deleted.'
+        )
+        self._finish_busy_prompt_deletion(removed_indices, notice)
+
+    def _foreground_steering_context(self, active_state, notes):
+        """Identify the foreground turn by shared state, shared notes, or worker identity."""
+        turns = getattr(self, '_session_turns', None)
+        if not hasattr(turns, 'values'):
+            return None
+        worker = getattr(self, 'worker', None)
+        worker_matches = []
+        for ctx in tuple(turns.values()):
+            ctx_state = getattr(ctx, 'steering_state', None)
+            if not isinstance(ctx_state, dict):
+                continue
+            if ctx_state is active_state or ctx_state.get('notes') is notes:
+                return ctx
+            if worker is not None and getattr(ctx, 'worker', None) is worker:
+                worker_matches.append(ctx)
+        if len(worker_matches) == 1:
+            return worker_matches[0]
+        return None
+
+    def _delete_live_steer(self, payload: str, *, steer_id: str = '', last: bool = False):
+        """Withdraw exactly the selected occurrence and its corresponding foreground bubble."""
+        state = getattr(self, 'active_steering_state', None) or {}
+        notes = state.get('notes')
+        payload = str(payload or '')
+        if not isinstance(notes, list) or not notes or not payload:
+            self.show_notice('That steering instruction is no longer active.')
+            return
+
+        bindings = (
+            getattr(self, '_live_steer_bubble_ids', {})
+            if getattr(self, '_live_steer_notes_ref', None) is notes else {}
+        )
+        if last:
+            note_idx = len(notes) - 1
+            if notes[note_idx] != payload:
+                self.show_notice('The active steering instructions have changed.')
+                return
+            steer_id = next(
+                (
+                    token for token, binding in bindings.items()
+                    if binding == (note_idx, payload)
+                ),
+                '',
+            )
+        else:
+            note_idx = self._live_steer_note_index(steer_id, payload)
+            if note_idx is None:
+                self.show_notice('That steering instruction is no longer active.')
+                return
+
+        removed_indices = set()
+        if steer_id:
+            bubble_idx = next(
+                (
+                    idx for idx, item in enumerate(self.chat_items)
+                    if item.get('is_steer')
+                    and item.get('steer_id') == steer_id
+                    and item.get('steer_payload') == payload
+                ),
+                None,
+            )
+            if bubble_idx is None and not last:
+                self.show_notice('That steering instruction is no longer active.')
+                return
+            if bubble_idx is not None:
+                removed_indices.add(bubble_idx)
+
+        ctx = self._foreground_steering_context(state, notes)
+        ctx_state = getattr(ctx, 'steering_state', None) or {}
+        ctx_notes = ctx_state.get('notes')
+        occurrence = sum(1 for value in notes[:note_idx] if value == payload)
+        if isinstance(ctx_notes, list) and ctx_notes is not notes:
+            matching_indices = [
+                idx for idx, value in enumerate(ctx_notes) if value == payload
+            ]
+            if occurrence < len(matching_indices):
+                ctx_notes.pop(matching_indices[occurrence])
+
+        notes.pop(note_idx)
+        for token, binding in list(bindings.items()):
+            idx, bound_payload = binding
+            if idx == note_idx:
+                bindings.pop(token, None)
+            elif idx > note_idx:
+                bindings[token] = (idx - 1, bound_payload)
+
+        self._finish_busy_prompt_deletion(
+            removed_indices,
+            '✕ Live Steering instruction removed from active notes.',
+        )
+
     def _show_busy_action_menu(self):
         cur_mode = getattr(self, '_busy_submit_mode', 'steer')
         if cur_mode not in {'steer', 'steer_explicit', 'queue', 'parallel'}:
@@ -29548,7 +30316,49 @@ class PalaceWindow(QMainWindow):
         par_act.setCheckable(True)
         par_act.setChecked(cur_mode == 'parallel')
         par_act.setToolTip('Only when selected: pressing Enter or ↑ while a task is running launches a new parallel query')
+
+        active_state = getattr(self, 'active_steering_state', None) or {}
+        active_notes = active_state.get('notes') or []
+        pending_queue = getattr(self, 'queued_prompts', None) or []
+        steer_count = len(active_notes)
+        queue_count = len(pending_queue)
+        last_steer = str(active_notes[-1] or '') if steer_count else ''
+        delete_steer_act = None
+        clear_queue_act = None
+
+        if steer_count or queue_count:
+            menu.addSeparator()
+        if steer_count:
+            delete_steer_act = menu.addAction(
+                f'✕ Delete Last Live Steer Instruction ({steer_count})'
+            )
+            delete_steer_act.setToolTip(
+                'Remove the most recent active steering instruction.'
+            )
+        if queue_count:
+            clear_queue_act = menu.addAction(
+                f'✕ Clear Queued Prompts ({queue_count})'
+            )
+            clear_queue_act.setToolTip(
+                'Cancel all pending queued prompts, including voice-delegated tasks.'
+            )
+
         chosen = menu.exec(self.steer_button.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
+        if chosen is None:
+            return
+        if delete_steer_act is not None and chosen == delete_steer_act:
+            current_state = getattr(self, 'active_steering_state', None) or {}
+            if current_state.get('notes') is not active_notes or len(active_notes) != steer_count:
+                self.show_notice('The active steering instructions have changed.')
+                return
+            self._delete_live_steer(last_steer, last=True)
+            return
+        if clear_queue_act is not None and chosen == clear_queue_act:
+            if getattr(self, 'queued_prompts', None) is not pending_queue:
+                self.show_notice('The pending queue has changed.')
+                return
+            self._delete_queued_prompts(clear_all=True)
+            return
         if chosen == steer_act:
             self._busy_submit_mode = 'steer'
             try:
@@ -29738,6 +30548,7 @@ class PalaceWindow(QMainWindow):
                 f"[LIVE STEER #{count}]: {steered_payload}",
                 render=True,
                 is_steer=True,
+                steer_payload=steered_payload,
             )
             self.show_notice(f'✓ Live Steering #{count} injected into active turn: "{note[:60]}"')
         else:
@@ -30534,7 +31345,7 @@ class PalaceWindow(QMainWindow):
             self._ephemeral_session_messages.setdefault(target_session_id, []).append(
                 {'role': 'user', 'content': user_disp_content, 'timestamp': datetime.now().isoformat()}
             )
-        if save_history and not automation_id and not hide_user_bubble and '[POST-REBOOT CONTINUATION' not in str(question or ''):
+        if save_history and not automation_id and not hide_user_bubble and not self._is_post_reboot_continuation_msg(question):
             try:
                 self.store.rename_from_question(target_session_id, question)
             except OSError:
@@ -30572,7 +31383,7 @@ class PalaceWindow(QMainWindow):
             if promoted_queued_item:
                 self._item_html_cache.clear()
                 self._render_chat_items()
-            elif not hide_user_bubble and '[POST-REBOOT CONTINUATION' not in str(user_disp_content or ''):
+            elif not hide_user_bubble and not self._is_post_reboot_continuation_msg(user_disp_content):
                 self.append_message('user', user_disp_content)
             self._update_inline_status_banner()
 
@@ -30590,6 +31401,8 @@ class PalaceWindow(QMainWindow):
             use_history
             and getattr(self, 'enable_shared_memory', self.palace_factory == self._build_palace)
         )
+        retry_of_jid = str(getattr(self, '_pending_retry_parked_id', '') or '').strip()
+        self._pending_retry_parked_id = ''
 
         def ask():
             palace = self.palace_factory(context)
@@ -30611,6 +31424,7 @@ class PalaceWindow(QMainWindow):
                 'timing_profile': timing_profile,
                 'control_coordinator': ctrl_coord,
                 'dual_gear_mode': str(getattr(self, '_active_dual_gear_mode', '') or ''),
+                'retry_of_job_id': retry_of_jid,
             }
             if sr_override is not None:
                 all_kwargs['smart_routing_override'] = sr_override
@@ -31001,11 +31815,16 @@ class PalaceWindow(QMainWindow):
             self.show_notice('\n'.join(w for w in warnings if w))
         pending_acts = list(getattr(result, 'pending_actions', None) or [])
         self._show_pending_actions_banner(pending_acts)
+        self._refresh_parked_work_pill()
+        self._resume_deferred_autopatch_reboot()
         applied_ap = getattr(result, 'applied_autopatch_files', None) or []
         ap_sum = str(getattr(result, 'autopatch_reboot_summary', '') or '')
-        if applied_ap and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+        if applied_ap and self._is_static_only_autopatch(applied_ap):
+            self.show_notice(f'✓ Website / Docs patch applied live ({", ".join(applied_ap)}) — no app reboot required')
+        elif applied_ap and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
             self.show_notice(f'⚡ Self-Patch Verified & Staged ({", ".join(applied_ap)}): {ap_sum} — Hot-Rebooting in 1.5s…')
-            _seq_done = '[ALL TASKS COMPLETED' in str(getattr(result, 'final_answer', '') or '').upper()
+            _ans_up_ap = str(getattr(result, 'final_answer', '') or '').upper()
+            _seq_done = ('[CONTINUE_CHAIN' not in _ans_up_ap) or ('[ALL TASKS COMPLETED' in _ans_up_ap)
             if not _seq_done:
                 try:
                     import re
@@ -31044,10 +31863,43 @@ class PalaceWindow(QMainWindow):
             if not is_frozen_app() and IS_DEVELOPER_EDITION:
                 QTimer.singleShot(1500, lambda s=ap_sum: self._schedule_autopatch_watchdog_reboot(s))
 
+    @staticmethod
+    def _is_static_only_autopatch(applied_ap) -> bool:
+        return bool(applied_ap) and all(
+            str(f).replace('\\', '/').startswith('docs/')
+            or Path(str(f)).suffix.lower() in {'.html', '.css', '.js', '.md', '.txt'}
+            for f in applied_ap
+        )
+
+    def _resume_deferred_autopatch_reboot(self) -> None:
+        def_sum = getattr(self, '_deferred_hot_reboot_summary', None)
+        if def_sum is None:
+            return
+        if getattr(self, '_session_turns', None) or {}:
+            if not getattr(self, '_deferred_hot_reboot_check_pending', False):
+                self._deferred_hot_reboot_check_pending = True
+
+                def _check_after_turn_cleanup():
+                    self._deferred_hot_reboot_check_pending = False
+                    self._resume_deferred_autopatch_reboot()
+
+                QTimer.singleShot(500, _check_after_turn_cleanup)
+            return
+        self._deferred_hot_reboot_summary = None
+        QTimer.singleShot(1500, lambda s=def_sum: self._schedule_autopatch_watchdog_reboot(s))
+
     def _schedule_autopatch_watchdog_reboot(self, summary: str = ''):
         """Spawn detached watchdog to hot-reboot and close this instance so QLocalServer releases immediately."""
         if is_frozen_app() or not IS_DEVELOPER_EDITION:
             return
+        if getattr(self, '_autopatch_watchdog_started', False):
+            return
+        if getattr(self, '_session_turns', None) or {}:
+            self._deferred_hot_reboot_summary = summary
+            self._resume_deferred_autopatch_reboot()
+            self.show_notice('⚡ Self-patch staged — reboot deferred until all active sessions finish.')
+            return
+        self._deferred_hot_reboot_summary = None
         import subprocess, sys
         wd_script = Path(__file__).with_name('palace_watchdog.py')
         if wd_script.exists():
@@ -31066,6 +31918,8 @@ class PalaceWindow(QMainWindow):
                 creationflags=flags,
                 close_fds=True,
             )
+            self._autopatch_watchdog_started = True
+
             def _quit_for_reboot():
                 self._force_quit = True
                 self.close()
@@ -31757,11 +32611,15 @@ class PalaceWindow(QMainWindow):
             self.show_notice('\n'.join(w for w in warnings if w))
         pending_acts = list(getattr(result, 'pending_actions', None) or [])
         self._show_pending_actions_banner(pending_acts)
+        self._resume_deferred_autopatch_reboot()
         applied_ap = getattr(result, 'applied_autopatch_files', None) or []
         ap_sum = str(getattr(result, 'autopatch_reboot_summary', '') or '')
-        if applied_ap and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+        if applied_ap and self._is_static_only_autopatch(applied_ap):
+            self.show_notice(f'✓ Website / Docs patch applied live ({", ".join(applied_ap)}) — no app reboot required')
+        elif applied_ap and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
             self.show_notice(f'⚡ Self-Patch Verified & Staged ({", ".join(applied_ap)}): {ap_sum} — Hot-Rebooting in 1.5s…')
-            _seq_done = '[ALL TASKS COMPLETED' in str(getattr(result, 'final_answer', '') or '').upper()
+            _ans_up_ap = str(getattr(result, 'final_answer', '') or '').upper()
+            _seq_done = ('[CONTINUE_CHAIN' not in _ans_up_ap) or ('[ALL TASKS COMPLETED' in _ans_up_ap)
             if not _seq_done:
                 try:
                     import re
@@ -32059,6 +32917,34 @@ class PalaceWindow(QMainWindow):
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setText('Answer copied')
 
+    def _trigger_mcp_emergency_stop(self):
+        import mcp_client
+
+        mcp_client.trigger_emergency_stop()
+        try:
+            self.stop_active_turn()
+        finally:
+            selector = getattr(self, 'mcp_control_mode_combo', None)
+            if selector is not None:
+                try:
+                    previous = selector.blockSignals(True)
+                    try:
+                        observer_index = selector.findData('observer')
+                        selector.setCurrentIndex(
+                            observer_index if observer_index >= 0 else 0
+                        )
+                    finally:
+                        selector.blockSignals(previous)
+                except RuntimeError:
+                    pass
+            self.status_label.setTextFormat(Qt.TextFormat.RichText)
+            self.status_label.setText(
+                '<span style="color:#f85149; font-weight:700;">'
+                '🛑 Emergency Stop Activated — MCP stdio sessions stopped; '
+                'active turn cancellation requested'
+                '</span>'
+            )
+
     def show_notice(self, text):
         self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setText(text)
@@ -32347,7 +33233,21 @@ def main(argv=None):
             pass
     app = QApplication(sys.argv[:1])
     app.setApplicationName('Fairybread')
-    app.setFont(QFont('Segoe UI', 10))
+    _app_font_family = 'Segoe UI'
+    try:
+        _fonts_dir = Path(__file__).resolve().parent / 'assets' / 'fonts'
+        if _fonts_dir.is_dir():
+            for _ttf in sorted(_fonts_dir.glob('*.ttf')):
+                _fid = QFontDatabase.addApplicationFont(str(_ttf))
+                if _fid >= 0:
+                    _fams = QFontDatabase.applicationFontFamilies(_fid)
+                    if _fams and 'Inter' in _fams:
+                        _app_font_family = 'Inter'
+    except Exception:
+        pass
+    _app_font = QFont(_app_font_family, 10)
+    _app_font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    app.setFont(_app_font)
     try:
         app.setWindowIcon(fairybread_app_qicon())
     except Exception:

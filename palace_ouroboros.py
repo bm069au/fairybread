@@ -352,17 +352,121 @@ def _iter_editable_py_files(base_dir: Path) -> list[tuple[Path, str]]:
     return out
 
 
-def _sync_editable_doc_files(src_dir: Path, dst_dir: Path) -> None:
-    """Copy allowlisted non-Python doc files (such as USER_GUIDE.md) from src_dir to dst_dir."""
-    for fname in EDITABLE_PALACE_FILES:
-        if fname.lower().endswith(".py"):
-            continue
-        src_f = src_dir / fname
-        if src_f.is_file():
-            dst_f = dst_dir / fname
-            dst_f.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src_f, dst_f)
+def stamp_docs_asset_cache_busters(docs_root: Path, app_version: str = "") -> bool:
+    """Stamp short SHA-256 content hashes onto styles.css and app.js URLs in docs/index.html."""
+    docs_dir = Path(docs_root)
+    index_path = docs_dir / "index.html"
+    if not index_path.is_file():
+        return False
 
+    ver = str(app_version or "").strip().lstrip("vV")
+    if not ver:
+        try:
+            from palace_config import FAIRYBREAD_VERSION as _fb_ver
+
+            ver = str(_fb_ver or "").strip().lstrip("vV")
+        except Exception:
+            ver = ""
+    if not ver:
+        ver = "0.98d"
+
+    try:
+        orig_text = index_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        print(
+            f"stamp_docs_asset_cache_busters: refusing to rewrite non-UTF-8 "
+            f"index.html: {exc}"
+        )
+        return False
+
+    updated = orig_text
+
+    def _short_sha(path: Path) -> str:
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:8].lower()
+
+    css_path = docs_dir / "styles.css"
+    if css_path.is_file():
+        try:
+            css_sha8 = _short_sha(css_path)
+        except OSError as exc:
+            print(f"stamp_docs_asset_cache_busters: cannot hash {css_path}: {exc}")
+        else:
+            updated = re.sub(
+                r'href="styles\.css(?:\?v=[^"]*)?"',
+                f'href="styles.css?v={ver}-{css_sha8}"',
+                updated,
+            )
+
+    js_path = docs_dir / "app.js"
+    if js_path.is_file():
+        try:
+            js_sha8 = _short_sha(js_path)
+        except OSError as exc:
+            print(f"stamp_docs_asset_cache_busters: cannot hash {js_path}: {exc}")
+        else:
+            updated = re.sub(
+                r'src="app\.js(?:\?v=[^"]*)?"',
+                f'src="app.js?v={ver}-{js_sha8}"',
+                updated,
+            )
+
+    if updated != orig_text:
+        _atomic_write_text(index_path, updated)
+        return True
+    return False
+
+def _sync_editable_doc_files(
+    src_dir: Path,
+    dst_dir: Path,
+    *,
+    overwrite: bool = True,
+    web_only: bool = False,
+) -> None:
+    """Copy allowlisted non-Python docs and docs web assets from src_dir to dst_dir."""
+    names: list[str] = []
+    if not web_only:
+        names.extend(
+            fname for fname in EDITABLE_PALACE_FILES
+            if not fname.lower().endswith(".py")
+        )
+    names.append("CHANGELOG.md")
+
+    allowed_suffixes = {".html", ".css", ".js", ".json", ".md"}
+    excluded_names = {"key.txt", "credentials.json", "palace_config.json"}
+
+    docs_dir = src_dir / "docs"
+    if docs_dir.is_dir():
+        for root, dirs, files in os.walk(docs_dir):
+            dirs[:] = [
+                d for d in dirs
+                if not d.startswith(".")
+                and d.lower() not in {
+                    "__pycache__", "node_modules", "venv", "backups", "backup",
+                    "archive", "quarantine", "staging",
+                }
+            ]
+            rel_root = Path(root).relative_to(src_dir)
+            for fname in files:
+                if fname.startswith(".") or fname.lower() in excluded_names:
+                    continue
+                if Path(fname).suffix.lower() not in allowed_suffixes:
+                    continue
+                names.append((rel_root / fname).as_posix())
+
+    for rel in dict.fromkeys(names):
+        if Path(rel).name.lower() in excluded_names:
+            continue
+        src_f = src_dir / rel
+        dst_f = dst_dir / rel
+        if not src_f.is_file():
+            continue
+        if not overwrite and dst_f.exists():
+            continue
+        dst_f.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_f, dst_f)
+
+    if (dst_dir / "docs").is_dir():
+        stamp_docs_asset_cache_busters(dst_dir / "docs")
 
 def ensure_staging_initialized() -> Path:
     r"""Populate `C:\Palace_Idle_Sandbox\staging` from `C:\Palace_Live` if needed."""
@@ -373,7 +477,7 @@ def ensure_staging_initialized() -> Path:
         if not dst.exists() or item.stat().st_mtime > dst.stat().st_mtime + 0.5:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, dst)
-    _sync_editable_doc_files(src_dir, STAGING_DIR)
+    _sync_editable_doc_files(src_dir, STAGING_DIR, overwrite=False)
     cfg = src_dir / "palace_config.json"
     if cfg.exists() and not (STAGING_DIR / "palace_config.json").exists():
         shutil.copy2(cfg, STAGING_DIR / "palace_config.json")
@@ -381,14 +485,41 @@ def ensure_staging_initialized() -> Path:
 
 
 def sync_live_to_staging() -> Path:
-    r"""Copy all current live `.py` and allowlisted doc files into `C:\Palace_Idle_Sandbox\staging`."""
+    r"""Refresh staging from live files and remove rejected, unpromoted Python modules."""
     STAGING_DIR.mkdir(parents=True, exist_ok=True)
     src_dir = LIVE_DIR if LIVE_DIR.exists() else SOURCE_REPO_DIR
+    if not src_dir.is_dir():
+        raise FileNotFoundError(f"Cannot refresh staging: source directory missing: {src_dir}")
+
     for item, rel in _iter_editable_py_files(src_dir):
         dst = STAGING_DIR / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(item, dst)
-    _sync_editable_doc_files(src_dir, STAGING_DIR)
+
+    protected_names = {"ask_gpt_WORKING_BACKUP.py", "owner_keygen.py"}
+
+    for staged_py in list(STAGING_DIR.glob("*.py")):
+        if staged_py.name in protected_names or not staged_py.is_file():
+            continue
+        if not (src_dir / staged_py.name).is_file():
+            try:
+                staged_py.unlink()
+            except OSError as exc:
+                print(f"sync_live_to_staging: could not remove {staged_py}: {exc}")
+
+    staging_streaming = STAGING_DIR / "streaming"
+    if staging_streaming.is_dir():
+        src_streaming = src_dir / "streaming"
+        for staged_sub_py in list(staging_streaming.glob("*.py")):
+            if staged_sub_py.name in protected_names or not staged_sub_py.is_file():
+                continue
+            if not (src_streaming / staged_sub_py.name).is_file():
+                try:
+                    staged_sub_py.unlink()
+                except OSError as exc:
+                    print(f"sync_live_to_staging: could not remove {staged_sub_py}: {exc}")
+
+    _sync_editable_doc_files(src_dir, STAGING_DIR, overwrite=True)
     return STAGING_DIR
 
 
@@ -825,6 +956,9 @@ def stage_palace_write_file(
                 except OSError:
                     pass
             return False, f"JSON syntax error in staged '{clean_name}' (reverted automatically): {exc}"
+    if clean_name.lower().startswith("docs/"):
+        stamp_docs_asset_cache_busters(STAGING_DIR / "docs")
+
     action_word = "updated" if existed_before else "created"
     return True, f"Staged new/full file '{clean_name}' ({action_word}) by {author} cleanly."
 
@@ -1127,6 +1261,8 @@ def stage_palace_replace(
         try:
             ok_v, msg_v = _verify_staged(effective_repl)
             if ok_v:
+                if clean_name.lower().startswith("docs/"):
+                    stamp_docs_asset_cache_busters(STAGING_DIR / "docs")
                 return True, msg_v
             staged_file.write_text(content, encoding="utf-8")
             return False, msg_v

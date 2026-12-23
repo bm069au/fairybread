@@ -288,6 +288,11 @@ def sync_source_to_sandbox(
                         shutil.copy2(item, mirror_dir / item.name)
                     except OSError:
                         pass
+            try:
+                from palace_ouroboros import _sync_editable_doc_files
+                _sync_editable_doc_files(src, mirror_dir, overwrite=True, web_only=True)
+            except (ImportError, PermissionError, ValueError, OSError):
+                pass
             scan_succeeded = True
         if scan_succeeded:
             for existing in list(mirror_dir.iterdir()):
@@ -306,7 +311,8 @@ def sync_source_to_sandbox(
 
 
 _PALACE_MIRROR_HINT = (
-    ' (Note: [TOOL: ...] only inspects Fairybread\'s own Palace .py source_mirror. '
+    ' (Note: [TOOL: ...] and [IDLE_PATCH] cover Fairybread\'s own Palace .py, .md, '
+    'and docs/* website files (.html, .css, .js). '
     'For external repos/projects on disk, use [FILE_LIST path="<dir>"], '
     '[FILE_READ path="<file>" start=1 end=120], or [REPO_INSPECT repo="<name>"].)'
 )
@@ -366,6 +372,43 @@ def execute_sandbox_tool(
             streaming_dir = mirror_dir / "streaming"
             if streaming_dir.is_dir():
                 files.extend(sorted(f"streaming/{p.name}" for p in streaming_dir.glob("*.py") if p.is_file()))
+            docs_dir = mirror_dir / "docs"
+            _docs_suffixes = {".html", ".css", ".js", ".md", ".json"}
+            _docs_files: list[str] = []
+            try:
+                if docs_dir.is_dir() and not docs_dir.is_symlink():
+                    _mirror_root = mirror_dir.resolve(strict=True)
+                    _docs_root = docs_dir.resolve(strict=True)
+                    if _docs_root == _mirror_root / "docs":
+                        _pending_dirs = [docs_dir]
+                        while _pending_dirs:
+                            _current_dir = _pending_dirs.pop()
+                            try:
+                                _entries = list(_current_dir.iterdir())
+                            except (OSError, RuntimeError):
+                                continue
+                            for _doc in _entries:
+                                try:
+                                    if _doc.is_symlink() or _doc.name.startswith("."):
+                                        continue
+                                    if not all(
+                                        ch.isascii() and (ch.isalnum() or ch in "_.-")
+                                        for ch in _doc.name
+                                    ):
+                                        continue
+                                    _doc_rel = _doc.relative_to(docs_dir)
+                                    _resolved_doc = _doc.resolve(strict=True)
+                                    if _resolved_doc != _docs_root / _doc_rel:
+                                        continue
+                                    if _doc.is_dir():
+                                        _pending_dirs.append(_doc)
+                                    elif _doc.suffix.lower() in _docs_suffixes and _doc.is_file():
+                                        _docs_files.append(f"docs/{_doc_rel.as_posix()}")
+                                except (OSError, RuntimeError, ValueError):
+                                    continue
+            except (OSError, RuntimeError, ValueError):
+                pass
+            files.extend(sorted(_docs_files))
             return v_hdr + "Palace source mirror files: " + (", ".join(files) if files else "None")
         except OSError:
             return "Source mirror unavailable."
@@ -895,10 +938,32 @@ def execute_sandbox_tool(
             return json.dumps(policy, indent=2, ensure_ascii=False)
         except Exception as exc:
             return f"Runtime policy error: {exc}"
+    try:
+        import tool_registry as _tr
+        if _tr.is_registered_tool(name):
+            return _tr.execute_registered_tool(
+                name,
+                file_arg=file_arg,
+                query_arg=query_arg,
+                start_line=start_line,
+                end_line=end_line,
+            )
+    except Exception as exc:
+        return f"Tool registry error for '{name}': {exc}"
     return f"Unknown tool '{name}'."
 
 
 _READONLY_ON_DEMAND_TOOLS = {
+    "list_tools",
+    "git_inspect",
+    "browser_preview",
+    "web_fetch",
+    "email_search",
+    "syntax_check",
+    "web_validate",
+    "media_inspect",
+    "read_web_file",
+    "search_web_files",
     "inspect_settings",
     "get_settings",
     "set_setting",
@@ -1342,6 +1407,11 @@ def execute_live_autopatches_in_text(
                 staging_synced = True
             staged_fp = STAGING_DIR / rel_file
             if rel_file not in pre_call_snapshots:
+                if sync_before_apply:
+                    live_src = LIVE_DIR / rel_file
+                    if live_src.is_file():
+                        staged_fp.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(live_src, staged_fp)
                 pre_call_snapshots[rel_file] = (
                     staged_fp.read_text(encoding="utf-8", errors="replace") if staged_fp.exists() else None
                 )
