@@ -761,110 +761,171 @@ function renderNews() {
   ).join('');
 }
 
-// ================= CUSTOM COLOR THEME STUDIO & GALLERY =================
+// ================= INTERACTIVE THEME SHOWCASE (.fbskin v2 + .json) =================
+const FLAGSHIP_FBSKINS = [
+  {
+    id: 'borg_fbskin',
+    name: 'Borg Unimatrix Zero',
+    kind: 'fbskin',
+    preview: 'skins/previews/borg_fbskin.png',
+    download: 'skins/borg_fbskin.fbskin',
+    dot: '#22c55e',
+    defaultDim: 52,
+    theme: {
+      bg_main: '#0b1411',
+      bg_sidebar: '#060c0a',
+      bg_card: '#11211b',
+      bg_hover: '#183329',
+      border: '#2dd4bf',
+      text_primary: '#ecfdf5',
+      text_secondary: '#b6dfd0',
+      text_muted: '#6ea08e',
+      user_bubble_bg: '#0e2820',
+      user_bubble_border: '#22c55e',
+      user_bubble_text: '#eafff5',
+      send_bg: '#22c55e',
+      send_fg: '#04140d',
+    },
+  },
+  {
+    id: 'matrix_fbskin',
+    name: 'Matrix',
+    kind: 'fbskin',
+    preview: 'skins/previews/matrix_fbskin.png',
+    download: 'skins/matrix_fbskin.fbskin',
+    dot: '#39ff14',
+    defaultDim: 58,
+    theme: {
+      bg_main: '#040a04',
+      bg_sidebar: '#020602',
+      bg_card: '#081408',
+      bg_hover: '#102610',
+      border: '#22c55e',
+      text_primary: '#dcfce7',
+      text_secondary: '#86efac',
+      text_muted: '#4d9b64',
+      user_bubble_bg: '#0a1f0a',
+      user_bubble_border: '#39ff14',
+      user_bubble_text: '#ecfff0',
+      send_bg: '#39ff14',
+      send_fg: '#020802',
+    },
+  },
+  {
+    id: 'sunset_fbskin',
+    name: 'Twilight Sunset',
+    kind: 'fbskin',
+    preview: 'skins/previews/sunset_fbskin.png',
+    download: 'skins/sunset_fbskin.fbskin',
+    dot: '#f59e0b',
+    defaultDim: 54,
+    theme: {
+      bg_main: '#19101f',
+      bg_sidebar: '#110a16',
+      bg_card: '#27172e',
+      bg_hover: '#362040',
+      border: '#f59e0b',
+      text_primary: '#fff7ed',
+      text_secondary: '#f3d5bc',
+      text_muted: '#b993a8',
+      user_bubble_bg: '#351b2d',
+      user_bubble_border: '#fb923c',
+      user_bubble_text: '#fff7ed',
+      send_bg: '#f59e0b',
+      send_fg: '#1f1103',
+    },
+  },
+];
+
+let _activeThemeDemo = FLAGSHIP_FBSKINS[0];
+
+function scrollGuideTo(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+}
+
 function getAllSkins() {
-  const custom = loadState(STORAGE_KEYS.userSkins, []);
-  const validCustom = Array.isArray(custom) ? custom.filter((s) => s && s.theme) : [];
-  return [...validCustom, ...DEFAULT_SKINS];
+  return DEFAULT_SKINS;
 }
 
-function getStudioThemeObject() {
-  const rawName = document.getElementById('skinNameInput')?.value.trim() || 'Custom Theme';
-  const slug = rawName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'custom_theme';
-  return {
-    id: slug,
-    name: rawName,
-    bg_main: document.getElementById('colBgMain').value,
-    bg_sidebar: document.getElementById('colBgSidebar').value,
-    bg_card: document.getElementById('colBgCard').value,
-    bg_hover: document.getElementById('colBgHover').value,
-    border: document.getElementById('colBorder').value,
-    text_primary: document.getElementById('colTextPrimary').value,
-    text_secondary: document.getElementById('colTextSec').value,
-    text_muted: document.getElementById('colTextMuted').value,
-    user_bubble_bg: document.getElementById('colUserBg').value,
-    user_bubble_border: document.getElementById('colUserBorder').value,
-    user_bubble_text: document.getElementById('colUserText')?.value || document.getElementById('colTextPrimary').value,
-    send_bg: document.getElementById('colSendBg').value,
-    send_fg: document.getElementById('colSendFg').value,
-    sprinkles: Boolean(document.getElementById('colSprinkles')?.checked),
-  };
-}
+function applyThemeToStage(item) {
+  const stage = document.getElementById('fbThemeStage');
+  const bg = document.getElementById('fbAppBg');
+  const badge = document.getElementById('fbActiveThemeBadge');
+  const dlBtn = document.getElementById('fbThemeDownloadBtn');
+  const dimWrap = document.getElementById('fbDimControlWrap');
+  const dimSlider = document.getElementById('fbThemeDimSlider');
+  const dimVal = document.getElementById('fbThemeDimValue');
+  if (!stage || !item) return;
 
-function updateLiveThemePreview() {
-  const win = document.getElementById('liveThemePreviewWindow');
-  if (!win) return;
-  const t = getStudioThemeObject();
-  win.style.background = t.bg_main;
-  win.style.color = t.text_primary;
-  win.style.borderColor = t.border;
+  _activeThemeDemo = item;
+  const t = item.theme;
+  stage.style.setProperty('--fb-bg', t.bg_main);
+  stage.style.setProperty('--fb-sidebar', t.bg_sidebar);
+  stage.style.setProperty('--fb-card', t.bg_card);
+  stage.style.setProperty('--fb-hover', t.bg_hover);
+  stage.style.setProperty('--fb-border', t.border);
+  stage.style.setProperty('--fb-text', t.text_primary);
+  stage.style.setProperty('--fb-text-2', t.text_secondary);
+  stage.style.setProperty('--fb-muted', t.text_muted);
+  stage.style.setProperty('--fb-user-bg', t.user_bubble_bg);
+  stage.style.setProperty('--fb-user-border', t.user_bubble_border);
+  stage.style.setProperty('--fb-user-text', t.user_bubble_text || t.text_primary);
+  stage.style.setProperty('--fb-send-bg', t.send_bg);
+  stage.style.setProperty('--fb-send-fg', t.send_fg);
 
-  const menubar = document.getElementById('tpMenubar');
-  menubar.style.background = t.bg_main;
-  menubar.style.color = t.text_secondary;
-  menubar.style.borderBottomColor = t.border;
-
-  const sidebar = document.getElementById('tpSidebar');
-  sidebar.style.background = t.bg_sidebar;
-  sidebar.style.color = t.text_secondary;
-  sidebar.style.borderRightColor = t.border;
-
-  const newBtn = document.getElementById('tpNewBtn');
-  newBtn.style.background = t.bg_card;
-  newBtn.style.color = t.text_primary;
-  newBtn.style.border = `1px solid ${t.border}`;
-
-  const activeItem = document.getElementById('tpActiveItem');
-  activeItem.style.background = t.bg_card;
-  activeItem.style.color = t.text_primary;
-
-  const topbar = document.getElementById('tpTopbar');
-  topbar.style.borderBottomColor = t.border;
-  document.getElementById('tpBreadcrumb').style.color = t.text_primary;
-
-  const userBubble = document.getElementById('tpUserBubble');
-  userBubble.style.background = t.user_bubble_bg;
-  userBubble.style.color = t.user_bubble_text;
-  userBubble.style.border = t.sprinkles ? '2px dashed #ec4899' : `1px solid ${t.user_bubble_border}`;
-
-  const aiCard = document.getElementById('tpAiCard');
-  aiCard.style.background = t.bg_card;
-  aiCard.style.border = `1px solid ${t.border}`;
-  document.getElementById('tpAiText').style.color = t.text_secondary;
-
-  const composer = document.getElementById('tpComposer');
-  composer.style.background = t.bg_card;
-  composer.style.border = `1px solid ${t.border}`;
-  document.getElementById('tpComposerPlaceholder').style.color = t.text_muted;
-
-  const sendBtn = document.getElementById('tpSendBtn');
-  sendBtn.style.background = t.send_bg;
-  sendBtn.style.color = t.send_fg;
-}
-
-function loadSkinIntoStudio(skinId) {
-  const found = getAllSkins().find((s) => s.id === skinId);
-  if (!found) return;
-  const t = found.theme;
-  document.getElementById('skinNameInput').value = t.name;
-  document.getElementById('skinAuthorInput').value = found.author || 'bm069au';
-  document.getElementById('colBgMain').value = t.bg_main;
-  document.getElementById('colBgSidebar').value = t.bg_sidebar;
-  document.getElementById('colBgCard').value = t.bg_card;
-  document.getElementById('colBgHover').value = t.bg_hover;
-  document.getElementById('colBorder').value = t.border;
-  document.getElementById('colTextPrimary').value = t.text_primary;
-  document.getElementById('colTextSec').value = t.text_secondary;
-  document.getElementById('colTextMuted').value = t.text_muted;
-  document.getElementById('colUserBg').value = t.user_bubble_bg;
-  document.getElementById('colUserBorder').value = t.user_bubble_border;
-  if (document.getElementById('colUserText')) {
-    document.getElementById('colUserText').value = t.user_bubble_text || t.text_primary;
+  if (item.kind === 'fbskin' && item.preview) {
+    bg.style.backgroundImage = `url('${item.preview}')`;
+    const dim = item.defaultDim ?? 55;
+    stage.style.setProperty('--fb-scrim-alpha', (dim / 100).toFixed(2));
+    if (dimSlider) dimSlider.value = String(dim);
+    if (dimVal) dimVal.textContent = `${dim}%`;
+    if (dimWrap) dimWrap.style.opacity = '1';
+    if (badge) badge.textContent = `${item.name} · .fbskin v2`;
+    if (dlBtn) {
+      dlBtn.textContent = '⬇ Download .fbskin';
+      dlBtn.href = item.download;
+      dlBtn.setAttribute('download', '');
+      dlBtn.onclick = null;
+    }
+  } else {
+    bg.style.backgroundImage = 'none';
+    stage.style.setProperty('--fb-scrim-alpha', '0');
+    if (dimWrap) dimWrap.style.opacity = '0.35';
+    if (dimVal) dimVal.textContent = 'Color';
+    if (badge) badge.textContent = `${item.name} · .json`;
+    if (dlBtn) {
+      dlBtn.textContent = '⬇ Download .json';
+      dlBtn.href = '#themes';
+      dlBtn.removeAttribute('download');
+      dlBtn.onclick = (e) => {
+        e.preventDefault();
+        downloadThemeObjectAsJson(item.theme);
+      };
+    }
   }
-  document.getElementById('colSendBg').value = t.send_bg;
-  document.getElementById('colSendFg').value = t.send_fg;
-  document.getElementById('colSprinkles').checked = Boolean(t.sprinkles);
-  updateLiveThemePreview();
+
+  document.querySelectorAll('.fb-theme-chip').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.demoId === item.id);
+  });
+}
+
+function setThemeDemoDim(val) {
+  const stage = document.getElementById('fbThemeStage');
+  const dimVal = document.getElementById('fbThemeDimValue');
+  if (!stage || !_activeThemeDemo || _activeThemeDemo.kind !== 'fbskin') return;
+  const pct = Math.max(20, Math.min(90, Number(val) || 55));
+  stage.style.setProperty('--fb-scrim-alpha', (pct / 100).toFixed(2));
+  if (dimVal) dimVal.textContent = `${pct}%`;
+}
+
+function selectThemeDemo(id) {
+  const found =
+    FLAGSHIP_FBSKINS.find((s) => s.id === id) ||
+    DEFAULT_SKINS.find((s) => s.id === id);
+  if (found) applyThemeToStage(found);
 }
 
 function downloadThemeObjectAsJson(themeObj) {
@@ -880,71 +941,28 @@ function downloadThemeObjectAsJson(themeObj) {
   URL.revokeObjectURL(url);
 }
 
-function downloadCurrentSkinJson() {
-  downloadThemeObjectAsJson(getStudioThemeObject());
-}
-
-function copyCurrentSkinJson() {
-  const jsonStr = JSON.stringify(getStudioThemeObject(), null, 2);
-  navigator.clipboard.writeText(jsonStr);
-  alert('Copied theme JSON to clipboard!');
-}
-
-function publishCurrentSkinToGallery() {
-  const t = getStudioThemeObject();
-  const author = document.getElementById('skinAuthorInput')?.value.trim() || 'Community';
-  const custom = loadState(STORAGE_KEYS.userSkins, []);
-  const list = Array.isArray(custom) ? custom : [];
-  list.unshift({
-    id: `${t.id}_${Date.now().toString().slice(-4)}`,
-    name: t.name,
-    author,
-    origin: 'Custom',
-    theme: t,
-  });
-  saveState(STORAGE_KEYS.userSkins, list);
-  renderSkinGallery();
-}
-
-function downloadGallerySkin(skinId) {
-  const found = getAllSkins().find((s) => s.id === skinId);
-  if (!found) return;
-  downloadThemeObjectAsJson(found.theme);
+function updateLiveThemePreview() {
+  applyThemeToStage(_activeThemeDemo);
 }
 
 function renderSkinGallery() {
-  const grid = document.getElementById('skinGalleryGrid');
-  if (!grid) return;
-  const skins = getAllSkins();
-  grid.innerHTML = skins
-    .map((s) => {
-      const t = s.theme;
-      const originLabel = s.origin || 'Preset';
-      const originCls = originLabel === 'Built-in' ? 'skin-origin-badge builtin' : 'skin-origin-badge';
-      return `
-      <div class="skin-card">
-        <div class="skin-swatches">
-          <span style="background:${t.bg_main}" title="Main BG"></span>
-          <span style="background:${t.bg_sidebar}" title="Sidebar"></span>
-          <span style="background:${t.bg_card}" title="Card"></span>
-          <span style="background:${t.text_primary}" title="Text"></span>
-          <span style="background:${t.send_bg}" title="Accent"></span>
-        </div>
-        <div>
-          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
-            <strong>${escapeHtml(s.name)}</strong>
-            <span class="${originCls}">${escapeHtml(originLabel)}</span>
-          </div>
-          <div class="muted-sub">By ${escapeHtml(s.author)}${t.sprinkles ? ' · Sprinkles' : ''}</div>
-        </div>
-        <div class="studio-btn-row" style="margin-top:auto;">
-          <button type="button" class="btn-outline" style="padding:5px 10px; font-size:12px;" data-skin-id="${escapeHtml(s.id)}" onclick="loadSkinIntoStudio(this.dataset.skinId)" aria-label="Preview ${escapeHtml(s.name)} in Studio">Preview in Studio</button>
-          <button type="button" class="btn-primary" style="padding:5px 10px; font-size:12px;" data-skin-id="${escapeHtml(s.id)}" onclick="downloadGallerySkin(this.dataset.skinId)" aria-label="Download ${escapeHtml(s.name)} as JSON">Download JSON</button>
-        </div>
-      </div>
-    `;
-    })
-    .join('');
+  const skinWrap = document.getElementById('fbFbskinChips');
+  const colorWrap = document.getElementById('fbColorThemeChips');
+  if (!skinWrap || !colorWrap) return;
+
+  skinWrap.innerHTML = FLAGSHIP_FBSKINS.map(
+    (s) =>
+      `<button type="button" class="fb-theme-chip" data-demo-id="${escapeHtml(s.id)}" onclick="selectThemeDemo(this.dataset.demoId)">` +
+      `<span class="fb-chip-dot" style="background:${s.dot}"></span>${escapeHtml(s.name)}</button>`
+  ).join('');
+
+  colorWrap.innerHTML = DEFAULT_SKINS.map(
+    (s) =>
+      `<button type="button" class="fb-theme-chip" data-demo-id="${escapeHtml(s.id)}" onclick="selectThemeDemo(this.dataset.demoId)">` +
+      `<span class="fb-chip-dot" style="background:${s.theme.send_bg}"></span>${escapeHtml(s.name.replace(/\s*\([^)]*\)/, ''))}</button>`
+  ).join('');
+
+  applyThemeToStage(FLAGSHIP_FBSKINS[0]);
 }
 
 // ================= DONOR WALL =================
@@ -1094,7 +1112,6 @@ document.addEventListener('DOMContentLoaded', () => {
   switchTab(initialTab, { skipHash: true, skipScroll: true });
   autoUpdateLatestRelease();
   renderNews();
-  updateLiveThemePreview();
   renderSkinGallery();
   renderDonorWall();
   renderCodeExplorer();
