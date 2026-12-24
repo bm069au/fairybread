@@ -1,6 +1,4 @@
 User-agent: *
 Allow: /
-Disallow: /features.html
-Disallow: /forum.html
 
 Sitemap: https://fairybread.me/sitemap.xml
