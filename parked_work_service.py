@@ -166,14 +166,224 @@ def record_event(job_id, kind, body="", *, provider=""):
     return True
 
 
+def _store_verified_delivery(con, event, *, resolve_owned_assignment):
+    """Persist a delivery using an independently authenticated owner binding.
+
+    The trusted resolver receives the same database connection and the
+    candidate ID, never the assignment ID supplied by the event. It must
+    resolve the originating assignment from durable authorization state
+    bound to the authenticated caller and pending invocation. It returns
+    the authorized job ID or None. It must not commit or roll back.
+
+    An explicit SQLite savepoint protects all writes, including when the
+    connection uses autocommit. An existing outer transaction is preserved.
+
+    Regression examples use an isolated, autocommitting SQLite database.
+
+    >>> import sqlite3
+    >>> from unittest.mock import patch
+    >>> db = sqlite3.connect(":memory:", isolation_level=None)
+    >>> _ = db.executescript('''
+    ... CREATE TABLE jobs(id TEXT PRIMARY KEY, state TEXT, updated TEXT);
+    ... CREATE TABLE events(job_id TEXT, stamp TEXT, kind TEXT,
+    ...                     provider TEXT, body TEXT);
+    ... CREATE TABLE authorized_calls(candidate TEXT PRIMARY KEY, job TEXT);
+    ... INSERT INTO jobs VALUES ('job-a','running','original');
+    ... INSERT INTO jobs VALUES ('job-b','running','original');
+    ... INSERT INTO authorized_calls VALUES ('candidate-a','job-a');
+    ... ''')
+    >>> def owner(connection, candidate):
+    ...     row = connection.execute(
+    ...         'SELECT job FROM authorized_calls WHERE candidate=?',
+    ...         (candidate,),
+    ...     ).fetchone()
+    ...     return row[0] if row else None
+    >>> event = dict(delivery_id='a' * 64, assignment_id='job-a',
+    ...              candidate_id='candidate-a', scope='test', result=42)
+    >>> def deliver(payload):
+    ...     return _store_verified_delivery(
+    ...         db, payload, resolve_owned_assignment=owner)
+    >>> deliver(dict(event, assignment_id='job-b'))
+    False
+    >>> deliver(dict(event, candidate_id='unknown'))
+    False
+    >>> db.execute('SELECT count(*) FROM events').fetchone()[0]
+    0
+    >>> _ = db.executescript('''
+    ... CREATE TRIGGER reject_update BEFORE UPDATE ON jobs
+    ... BEGIN SELECT RAISE(ABORT, 'forced update failure'); END;
+    ... ''')
+    >>> try:
+    ...     deliver(event)
+    ... except sqlite3.IntegrityError:
+    ...     print('rolled back')
+    rolled back
+    >>> db.execute('SELECT count(*) FROM events').fetchone()[0]
+    0
+    >>> db.execute("SELECT updated FROM jobs WHERE id='job-a'").fetchone()[0]
+    'original'
+    >>> _ = db.execute('DROP TRIGGER reject_update')
+    >>> deliver(event)
+    True
+    >>> db.execute('SELECT count(*) FROM tool_deliveries').fetchone()[0]
+    1
+    >>> db.execute('SELECT count(*) FROM events').fetchone()[0]
+    1
+    >>> _ = db.execute("UPDATE jobs SET state='finished', updated='done'")
+    >>> deliver(event)
+    True
+    >>> db.execute('SELECT count(*) FROM events').fetchone()[0]
+    1
+    >>> db.execute("SELECT updated FROM jobs WHERE id='job-a'").fetchone()[0]
+    'done'
+    >>> deliver(dict(event, delivery_id='b' * 64))
+    False
+    >>> try:
+    ...     deliver(dict(event, result=43))
+    ... except ValueError:
+    ...     print('conflict rejected')
+    conflict rejected
+    >>> _ = db.execute('DELETE FROM authorized_calls')
+    >>> deliver(event)
+    False
+    >>> db.close()
+    """
+    import json
+
+    if not callable(resolve_owned_assignment):
+        raise ValueError("Trusted assignment ownership resolver required")
+    if type(event) is not dict:
+        raise ValueError("Expected a verified tool result event")
+    event = dict(event)
+    if set(event) != {
+        "delivery_id", "assignment_id", "candidate_id", "scope", "result"
+    }:
+        raise ValueError("Invalid verified tool result fields")
+
+    delivery_id = event["delivery_id"]
+    if (
+        type(delivery_id) is not str
+        or len(delivery_id) != 64
+        or any(char not in "0123456789abcdef" for char in delivery_id)
+    ):
+        raise ValueError("Invalid delivery identity")
+
+    for field in ("assignment_id", "candidate_id", "scope"):
+        value = event[field]
+        if type(value) is not str or not value.strip() or value != value.strip():
+            raise ValueError("Invalid verified tool result identity")
+
+    jid = event["assignment_id"]
+    candidate_id = event["candidate_id"]
+    body = json.dumps(event, sort_keys=True, allow_nan=False)
+    con.execute("SAVEPOINT verified_tool_delivery")
+    try:
+        owned_jid = resolve_owned_assignment(con, candidate_id)
+        if type(owned_jid) is not str or owned_jid != jid:
+            accepted = False
+        else:
+            con.execute(
+                """CREATE TABLE IF NOT EXISTS tool_deliveries (
+                       delivery_id TEXT PRIMARY KEY,
+                       job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                       stamp TEXT NOT NULL,
+                       body TEXT NOT NULL
+                   )"""
+            )
+            stamp = _now()
+            inserted = con.execute(
+                """INSERT INTO tool_deliveries
+                       (delivery_id, job_id, stamp, body)
+                   SELECT ?, id, ?, ? FROM jobs
+                   WHERE id=? AND state IN ('running','verifying','parked')
+                   ON CONFLICT(delivery_id) DO NOTHING""",
+                (delivery_id, stamp, body, jid),
+            ).rowcount
+            if inserted == 1:
+                recorded = con.execute(
+                    """INSERT INTO events(job_id,stamp,kind,provider,body)
+                       VALUES (?,?,?,?,?)""",
+                    (jid, stamp, "verified_tool_result", "", body),
+                ).rowcount
+                if recorded != 1:
+                    raise RuntimeError("Verified result event was not stored")
+                changed = con.execute(
+                    """UPDATE jobs SET updated=?
+                       WHERE id=? AND state IN ('running','verifying','parked')""",
+                    (stamp, jid),
+                ).rowcount
+                if changed != 1:
+                    raise RuntimeError("Verified result job update failed")
+                accepted = True
+            else:
+                existing = con.execute(
+                    """SELECT d.job_id, d.body
+                       FROM tool_deliveries AS d
+                       JOIN jobs AS j ON j.id=d.job_id
+                       WHERE d.delivery_id=?""",
+                    (delivery_id,),
+                ).fetchone()
+                if existing is None:
+                    accepted = False
+                elif existing[0] != jid or existing[1] != body:
+                    raise ValueError("Conflicting tool result delivery")
+                else:
+                    accepted = True
+
+        if not accepted:
+            con.execute("ROLLBACK TO SAVEPOINT verified_tool_delivery")
+        con.execute("RELEASE SAVEPOINT verified_tool_delivery")
+    except BaseException:
+        if con.in_transaction:
+            con.execute("ROLLBACK TO SAVEPOINT verified_tool_delivery")
+            con.execute("RELEASE SAVEPOINT verified_tool_delivery")
+        raise
+    return accepted
+
+
+def deliver_tool_result(event, *, resolve_owned_assignment):
+    """Acknowledge a verified service delivery only for its trusted owner.
+
+    The orchestrator must supply a trusted resolver bound independently
+    to the authenticated originating invocation. Never derive that binding
+    from the event, model output, or tool arguments. Authorization is
+    checked again on identical retries, including after job completion.
+
+    Bind the resolver when constructing the verified service's resume
+    callback. A parked job may receive a result without changing its state.
+    Only return acknowledgement after the database context exits.
+    """
+    if not callable(resolve_owned_assignment):
+        raise ValueError("Trusted assignment ownership resolver required")
+    if type(event) is not dict:
+        raise ValueError("Expected a verified tool result event")
+    event = dict(event)
+    assignment_id = event.get("assignment_id")
+    if type(assignment_id) is not str or _job_id(assignment_id) != assignment_id:
+        raise ValueError("Invalid assignment identity")
+
+    with _LOCK, _db() as con:
+        accepted = _store_verified_delivery(
+            con,
+            event,
+            resolve_owned_assignment=resolve_owned_assignment,
+        )
+    return accepted
+
+
 def preserve_code(job_id, text, *, provider="", patch=False):
     return record_event(
         job_id, "patch" if patch else "code", text, provider=provider
     )
 
 
-def park_job(job_id, summary, failure="", *, internal=False):
-    """Park once; late success callbacks cannot erase a parked failure."""
+def park_job(job_id, summary, failure="", *, internal=False,
+             _running_only=False):
+    """Park once; late success callbacks cannot erase a parked failure.
+
+    Startup recovery must only park running jobs. Explicit failure
+    callbacks may also park jobs awaiting verification.
+    """
     jid = _job_id(job_id)
     stamp = _now()
     short = " ".join(str(summary or "The job did not finish.").split())[:300]
@@ -184,8 +394,12 @@ def park_job(job_id, summary, failure="", *, internal=False):
                 """UPDATE jobs
                    SET state='parked',updated=?,summary=?,failure=?,
                        critical=CASE WHEN target='fairybread' OR ? THEN 1 ELSE 0 END
-                   WHERE id=? AND state IN ('running','verifying')""",
-                (stamp, short, detail, int(bool(internal)), jid),
+                   WHERE id=? AND (
+                       state='running' OR
+                       (state='verifying' AND ?=0)
+                   )""",
+                (stamp, short, detail, int(bool(internal)), jid,
+                 int(bool(_running_only))),
             ).rowcount
             if changed:
                 con.execute(
@@ -193,14 +407,10 @@ def park_job(job_id, summary, failure="", *, internal=False):
                        VALUES (?,?,'failure',?)""",
                     (jid, stamp, detail or short),
                 )
-                row = con.execute(
-                    "SELECT retry_of FROM jobs WHERE id=?", (jid,)
-                ).fetchone()
-                if row and row["retry_of"]:
-                    con.execute(
-                        "DELETE FROM jobs WHERE id=? AND state='parked'",
-                        (row["retry_of"],),
-                    )
+                # Preserve the original parked job and its artifacts.
+                # Failed or interrupted retries are independent records.
+                # Only verified completion or explicitly confirmed deletion
+                # may remove the original parked job.
         if changed:
             _release(jid)
     return bool(changed)
@@ -291,6 +501,7 @@ def recover_interrupted_jobs():
                     "Fairybread stopped before this job finished.",
                     "An interrupted in-flight journal was recovered at startup.",
                     internal=True,
+                    _running_only=True,
                 ):
                     recovered.append(jid)
             finally:
@@ -341,10 +552,34 @@ def list_parked():
 
 
 def full_record(job_id):
-    """Explicit, local-only detail retrieval for the full-record screen."""
-    jid = _job_id(job_id)
+    """Retrieve a parked record by full UUID or unique short hexadecimal ID.
+
+    Abbreviated identifiers are accepted only for read-only inspection.
+    All mutation operations continue to require a complete UUID.
+    """
+    supplied = str(job_id).strip()
+    prefix = supplied.lower()
+    abbreviated = (
+        8 <= len(prefix) < 32
+        and all(char in "0123456789abcdef" for char in prefix)
+    )
+    jid = None if abbreviated else _job_id(supplied)
     with _LOCK, _db() as con:
         con.execute("BEGIN")
+        if abbreviated:
+            matches = con.execute(
+                """SELECT id FROM jobs
+                   WHERE state='parked' AND id GLOB ?
+                   ORDER BY id LIMIT 2""",
+                (prefix + "*",),
+            ).fetchall()
+            if not matches:
+                return None
+            if len(matches) != 1:
+                raise ValueError(
+                    "Ambiguous parked job ID; provide a longer identifier."
+                )
+            jid = matches[0]["id"]
         row = con.execute(
             "SELECT * FROM jobs WHERE id=? AND state='parked'", (jid,)
         ).fetchone()

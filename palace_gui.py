@@ -261,6 +261,51 @@ def format_time_only(raw_iso: str | None) -> str:
         return str(raw_iso)[11:16]
 
 
+def format_message_timestamp(raw_iso: str | None, *, now=None) -> str:
+    """Format a message footer relative to a local or supplied reference clock.
+
+    An aware reference clock selects the display timezone. Without one,
+    aware timestamps are converted to system-local time. Naive timestamps
+    retain their existing wall-clock interpretation.
+    """
+    if not raw_iso:
+        return ""
+    from datetime import datetime
+
+    try:
+        reference = datetime.now() if now is None else now
+        if not isinstance(reference, datetime):
+            return ""
+
+        clean = str(raw_iso).strip()
+        if clean.endswith("Z"):
+            clean = clean[:-1] + "+00:00"
+        dt = datetime.fromisoformat(clean)
+
+        if dt.tzinfo is not None:
+            if reference.utcoffset() is not None:
+                dt = dt.astimezone(reference.tzinfo)
+            else:
+                dt = dt.astimezone()
+
+        today = reference.date()
+        message_date = dt.date()
+        time_str = dt.strftime("%I:%M %p").lstrip("0")
+        days_ago = (today - message_date).days
+
+        if days_ago == 0:
+            return time_str
+        if days_ago == 1:
+            return f"Yesterday · {time_str}"
+
+        date_str = f"{dt.strftime('%b')} {dt.day}"
+        if message_date.year != today.year:
+            date_str += f", {dt.year}"
+        return f"{date_str} · {time_str}"
+    except (ValueError, TypeError, OverflowError, OSError):
+        return ""
+
+
 _NON_AI_CREDENTIAL_KEYS: frozenset[str] = frozenset({
     "email_connector",
     "cartesia",
@@ -961,11 +1006,30 @@ class ResponsiveBarLabel(QLabel):
 
     clicked = Signal()
 
-    def __init__(self, text: str = '', on_change=None, parent=None):
+    def __init__(self, text: str = '', on_change=None, parent=None, *, errors_only: bool = False):
         super().__init__(text, parent)
         self._raw_text = str(text or '')
         self._on_change = on_change
         self._updating_elide = False
+        self._errors_only = bool(errors_only)
+        if self._errors_only:
+            self.setVisible(self._is_alert_text(self.plain_text()))
+
+    @staticmethod
+    def _is_alert_text(plain: str) -> bool:
+        txt = (plain or '').strip()
+        if not txt:
+            return False
+        low = txt.lower()
+        if any(sym in txt for sym in ('⚠', '❌', '🚨', '⏸')):
+            return True
+        alert_tokens = (
+            'error', 'failed', 'failure', 'blocked', 'timeout', 'timed out',
+            'rollback', 'reverted', 'rate limit', 'quota', 'no credits',
+            'credit balance', 'offline', 'disconnected', 'could not',
+            'cannot', 'denied', 'rejected', 'crash', 'warning', 'hold',
+        )
+        return any(tok in low for tok in alert_tokens)
 
     def mousePressEvent(self, event):
         if event is not None and event.button() == Qt.MouseButton.LeftButton:
@@ -981,6 +1045,8 @@ class ResponsiveBarLabel(QLabel):
         if plain:
             self.setToolTip(plain)
         super().setText(self._raw_text)
+        if self._errors_only:
+            self.setVisible(self._is_alert_text(plain))
         if callable(self._on_change):
             self._on_change()
 
@@ -1143,6 +1209,28 @@ class ChatBrowser(QTextBrowser):
             event.accept()
             return
         super().keyPressEvent(event)
+        try:
+            k = event.key() if event is not None else None
+            if k in (
+                Qt.Key.Key_Up,
+                Qt.Key.Key_PageUp,
+                Qt.Key.Key_Home,
+                Qt.Key.Key_Down,
+                Qt.Key.Key_PageDown,
+                Qt.Key.Key_End,
+            ):
+                anim = getattr(self, '_scroll_anim', None)
+                if anim is not None:
+                    anim.stop()
+                self._scroll_gen = int(getattr(self, '_scroll_gen', 0)) + 1
+                sb = self.verticalScrollBar()
+                if k == Qt.Key.Key_End:
+                    self._stick_to_bottom = True
+                else:
+                    self._stick_to_bottom = (sb is None) or (sb.value() >= max(0, sb.maximum() - 48))
+                self._user_wheel_interrupted = not self._stick_to_bottom
+        except Exception:
+            pass
 
     def createMimeDataFromSelection(self):
         cur = self.textCursor()
@@ -1172,9 +1260,93 @@ class ChatBrowser(QTextBrowser):
         self._backdrop_washout_pct = 90
         self._backdrop_pix_cache: QPixmap | None = None
         self._backdrop_cache_key: tuple | None = None
+        self._user_wheel_interrupted = False
+        self._stick_to_bottom = True
+        self._programmatic_scroll_depth = 0
+        self._scroll_anim = None
         # Prevent QAbstractScrollArea scroll-blit ("venetian blind") smearing when stationary wallpaper is active
         self.verticalScrollBar().valueChanged.connect(self._on_scroll_repaint_backdrop)
+        self.verticalScrollBar().rangeChanged.connect(self._on_vscroll_range_changed)
+        self.verticalScrollBar().sliderMoved.connect(self._on_user_scrollbar_moved)
+        self.verticalScrollBar().actionTriggered.connect(self._on_user_scrollbar_action)
         self.horizontalScrollBar().valueChanged.connect(self._on_scroll_repaint_backdrop)
+
+    def _set_vscroll_programmatic(self, target_val: int) -> None:
+        sb = self.verticalScrollBar()
+        if sb is None:
+            return
+        self._programmatic_scroll_depth = int(getattr(self, '_programmatic_scroll_depth', 0)) + 1
+        try:
+            sb.setValue(int(target_val))
+        finally:
+            self._programmatic_scroll_depth = max(0, int(getattr(self, '_programmatic_scroll_depth', 1)) - 1)
+
+    def _on_vscroll_range_changed(self, _min_v: int, max_v: int) -> None:
+        if (
+            getattr(self, '_stick_to_bottom', True)
+            and int(getattr(self, '_programmatic_scroll_depth', 0)) == 0
+        ):
+            anim = getattr(self, '_scroll_anim', None)
+            try:
+                from PySide6.QtCore import QPropertyAnimation
+                if anim is not None and anim.state() == QPropertyAnimation.State.Running:
+                    if anim.endValue() != max_v:
+                        anim.setEndValue(max_v)
+                    return
+            except Exception:
+                pass
+            self._set_vscroll_programmatic(max_v)
+
+    def _on_user_scrollbar_moved(self, pos: int) -> None:
+        try:
+            anim = getattr(self, '_scroll_anim', None)
+            if anim is not None:
+                anim.stop()
+            self._scroll_gen = int(getattr(self, '_scroll_gen', 0)) + 1
+            sb = self.verticalScrollBar()
+            self._stick_to_bottom = (sb is None) or (int(pos) >= max(0, sb.maximum() - 48))
+            self._user_wheel_interrupted = not self._stick_to_bottom
+        except Exception:
+            pass
+
+    def _sync_stick_from_user_input(self) -> None:
+        try:
+            sb = self.verticalScrollBar()
+            at_end = (sb is None) or (sb.value() >= max(0, sb.maximum() - 48))
+            if not at_end:
+                anim = getattr(self, '_scroll_anim', None)
+                if anim is not None:
+                    anim.stop()
+                self._scroll_gen = int(getattr(self, '_scroll_gen', 0)) + 1
+            self._stick_to_bottom = at_end
+            self._user_wheel_interrupted = not at_end
+        except Exception:
+            pass
+
+    def _on_user_scrollbar_action(self, _action: int) -> None:
+        QTimer.singleShot(0, self._sync_stick_from_user_input)
+
+    def wheelEvent(self, event):
+        try:
+            delta_y = event.angleDelta().y() if event is not None else 0
+            if delta_y > 0:
+                self._stick_to_bottom = False
+                self._user_wheel_interrupted = True
+                self._scroll_gen = int(getattr(self, '_scroll_gen', 0)) + 1
+                anim = getattr(self, '_scroll_anim', None)
+                if anim is not None:
+                    anim.stop()
+        except Exception:
+            delta_y = 0
+        super().wheelEvent(event)
+        try:
+            if delta_y < 0:
+                sb = self.verticalScrollBar()
+                if sb is not None and sb.value() >= max(0, sb.maximum() - 48):
+                    self._stick_to_bottom = True
+                    self._user_wheel_interrupted = False
+        except Exception:
+            pass
 
     def _on_scroll_repaint_backdrop(self, _val: int = 0):
         if self._backdrop_img is not None:
@@ -1196,12 +1368,25 @@ class ChatBrowser(QTextBrowser):
     def resizeEvent(self, event):
         self._backdrop_pix_cache = None
         self._backdrop_cache_key = None
-        super().resizeEvent(event)
-        doc = self.document()
-        vp = self.viewport()
-        if doc is not None and vp is not None and vp.width() > 2:
-            doc.setTextWidth(float(vp.width()))
-            vp.update()
+        self._programmatic_scroll_depth = int(getattr(self, '_programmatic_scroll_depth', 0)) + 1
+        try:
+            super().resizeEvent(event)
+            doc = self.document()
+            vp = self.viewport()
+            if doc is not None and vp is not None and vp.width() > 2:
+                doc.setTextWidth(float(vp.width()))
+                try:
+                    if doc.documentLayout() is not None:
+                        _ = doc.documentLayout().documentSize()
+                except Exception:
+                    pass
+                vp.update()
+        finally:
+            self._programmatic_scroll_depth = max(0, int(getattr(self, '_programmatic_scroll_depth', 1)) - 1)
+        if getattr(self, '_stick_to_bottom', True):
+            sb = self.verticalScrollBar()
+            if sb is not None:
+                self._set_vscroll_programmatic(sb.maximum())
         p = self.parentWidget()
         while p is not None:
             if isinstance(p, ChatSurroundPanel):
@@ -1289,52 +1474,7 @@ class ChatBrowser(QTextBrowser):
                 bg_painter.drawPixmap(0, 0, self._backdrop_pix_cache)
                 bg_painter.end()
 
-            doc = self.document()
-            layout = doc.documentLayout() if doc is not None else None
-            if doc is not None and layout is not None:
-                painter = QPainter(vp)
-                painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-                hx = self.horizontalScrollBar().value()
-                vy = self.verticalScrollBar().value()
-                fill_col = QColor(self.user_bubble_bg)
-                border_col = QColor(self.user_bubble_border)
-
-                for frame in doc.rootFrame().childFrames():
-                    for sub in frame.childFrames():
-                        text_union = None
-                        it = sub.begin()
-                        while not it.atEnd():
-                            blk = it.currentBlock()
-                            if blk.isValid():
-                                br = layout.blockBoundingRect(blk)
-                                tl = blk.layout()
-                                if tl is not None and tl.lineCount() > 0:
-                                    for i in range(tl.lineCount()):
-                                        ln = tl.lineAt(i)
-                                        nt = ln.naturalTextRect().translated(br.topLeft())
-                                        if nt.width() > 0 and nt.height() > 0:
-                                            text_union = nt if text_union is None else text_union.united(nt)
-                            it += 1
-                        if text_union is None:
-                            r_raw = layout.frameBoundingRect(sub)
-                            if r_raw.width() > 8 and r_raw.height() > 8:
-                                text_union = r_raw
-                        if text_union is not None:
-                            r = text_union.translated(-hx, -vy).adjusted(-18.0, -11.0, 18.0, 11.0)
-                            painter.setPen(QPen(border_col, 1.15))
-                            painter.setBrush(fill_col)
-                            painter.drawRoundedRect(r, 16.0, 16.0)
-                            if self.sprinkles_enabled:
-                                # Subtle 100s & 1000s confetti dots on top-right corner of Fairybread user pill
-                                sp_cols = ('#ef4444', '#3b82f6', '#22c55e', '#eab308', '#a855f7', '#06b6d4')
-                                painter.setPen(Qt.PenStyle.NoPen)
-                                for idx_s, scol in enumerate(sp_cols):
-                                    painter.setBrush(QColor(scol))
-                                    sx = r.right() - 12 - (idx_s * 7)
-                                    sy = r.top() + (3 if idx_s % 2 == 0 else 5)
-                                    if sx > r.left() + 14:
-                                        painter.drawEllipse(QPoint(int(sx), int(sy)), 2, 2)
-                painter.end()
+            # User messages render cleanly right-aligned in a distinct text tint with no box/border.
         except Exception:
             pass
         super().paintEvent(event)
@@ -13094,6 +13234,13 @@ class PalaceWindow(QMainWindow):
         self.resize(1120, 740)
         self.setMinimumSize(860, 600)
         self.setAcceptDrops(True)
+        self._window_geometry_restored = False
+        self._geom_save_timer = QTimer(self)
+        self._geom_save_timer.setSingleShot(True)
+        self._geom_save_timer.setInterval(350)
+        self._geom_save_timer.timeout.connect(self._save_window_geometry)
+        self._restore_window_geometry()
+        self._window_geometry_restored = True
 
         self.idle_timer = QTimer(self)
         self.idle_timer.setInterval(1000)
@@ -13848,20 +13995,12 @@ class PalaceWindow(QMainWindow):
         self.draft_mode_btn.clicked.connect(self._cycle_draft_mode_override)
         controls.addWidget(self.draft_mode_btn)
 
+        # Picture Studio lives under View -> Picture Studio (and Tools). Keep button object hidden
+        # so internal references never AttributeError while removing bottom-bar clutter.
         self.picture_studio_btn = QPushButton('🎨 Studio')
         self.picture_studio_btn.setObjectName('pictureStudioButton')
-        self.picture_studio_btn.setFixedSize(76, 22)
-        self.picture_studio_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.picture_studio_btn.setToolTip(
-            'Open 🎨 Picture Studio — create, edit, retouch and upscale pictures with layered undo/redo history'
-        )
-        self.picture_studio_btn.setStyleSheet(
-            'QPushButton { background: #161b22; color: #c9d1d9; border: 1px solid #262c3a; '
-            'padding: 1px 4px; border-radius: 5px; font-size: 10.5px; font-weight: 600; } '
-            'QPushButton:hover { color: #38bdf8; border-color: #38bdf8; }'
-        )
         self.picture_studio_btn.clicked.connect(lambda: self.open_picture_studio())
-        controls.addWidget(self.picture_studio_btn)
+        self.picture_studio_btn.hide()
 
         # Purple 2-Round Peer Deliberation pill retired from the toolbar. The widget object is still
         # created (hidden) so internal references (tooltip, toggles, chip sync) never AttributeError.
@@ -14471,12 +14610,12 @@ class PalaceWindow(QMainWindow):
         self.workspace_tabs.addTab(plugins_tab, '⊞ Skills & Plugins')
         self.connectors_config_changed.connect(self._refresh_plugins_view)
 
-        # --- DEDICATED INLINE STATUS LABEL (Fixed 16px height so appearing/disappearing NEVER shifts the UI!) ---
+        # Live action text now renders inside the main chat window directly under the active job.
+        # Keep this label hidden (0px height) for backwards compatibility with any callers/tests.
         self.inline_status_label = QLabel('')
         self.inline_status_label.setTextFormat(Qt.TextFormat.RichText)
-        self.inline_status_label.setFixedHeight(16)
-        self.inline_status_label.setStyleSheet('padding: 0px 6px; font-size: 10.5px; font-weight: 400; background: transparent;')
-        layout.addWidget(self.inline_status_label)
+        self.inline_status_label.setFixedHeight(0)
+        self.inline_status_label.hide()
 
         # --- THE WORKBENCH: AGENT AVATAR CHIP ROW (Visible Across All Workspace Tabs) ---
         agent_workbench_frame = QFrame(panel)
@@ -14566,7 +14705,7 @@ class PalaceWindow(QMainWindow):
         self.right_status_grid.setHorizontalSpacing(8)
         self.right_status_grid.setVerticalSpacing(1)
 
-        self.status_label = ResponsiveBarLabel('Ready', on_change=self._relayout_agent_bar)
+        self.status_label = ResponsiveBarLabel('Ready', on_change=self._relayout_agent_bar, errors_only=True)
         self.status_label.setObjectName('muted')
         self.status_label.setWordWrap(False)
         self.status_label.setMaximumHeight(22)
@@ -14991,56 +15130,186 @@ class PalaceWindow(QMainWindow):
                 except Exception:
                     pass
 
-            cont_task = consume_post_reboot_task()
-            if cont_task and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
-                target_sid = str(cont_task.get('chat_session_id') or '').strip()
-                is_ext_target = bool(target_sid and self._is_external_agent_session(target_sid))
-                if target_sid and target_sid != self.session_id and not is_ext_target:
-                    try:
-                        self.store.select(target_sid)
-                        self.session_id = self.store.selected
-                        self.refresh_sessions()
-                        self.load_history()
-                    except Exception:
-                        pass
-                origin = cont_task.get('origin', 'autopatch_hot_reboot')
-                active_ed = cont_task.get('active_edition', 'latest')
-                ctx_info = cont_task.get('context') or {}
-                orig_req = ctx_info.get('user_request_summary', '')
-                attempted = ctx_info.get('what_was_attempted', '')
-                inst_list = cont_task.get('instructions_for_agents') or []
-                inst_joined = ' '.join(inst_list)
-                depth = int((cont_task.get('loop_guard') or {}).get('reboot_chain_depth', 1))
-                max_depth = int((cont_task.get('loop_guard') or {}).get('max_chain_depth', 3))
-                auto_prompt = (
-                    f"/code [POST-REBOOT CONTINUATION — {origin.upper()} (Active Edition: {active_ed}) (Chain: {depth}/{max_depth})]: "
-                    f"Attempted: \"{attempted}\" for user request: \"{orig_req}\". "
-                    f"{inst_joined}"
-                )
-                def _fire_post_reboot_continuation(prompt_txt=auto_prompt, ext_flag=is_ext_target, ext_sid=target_sid):
-                    if ext_flag:
-                        self._dispatch_external_prompt_isolated(prompt_txt, target_sid=ext_sid)
-                    elif self.worker is None and self.session_id not in getattr(self, '_session_turns', {}):
-                        foreground_session_id = self.session_id
-                        self._launch_session_turn(
-                            target_session_id=foreground_session_id,
-                            question=prompt_txt,
-                            prompt=prompt_txt,
-                            display_question=prompt_txt,
-                            save_history=True,
-                            use_history=True,
-                            is_tangent=False,
-                            selected_providers=[],
-                            rounds=1,
-                            use_palace_code=True,
-                            proj_folder='',
-                            project_name=self._current_project_name(),
-                            hide_user_bubble=True,
-                        )
-                        self.status_label.setText('⚡ Verifying applied update…')
-                QTimer.singleShot(1100, _fire_post_reboot_continuation)
+            if os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+                from palace_ouroboros import peek_post_reboot_task
+                cont_task = peek_post_reboot_task()
+                if cont_task:
+                    self._queue_post_reboot_continuation(cont_task)
         except Exception:
-            pass
+            import logging
+            logging.getLogger(__name__).exception(
+                'Failed to initialize post-reboot recovery; pending task retained'
+            )
+
+    def _queue_post_reboot_continuation(self, task):
+        """Retry contention without consuming a task or changing its target tab."""
+        import logging
+        from palace_ouroboros import (
+            acknowledge_post_reboot_task,
+            peek_post_reboot_task,
+        )
+        log = logging.getLogger(__name__ + '.continuation')
+        task_id = str(task.get('task_id') or '').strip()
+        sid = str(task.get('chat_session_id') or '').strip()
+        if not task_id or not sid:
+            log.error('Continuation lacks a task or session ID; retaining task')
+            return
+        if sid == 'legacy':
+            sid = self.session_id
+        if getattr(self, '_post_reboot_pending_id', None) == task_id:
+            return
+        if getattr(self, '_post_reboot_launched_id', None) == task_id:
+            return
+        state = dict(task.get('continuation_state') or {})
+        if state.get('paused') or state.get('cancelled'):
+            log.warning('Continuation %s is suspended; retaining recovery data', task_id)
+            self.show_notice('Automatic continuation suspended; unfinished work retained.')
+            return
+        self._post_reboot_pending_id = task_id
+        failures = 0
+
+        def fire():
+            nonlocal failures
+            if getattr(self, '_post_reboot_pending_id', None) != task_id:
+                return
+            try:
+                current = peek_post_reboot_task()
+                if not current or current.get('task_id') != task_id:
+                    self._post_reboot_pending_id = None
+                    return
+                current_state = dict(current.get('continuation_state') or {})
+                if current_state.get('paused') or current_state.get('cancelled'):
+                    self._post_reboot_pending_id = None
+                    return
+                if (
+                    getattr(self, 'worker', None) is not None
+                    or sid in (getattr(self, '_session_turns', None) or {})
+                ):
+                    QTimer.singleShot(1100, fire)
+                    return
+
+                external = self._is_external_agent_session(sid)
+                if not external and self.session_id != sid:
+                    self.store.select(sid)
+                    if self.store.selected != sid:
+                        raise RuntimeError('Saved continuation session is unavailable')
+                    self.session_id = sid
+                    self.refresh_sessions()
+                    self.load_history()
+
+                settings = dict(current.get('execution_settings') or {})
+                gear = dict(settings.get('dual_gear_overrides') or {})
+                provider = str(settings.get('active_provider') or '').strip()
+                model = str(settings.get('active_model') or '').strip()
+                providers = list(current_state.get('selected_providers') or [])
+                if not providers and provider:
+                    providers = [provider]
+                models = dict(current_state.get('model_overrides') or {})
+                if provider and model:
+                    models[provider] = model
+                rounds = max(1, int(current_state.get('rounds') or 1))
+                context = current.get('context') or {}
+                request = str(context.get('user_request_summary') or '')
+                attempted = str(context.get('what_was_attempted') or '')
+                origin = str(current.get('origin') or 'autopatch_hot_reboot')
+                edition = str(current.get('active_edition') or 'latest')
+                depth = int((current.get('loop_guard') or {}).get('reboot_chain_depth', 1))
+                instructions = '\n'.join(
+                    str(item) for item in current.get('instructions_for_agents') or []
+                )
+                if origin == 'autopatch_hot_reboot':
+                    instructions = (
+                        'Verify the applied changes against the original request using '
+                        'the live source and relevant tests. A reboot alone is not completion. '
+                        'Continue the remaining authorized work in its original order, '
+                        'without requesting confirmation for already authorized steps. '
+                        'Respect cancellation, explicit pauses and genuine blockers. '
+                        'Report completion only after all requested work is verified.'
+                    )
+                prompt_txt = (
+                    f'/code [POST-REBOOT CONTINUATION — {origin.upper()} '
+                    f'(Active Edition: {edition}) (Chain: {depth})]\n'
+                    f'Previous change: {attempted}\n'
+                    f'Original user request:\n{request}\n\n'
+                    f'{instructions}'
+                )
+                if current_state.get('remaining_sections') is not None:
+                    prompt_txt += (
+                        '\nSaved remaining sections: '
+                        + str(current_state['remaining_sections'])
+                    )
+
+                if external:
+                    launched_sid = self._dispatch_external_prompt_isolated(
+                        prompt_txt,
+                        target_sid=sid,
+                        providers=providers or None,
+                        model_overrides=models or None,
+                        reboot_task=current,
+                    )
+                    launched = (getattr(self, '_session_turns', {}) or {}).get(sid)
+                    if launched_sid != sid:
+                        launched = None
+                else:
+                    launched = self._launch_session_turn(
+                        target_session_id=sid,
+                        question=prompt_txt,
+                        prompt=prompt_txt,
+                        display_question=prompt_txt,
+                        save_history=True,
+                        use_history=True,
+                        is_tangent=False,
+                        selected_providers=providers,
+                        rounds=rounds,
+                        use_palace_code=True,
+                        proj_folder='',
+                        project_name=self._current_project_name(),
+                        hide_user_bubble=True,
+                        explicit_model_overrides=models or None,
+                        reboot_task=current,
+                    )
+                registered = (getattr(self, '_session_turns', {}) or {}).get(sid)
+                if (
+                    launched is None
+                    or registered is not launched
+                    or getattr(launched, 'worker', None) is None
+                    or getattr(launched, 'question', None) != prompt_txt
+                ):
+                    raise RuntimeError('No matching continuation worker was launched')
+
+                self._post_reboot_launched_id = task_id
+                self._post_reboot_pending_id = None
+                if not acknowledge_post_reboot_task(task_id):
+                    log.error(
+                        'Continuation %s launched but acknowledgement failed; '
+                        'not dispatching a duplicate in this process', task_id
+                    )
+                log.info(
+                    'Launched continuation %s in session %s at depth %s',
+                    task_id, sid, depth,
+                )
+                if self.session_id == sid:
+                    self.status_label.setText('⚡ Verifying applied update…')
+            except Exception:
+                log.exception('Post-reboot continuation launch failed for %s', task_id)
+                if getattr(self, '_post_reboot_launched_id', None) == task_id:
+                    return
+                registered = (getattr(self, '_session_turns', {}) or {}).get(sid)
+                if registered is not None and getattr(registered, 'worker', None) is not None:
+                    log.error('Worker already registered; retaining task without duplicate launch')
+                    self._post_reboot_pending_id = None
+                    return
+                failures += 1
+                if failures < 3:
+                    QTimer.singleShot(1100 * failures, fire)
+                else:
+                    self._post_reboot_pending_id = None
+                    self.show_notice(
+                        'Continuation could not launch after repeated failures. '
+                        'The original task has been retained.'
+                    )
+
+        QTimer.singleShot(1100, fire)
 
     def capture_and_insert_ui_snapshot(self):
         """Capture ONLY the PalaceWindow widget buffer (`self.grab()`), audit layout, and show in chat/viewer."""
@@ -16323,17 +16592,16 @@ class PalaceWindow(QMainWindow):
                     prompt_txt = stripped or orig
             else:
                 prompt_txt = orig
+            if not prompt_txt or getattr(self, 'composer', None) is None:
+                self.show_notice(
+                    'Cannot resubmit this request. Original parked work preserved.'
+                )
+                return
+            # Resubmission is not verified completion or confirmed deletion.
+            # Keep the original journal, diagnostics and artifacts independent
+            # of the new attempt, including across dispatch failures or reboot.
             self._pending_retry_parked_id = ''
-            if hasattr(self, 'composer') and prompt_txt:
-                self.composer.setPlainText(prompt_txt)
-            try:
-                _pws.clear_parked(jid, confirmed=True)
-            except Exception:
-                pass
-            try:
-                self._refresh_parked_work_pill()
-            except Exception:
-                pass
+            self.composer.setPlainText(prompt_txt)
             dlg.accept()
             QTimer.singleShot(50, self.send_message)
 
@@ -22781,16 +23049,136 @@ class PalaceWindow(QMainWindow):
         finally:
             self._in_composer_toolbar_relayout = False
 
+    def _window_geometry_path(self) -> Path:
+        return get_palace_data_root(self.config_path) / 'window_geometry.json'
+
+    def _restore_window_geometry(self) -> None:
+        if getattr(self, 'demo', False) or os.environ.get('QT_QPA_PLATFORM') == 'offscreen':
+            return
+        try:
+            gpath = self._window_geometry_path()
+            if not gpath.exists():
+                return
+            data = json.loads(gpath.read_text(encoding='utf-8'))
+            if not isinstance(data, dict):
+                return
+            restored = False
+            b64 = str(data.get('geometry_b64') or '').strip()
+            if b64:
+                from PySide6.QtCore import QByteArray
+                raw = QByteArray.fromBase64(b64.encode('ascii'))
+                if not raw.isEmpty():
+                    restored = bool(self.restoreGeometry(raw))
+            if not restored:
+                w = int(data.get('width') or 0)
+                h = int(data.get('height') or 0)
+                if w >= 860 and h >= 600:
+                    self.resize(w, h)
+                    x = data.get('x')
+                    y = data.get('y')
+                    if isinstance(x, int) and isinstance(y, int):
+                        self.move(x, y)
+            screens = QGuiApplication.screens() if QGuiApplication is not None else []
+            if screens:
+                fg = self.frameGeometry()
+                if not any(s.availableGeometry().intersects(fg) for s in screens):
+                    avail = screens[0].availableGeometry()
+                    w = min(self.width(), avail.width())
+                    h = min(self.height(), avail.height())
+                    self.resize(max(860, w), max(600, h))
+                    self.move(avail.left() + max(0, (avail.width() - self.width()) // 2),
+                              avail.top() + max(0, (avail.height() - self.height()) // 2))
+            if bool(data.get('maximized', False)):
+                self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
+        except Exception:
+            pass
+
+    def _save_window_geometry(self) -> None:
+        if (
+            not getattr(self, '_window_geometry_restored', False)
+            or getattr(self, 'demo', False)
+            or os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
+        ):
+            return
+        try:
+            gpath = self._window_geometry_path()
+            gpath.parent.mkdir(parents=True, exist_ok=True)
+            is_max = bool(self.isMaximized())
+            norm_g = self.normalGeometry() if is_max else self.geometry()
+            payload = {
+                'geometry_b64': bytes(self.saveGeometry().toBase64()).decode('ascii'),
+                'maximized': is_max,
+                'x': int(norm_g.x()),
+                'y': int(norm_g.y()),
+                'width': int(norm_g.width()),
+                'height': int(norm_g.height()),
+            }
+            tmp = gpath.with_suffix('.json.tmp')
+            tmp.write_text(json.dumps(payload, indent=2) + '\n', encoding='utf-8')
+            os.replace(tmp, gpath)
+        except Exception:
+            pass
+
+    def _schedule_save_window_geometry(self) -> None:
+        if (
+            getattr(self, '_window_geometry_restored', False)
+            and not getattr(self, 'demo', False)
+            and os.environ.get('QT_QPA_PLATFORM') != 'offscreen'
+            and hasattr(self, '_geom_save_timer')
+        ):
+            self._geom_save_timer.start()
+
+    def _pin_if_sticky_bottom(self):
+        if hasattr(self, 'chat') and self.chat is not None and getattr(self.chat, '_stick_to_bottom', True):
+            self._pin_chat_scroll_to_bottom()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if hasattr(self, 'chat') and self.chat is not None:
+            vp = self.chat.viewport()
+            doc = self.chat.document()
+            if doc is not None and vp is not None and vp.width() > 2:
+                self.chat._programmatic_scroll_depth = int(getattr(self.chat, '_programmatic_scroll_depth', 0)) + 1
+                try:
+                    doc.setTextWidth(float(vp.width()))
+                    try:
+                        if doc.documentLayout() is not None:
+                            _ = doc.documentLayout().documentSize()
+                    except Exception:
+                        pass
+                finally:
+                    self.chat._programmatic_scroll_depth = max(0, int(getattr(self.chat, '_programmatic_scroll_depth', 1)) - 1)
+            if getattr(self.chat, '_stick_to_bottom', True):
+                self._pin_chat_scroll_to_bottom()
+                QTimer.singleShot(0, self._pin_if_sticky_bottom)
+                QTimer.singleShot(80, self._pin_if_sticky_bottom)
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self._schedule_save_window_geometry()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._schedule_save_window_geometry()
         self._relayout_agent_bar()
         self._relayout_composer_toolbar()
         if hasattr(self, 'chat_panel') and self.chat_panel is not None:
             self.chat_panel.update()
         if hasattr(self, 'chat') and self.chat is not None and self.chat.viewport() is not None:
             if self.chat.document() is not None and self.chat.viewport().width() > 2:
-                self.chat.document().setTextWidth(float(self.chat.viewport().width()))
+                self.chat._programmatic_scroll_depth = int(getattr(self.chat, '_programmatic_scroll_depth', 0)) + 1
+                try:
+                    self.chat.document().setTextWidth(float(self.chat.viewport().width()))
+                    try:
+                        if self.chat.document().documentLayout() is not None:
+                            _ = self.chat.document().documentLayout().documentSize()
+                    except Exception:
+                        pass
+                finally:
+                    self.chat._programmatic_scroll_depth = max(0, int(getattr(self.chat, '_programmatic_scroll_depth', 1)) - 1)
                 self.chat.viewport().update()
+            if getattr(self.chat, '_stick_to_bottom', True):
+                self._pin_chat_scroll_to_bottom()
 
     def update_privacy_label(self):
         if self.history_toggle.isChecked():
@@ -26855,7 +27243,13 @@ class PalaceWindow(QMainWindow):
             self._refresh_bottom_cost_label()
         except Exception:
             pass
-        self.chat.clear()
+        self.chat._stick_to_bottom = True
+        self.chat._user_wheel_interrupted = False
+        self.chat._programmatic_scroll_depth = int(getattr(self.chat, '_programmatic_scroll_depth', 0)) + 1
+        try:
+            self.chat.clear()
+        finally:
+            self.chat._programmatic_scroll_depth = max(0, int(getattr(self.chat, '_programmatic_scroll_depth', 1)) - 1)
         self.last_answer = ''
         self.reply_archive = []
         self.chat_items = []
@@ -26941,15 +27335,19 @@ class PalaceWindow(QMainWindow):
                 t_welcome = load_theme_dict(getattr(self, 'active_theme', 'dark'))
                 w_pri = str(t_welcome.get('text_primary') or '#e6edf7')
                 w_mut = str(t_welcome.get('text_muted') or '#8b949e')
-                self.chat.setHtml(
-                    f'<div style="margin-top:48px; color:{w_pri}; font-size:20px; font-weight:600;">What are we working on?</div>'
-                    f'<p style="color:{w_mut}; font-size:13px; margin-top:6px;">'
-                    'Ask anything, paste text or screenshots (Ctrl+V), or drag &amp; drop documents and pictures.<br>'
-                    'Create Projects in the left sidebar without needing a disk folder.'
-                    '</p>'
-                )
+                self.chat._programmatic_scroll_depth = int(getattr(self.chat, '_programmatic_scroll_depth', 0)) + 1
+                try:
+                    self.chat.setHtml(
+                        f'<div style="margin-top:48px; color:{w_pri}; font-size:20px; font-weight:600;">What are we working on?</div>'
+                        f'<p style="color:{w_mut}; font-size:13px; margin-top:6px;">'
+                        'Ask anything, paste text or screenshots (Ctrl+V), or drag &amp; drop documents and pictures.<br>'
+                        'Create Projects in the left sidebar without needing a disk folder.'
+                        '</p>'
+                    )
+                finally:
+                    self.chat._programmatic_scroll_depth = max(0, int(getattr(self.chat, '_programmatic_scroll_depth', 1)) - 1)
             else:
-                self._render_chat_items()
+                self._render_chat_items(scroll_to_bottom=True, animate_scroll=False, force_bottom=True)
         except (OSError, ValueError) as exc:
             self.show_notice(f'Could not load history: {exc}')
 
@@ -26971,6 +27369,7 @@ class PalaceWindow(QMainWindow):
         queue_id: str = '',
         is_steer: bool = False,
         steer_payload: str = '',
+        force_bottom: bool = False,
     ) -> int:
         item_idx = len(self.chat_items)
         import time as _t
@@ -26996,7 +27395,7 @@ class PalaceWindow(QMainWindow):
         if role not in {'user', 'system_status'}:
             self.reply_archive.append(content)
         if render:
-            self._render_chat_items()
+            self._render_chat_items(force_bottom=force_bottom)
         return item_idx
 
     def append_status_message(
@@ -27201,6 +27600,7 @@ class PalaceWindow(QMainWindow):
         providers: list[str] | None = None,
         retry_of_job_id: str = '',
         clear_parked_ids: list[str] | None = None,
+        reboot_task: dict[str, Any] | None = None,
     ) -> str | None:
         p_txt = str(prompt_text or '').strip()
         if not p_txt:
@@ -27271,6 +27671,12 @@ class PalaceWindow(QMainWindow):
 
         if clear_parked_ids:
             self._resolve_external_parked_jobs(clear_parked_ids)
+
+        if reboot_task is not None:
+            if ext_sid != target_sid:
+                raise RuntimeError('External continuation session changed during dispatch')
+            if ext_sid in (getattr(self, '_session_turns', None) or {}):
+                return None
 
         if ext_sid in (getattr(self, '_session_turns', None) or {}):
             q_list = getattr(self, 'queued_prompts', None)
@@ -27350,6 +27756,7 @@ class PalaceWindow(QMainWindow):
                 proj_folder='',
                 project_name='',
                 explicit_model_overrides=ext_ov or None,
+                reboot_task=reboot_task,
             )
         finally:
             self._pending_retry_parked_id = previous_retry_id
@@ -27561,12 +27968,13 @@ class PalaceWindow(QMainWindow):
                         f'</table>'
                         f'</td></tr>'
                     )
+            _human_tint_col = '#1d4ed8' if _is_light_theme(t_dict) else '#93c5fd'
             text_row_html = (
-                f'<tr><td style="text-align:left; color:{user_txt_col}; font-size:13.5px;">'
+                f'<tr><td align="right" style="text-align:right; color:{_human_tint_col}; font-size:13.5px; line-height:140%;">'
                 f'{safe_user}'
                 f'</td></tr>'
             ) if safe_user.strip() else ''
-            ts_str = format_time_only(item.get('timestamp'))
+            ts_str = format_message_timestamp(item.get('timestamp'))
             ts_row = f'<tr><td align="right" style="color:#8b949e; font-size:11px; padding-top:4px; padding-right:2px;">{ts_str}</td></tr>' if ts_str else ''
             return (
                 f'<table width="100%" cellspacing="0" cellpadding="0" style="margin-top:20px; margin-bottom:16px;">'
@@ -27723,7 +28131,7 @@ class PalaceWindow(QMainWindow):
             test_meta_html = f'<div style="font-size:1px; color:{t_dict.get("bg_main", "#0b0d10")};">{html.escape(meta_tag)}</div>'
 
         reply_idx = max(0, len(self.reply_archive) - 1)
-        ts_str = format_time_only(item.get('timestamp'))
+        ts_str = format_message_timestamp(item.get('timestamp'))
         ts_tag = f'&nbsp;&nbsp;<span style="color:{asst_mut_col}; font-size:11px;">· {ts_str}</span>' if ts_str else ''
         actions_row_html = (
             f'<table width="100%" cellspacing="0" cellpadding="0" style="margin-top:10px; border-top:1px solid {div_col}; padding-top:6px;">'
@@ -27752,20 +28160,33 @@ class PalaceWindow(QMainWindow):
             f'</div>'
         )
 
-    def _update_inline_status_banner(self):
-        if not hasattr(self, 'inline_status_label'):
-            return
-        if not self.pending_status_text:
-            self.inline_status_label.setText('')
-            return
-        pulse_colors = ['#6e7681', '#8b949e', '#c9d1d9', '#3b82f6', '#c9d1d9', '#8b949e']
-        col = pulse_colors[self.pulse_step % len(pulse_colors)]
-        dots = '.' * ((self.pulse_step % 3) + 1)
-        safe_status = html.escape(self.pending_status_text)
-        self.inline_status_label.setTextFormat(Qt.TextFormat.RichText)
-        self.inline_status_label.setText(
-            f'<span style="color:{col}; font-weight:400; font-size:10.5px;">● {safe_status}{dots}</span>'
+    def _format_chat_activity_html(self) -> str:
+        status_txt = str(getattr(self, 'pending_status_text', '') or '').strip()
+        if not status_txt:
+            return ''
+        safe_status = html.escape(status_txt)
+        return (
+            f'<div style="margin: 8px 20px 10px 20px; font-size: 11.5px; color: #8b949e; font-weight: 400;">'
+            f'<span style="color:#38bdf8;">●</span> {safe_status}'
+            f'</div>'
         )
+
+    def _update_inline_status_banner(self):
+        cur_status = str(getattr(self, 'pending_status_text', '') or '').strip()
+        if hasattr(self, 'inline_status_label'):
+            if not cur_status:
+                self.inline_status_label.setText('')
+            else:
+                safe_status = html.escape(cur_status)
+                self.inline_status_label.setTextFormat(Qt.TextFormat.RichText)
+                self.inline_status_label.setText(
+                    f'<span style="color:#8b949e; font-weight:400; font-size:10.5px;">● {safe_status}</span>'
+                )
+        prev_rendered = getattr(self, '_last_rendered_chat_activity', None)
+        if cur_status != prev_rendered and not getattr(self, '_in_render_chat_items', False):
+            if hasattr(self, 'chat') and self.chat is not None and getattr(self, 'chat_items', None):
+                at_bottom = bool(getattr(self.chat, '_stick_to_bottom', True))
+                self._render_chat_items(scroll_to_bottom=at_bottom, animate_scroll=False)
 
     def _get_cached_status_style(self) -> str:
         try:
@@ -27789,90 +28210,215 @@ class PalaceWindow(QMainWindow):
             return
         sb = self.chat.verticalScrollBar()
         if sb is not None:
-            sb.setValue(sb.maximum())
-
-    def _render_chat_items(self, scroll_to_bottom: bool = True):
-        self._update_inline_status_banner()
-        self._cached_status_style = self._get_cached_status_style()
-        if not self.chat_items:
-            self.chat.clear()
-            return
-        t_dict = load_theme_dict(getattr(self, 'active_theme', 'dark'))
-        scrollbar = self.chat.verticalScrollBar()
-        prev_val = scrollbar.value() if scrollbar else 0
-        html_blocks = []
-        last_visible_ts = None
-        for i, item in enumerate(self.chat_items):
-            if (
-                item.get('role') == 'user'
-                and self._is_post_reboot_continuation_msg(item.get('content'))
-            ):
-                continue
-            curr_ts = item.get('timestamp')
-            prev_ts = last_visible_ts
-            last_visible_ts = curr_ts
-            if curr_ts:
-                try:
-                    dt_curr = _parse_local_naive_dt(curr_ts)
-                    show_sep = False
-                    if not prev_ts:
-                        show_sep = True
-                    else:
-                        dt_prev = _parse_local_naive_dt(prev_ts)
-                        if (dt_curr - dt_prev).total_seconds() > 1800 or dt_curr.date() != dt_prev.date():
-                            show_sep = True
-                    if show_sep:
-                        sep_txt = format_chat_timestamp(curr_ts)
-                        html_blocks.append(
-                            f'<div align="center" style="margin:24px 0 14px; font-size:11px; font-weight:600; color:#8b949e;">'
-                            f'{sep_txt}'
-                            f'</div>'
-                        )
-                except Exception:
-                    pass
-            item_content = str(item.get('content') or '')
-            can_cache_item = (
-                '[PALACE_UI_SNAPSHOT' not in item_content
-                and '[GENERATE_IMAGE' not in item_content.upper()
-                and not item.get('is_queued')
-                and not item.get('is_steer')
-                and not item.get('steer_payload')
-            )
-            cache_key = (
-                i,
-                item.get('role'),
-                item.get('timestamp'),
-                hashlib.sha1(item_content.encode('utf-8', errors='replace')).hexdigest()[:12],
-                i in self.expanded_deliberations,
-                getattr(self, 'badge_display_mode', 'icons_only'),
-                getattr(self, 'active_theme', 'dark'),
-                len(item.get('speaker_messages') or []),
-                len(self.reply_archive),
-                str(item.get('tts_label') or ''),
-                str(item.get('tts_fallback_note') or ''),
-                str(item.get('severity') or ''),
-                str(getattr(self, '_cached_status_style', 'text') or 'text'),
-                bool(item.get('is_queued')),
-                bool(item.get('is_steer')),
-            )
-            cached_html = self._item_html_cache.get(cache_key) if (can_cache_item and hasattr(self, '_item_html_cache')) else None
-            if cached_html is not None:
-                html_blocks.append(cached_html)
+            if hasattr(self.chat, '_set_vscroll_programmatic'):
+                self.chat._set_vscroll_programmatic(sb.maximum())
             else:
-                rendered_item = self._render_single_chat_item(item, theme_dict=t_dict)
-                if can_cache_item and hasattr(self, '_item_html_cache'):
-                    if len(self._item_html_cache) >= 400:
-                        self._item_html_cache.clear()
-                    self._item_html_cache[cache_key] = rendered_item
-                html_blocks.append(rendered_item)
-        self.chat.setHtml(''.join(html_blocks))
-        if scroll_to_bottom:
-            self.chat.moveCursor(QTextCursor.MoveOperation.End)
+                sb.setValue(sb.maximum())
+
+    def _animate_chat_scroll_to_bottom(self, start_val: int):
+        if not hasattr(self, 'chat') or self.chat is None or os.environ.get('QT_QPA_PLATFORM') == 'offscreen':
             self._pin_chat_scroll_to_bottom()
-            QTimer.singleShot(0, self._pin_chat_scroll_to_bottom)
-            QTimer.singleShot(45, self._pin_chat_scroll_to_bottom)
-        elif scrollbar is not None:
-            scrollbar.setValue(prev_val)
+            return
+        sb = self.chat.verticalScrollBar()
+        if sb is None:
+            return
+        prev_anim = getattr(self.chat, '_scroll_anim', None)
+        if prev_anim is not None:
+            try:
+                prev_anim.stop()
+            except Exception:
+                pass
+        self.chat._user_wheel_interrupted = False
+        my_gen = int(getattr(self.chat, '_scroll_gen', 0))
+        max_v = sb.maximum()
+        clamped_start = max(0, min(int(start_val), max_v))
+        sb.setValue(clamped_start)
+        if max_v <= clamped_start:
+            def _check_late_grow_only(g=my_gen):
+                if (
+                    int(getattr(self.chat, '_scroll_gen', 0)) == g
+                    and getattr(self.chat, '_stick_to_bottom', True)
+                    and not getattr(self.chat, '_user_wheel_interrupted', False)
+                ):
+                    sb_late = self.chat.verticalScrollBar()
+                    if sb_late is not None and sb_late.maximum() > clamped_start:
+                        self.chat._set_vscroll_programmatic(sb_late.maximum())
+            QTimer.singleShot(30, _check_late_grow_only)
+            return
+        from PySide6.QtCore import QEasingCurve, QPropertyAnimation
+        anim = QPropertyAnimation(sb, b'value', self)
+        anim.setDuration(200)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        anim.setStartValue(clamped_start)
+        anim.setEndValue(max_v)
+        self.chat._scroll_anim = anim
+        anim.start()
+
+        def _sync_late_layout_height(g=my_gen):
+            if (
+                int(getattr(self.chat, '_scroll_gen', 0)) != g
+                or not getattr(self.chat, '_stick_to_bottom', True)
+                or getattr(self.chat, '_user_wheel_interrupted', False)
+            ):
+                return
+            sb_late = self.chat.verticalScrollBar()
+            if sb_late is None:
+                return
+            new_max = sb_late.maximum()
+            if anim.state() == QPropertyAnimation.State.Running:
+                if new_max != anim.endValue():
+                    anim.setEndValue(new_max)
+            elif new_max > sb_late.value():
+                self.chat._set_vscroll_programmatic(new_max)
+
+        QTimer.singleShot(30, _sync_late_layout_height)
+
+    def _render_chat_items(self, scroll_to_bottom: bool = True, animate_scroll: bool = True, force_bottom: bool = False):
+        self._in_render_chat_items = True
+        try:
+            self._update_inline_status_banner()
+            self._cached_status_style = self._get_cached_status_style()
+            self._last_rendered_chat_activity = str(getattr(self, 'pending_status_text', '') or '').strip()
+            if not self.chat_items:
+                activity_html = self._format_chat_activity_html()
+                self.chat._programmatic_scroll_depth = int(getattr(self.chat, '_programmatic_scroll_depth', 0)) + 1
+                try:
+                    if activity_html:
+                        self.chat.setHtml(activity_html)
+                    else:
+                        self.chat.clear()
+                finally:
+                    self.chat._programmatic_scroll_depth = max(0, int(getattr(self.chat, '_programmatic_scroll_depth', 1)) - 1)
+                return
+            t_dict = load_theme_dict(getattr(self, 'active_theme', 'dark'))
+            scrollbar = self.chat.verticalScrollBar()
+            prev_val = scrollbar.value() if scrollbar else 0
+            if force_bottom:
+                self.chat._stick_to_bottom = True
+                self.chat._user_wheel_interrupted = False
+            was_at_bottom = bool(getattr(self.chat, '_stick_to_bottom', True))
+            should_follow_bottom = bool(force_bottom or (scroll_to_bottom and was_at_bottom))
+            html_blocks = []
+            last_visible_ts = None
+            for i, item in enumerate(self.chat_items):
+                if (
+                    item.get('role') == 'user'
+                    and self._is_post_reboot_continuation_msg(item.get('content'))
+                ):
+                    continue
+                curr_ts = item.get('timestamp')
+                prev_ts = last_visible_ts
+                last_visible_ts = curr_ts
+                if curr_ts:
+                    try:
+                        dt_curr = _parse_local_naive_dt(curr_ts)
+                        show_sep = False
+                        if not prev_ts:
+                            show_sep = True
+                        else:
+                            dt_prev = _parse_local_naive_dt(prev_ts)
+                            if (dt_curr - dt_prev).total_seconds() > 1800 or dt_curr.date() != dt_prev.date():
+                                show_sep = True
+                        if show_sep:
+                            sep_txt = format_chat_timestamp(curr_ts)
+                            html_blocks.append(
+                                f'<div align="center" style="margin:24px 0 14px; font-size:11px; font-weight:600; color:#8b949e;">'
+                                f'{sep_txt}'
+                                f'</div>'
+                            )
+                    except Exception:
+                        pass
+                item_content = str(item.get('content') or '')
+                can_cache_item = (
+                    '[PALACE_UI_SNAPSHOT' not in item_content
+                    and '[GENERATE_IMAGE' not in item_content.upper()
+                    and not item.get('is_queued')
+                    and not item.get('is_steer')
+                    and not item.get('steer_payload')
+                )
+                cache_key = (
+                    i,
+                    item.get('role'),
+                    item.get('timestamp'),
+                    hashlib.sha1(item_content.encode('utf-8', errors='replace')).hexdigest()[:12],
+                    i in self.expanded_deliberations,
+                    getattr(self, 'badge_display_mode', 'icons_only'),
+                    getattr(self, 'active_theme', 'dark'),
+                    len(item.get('speaker_messages') or []),
+                    len(self.reply_archive),
+                    str(item.get('tts_label') or ''),
+                    str(item.get('tts_fallback_note') or ''),
+                    str(item.get('severity') or ''),
+                    str(getattr(self, '_cached_status_style', 'text') or 'text'),
+                    bool(item.get('is_queued')),
+                    bool(item.get('is_steer')),
+                )
+                cached_html = self._item_html_cache.get(cache_key) if (can_cache_item and hasattr(self, '_item_html_cache')) else None
+                if cached_html is not None:
+                    html_blocks.append(cached_html)
+                else:
+                    rendered_item = self._render_single_chat_item(item, theme_dict=t_dict)
+                    if can_cache_item and hasattr(self, '_item_html_cache'):
+                        if len(self._item_html_cache) >= 400:
+                            self._item_html_cache.clear()
+                        self._item_html_cache[cache_key] = rendered_item
+                    html_blocks.append(rendered_item)
+            activity_html = self._format_chat_activity_html()
+            if activity_html:
+                html_blocks.append(activity_html)
+            self.chat._programmatic_scroll_depth = int(getattr(self.chat, '_programmatic_scroll_depth', 0)) + 1
+            try:
+                self.chat.setHtml(''.join(html_blocks))
+                doc = self.chat.document()
+                vp = self.chat.viewport()
+                if doc is not None and vp is not None and vp.width() > 2:
+                    doc.setTextWidth(float(vp.width()))
+                    try:
+                        if doc.documentLayout() is not None:
+                            _ = doc.documentLayout().documentSize()
+                    except Exception:
+                        pass
+            finally:
+                self.chat._programmatic_scroll_depth = max(0, int(getattr(self.chat, '_programmatic_scroll_depth', 1)) - 1)
+            scroll_gen = int(getattr(self.chat, '_scroll_gen', 0)) + 1
+            self.chat._scroll_gen = scroll_gen
+            if should_follow_bottom:
+                if animate_scroll and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+                    self._animate_chat_scroll_to_bottom(prev_val)
+                else:
+                    self.chat.moveCursor(QTextCursor.MoveOperation.End)
+                    self._pin_chat_scroll_to_bottom()
+                    def _pin_if_current(g=scroll_gen):
+                        if (
+                            int(getattr(self.chat, '_scroll_gen', 0)) == g
+                            and getattr(self.chat, '_stick_to_bottom', True)
+                        ):
+                            self._pin_chat_scroll_to_bottom()
+                    QTimer.singleShot(0, _pin_if_current)
+                    QTimer.singleShot(45, _pin_if_current)
+            elif scrollbar is not None:
+                prev_anim = getattr(self.chat, '_scroll_anim', None)
+                if prev_anim is not None:
+                    try:
+                        prev_anim.stop()
+                    except Exception:
+                        pass
+                target_restore = max(0, min(prev_val, scrollbar.maximum()))
+                self.chat._set_vscroll_programmatic(target_restore)
+                def _restore_browsing_scroll(saved_v=prev_val, g=scroll_gen):
+                    if (
+                        int(getattr(self.chat, '_scroll_gen', 0)) != g
+                        or getattr(self.chat, '_stick_to_bottom', True)
+                        or getattr(self.chat, '_user_wheel_interrupted', False)
+                    ):
+                        return
+                    sb_r = self.chat.verticalScrollBar() if hasattr(self, 'chat') and self.chat is not None else None
+                    if sb_r is not None and sb_r.maximum() >= saved_v and sb_r.value() < saved_v:
+                        self.chat._set_vscroll_programmatic(saved_v)
+                QTimer.singleShot(0, _restore_browsing_scroll)
+                QTimer.singleShot(35, _restore_browsing_scroll)
+        finally:
+            self._in_render_chat_items = False
 
     def _on_pulse_tick(self):
         has_jobs = self._has_running_parallel_jobs()
@@ -27901,6 +28447,9 @@ class PalaceWindow(QMainWindow):
             self.expanded_deliberations.remove(item_idx)
         else:
             self.expanded_deliberations.add(item_idx)
+        sb = self.chat.verticalScrollBar() if hasattr(self, 'chat') and self.chat is not None else None
+        if sb is not None and sb.value() < max(0, sb.maximum() - 48):
+            self.chat._stick_to_bottom = False
         self._render_chat_items(scroll_to_bottom=False)
 
     def toggle_all_deliberations(self):
@@ -27913,6 +28462,9 @@ class PalaceWindow(QMainWindow):
             self.expanded_deliberations.clear()
         else:
             self.expanded_deliberations = set(all_indices)
+        sb = self.chat.verticalScrollBar() if hasattr(self, 'chat') and self.chat is not None else None
+        if sb is not None and sb.value() < max(0, sb.maximum() - 48):
+            self.chat._stick_to_bottom = False
         self._render_chat_items(scroll_to_bottom=False)
 
     @Slot(QUrl)
@@ -31243,6 +31795,7 @@ class PalaceWindow(QMainWindow):
         delegated_from_voice: bool = False,
         hide_user_bubble: bool = False,
         explicit_model_overrides: dict[str, str] | None = None,
+        reboot_task: dict[str, Any] | None = None,
     ) -> TurnContext | None:
         if not target_session_id:
             return None
@@ -31303,6 +31856,32 @@ class PalaceWindow(QMainWindow):
         if explicit_model_overrides:
             model_ov.update(explicit_model_overrides)
 
+        # Snapshot execution settings per turn, never from another tab at completion.
+        reboot_settings = dict((reboot_task or {}).get('execution_settings') or {})
+        reboot_state = dict((reboot_task or {}).get('continuation_state') or {})
+        gear_snapshot = dict(
+            reboot_settings.get('dual_gear_overrides')
+            or getattr(self, 'dual_gear_overrides', None)
+            or {}
+        )
+        gear_mode = str(
+            gear_snapshot.get('mode', getattr(self, '_active_dual_gear_mode', '')) or ''
+        )
+        gear_snapshot['mode'] = gear_mode
+        if reboot_task is not None:
+            rounds = max(1, int(reboot_state.get('rounds') or rounds))
+            if 'model_overrides' in reboot_state:
+                model_ov = dict(reboot_state.get('model_overrides') or {})
+                if explicit_model_overrides:
+                    model_ov.update(explicit_model_overrides)
+        execution_snapshot = {
+            'selected_providers': list(selected_providers),
+            'model_overrides': dict(model_ov),
+            'rounds': rounds,
+            'dual_gear_overrides': gear_snapshot,
+            'reboot_task': reboot_task,
+        }
+
         turn_gen = self._clear_primary_telemetry_and_bump_gen() if is_fg else int(getattr(self, '_primary_turn_gen', 0))
         ai_states: dict[str, dict[str, Any]] = {}
         for name, enabled in self.provider_states.items():
@@ -31339,6 +31918,11 @@ class PalaceWindow(QMainWindow):
             self._ephemeral_session_messages = {}
         self._session_turns[target_session_id] = ctx
         self._session_last_qa[target_session_id] = (question, '')
+        if not hasattr(self, '_continuation_execution_by_session'):
+            self._continuation_execution_by_session = {}
+        self._continuation_execution_by_session[target_session_id] = (
+            ctx.turn_id, execution_snapshot
+        )
 
         user_disp_content = display_question or prompt
         if not save_history:
@@ -31382,9 +31966,9 @@ class PalaceWindow(QMainWindow):
                         break
             if promoted_queued_item:
                 self._item_html_cache.clear()
-                self._render_chat_items()
+                self._render_chat_items(force_bottom=True)
             elif not hide_user_bubble and not self._is_post_reboot_continuation_msg(user_disp_content):
-                self.append_message('user', user_disp_content)
+                self.append_message('user', user_disp_content, force_bottom=True)
             self._update_inline_status_banner()
 
         if not self.pulse_timer.isActive():
@@ -31423,9 +32007,15 @@ class PalaceWindow(QMainWindow):
                 'context_depth': ctx_depth,
                 'timing_profile': timing_profile,
                 'control_coordinator': ctrl_coord,
-                'dual_gear_mode': str(getattr(self, '_active_dual_gear_mode', '') or ''),
+                'dual_gear_mode': gear_mode,
                 'retry_of_job_id': retry_of_jid,
             }
+            if reboot_task is not None and gear_snapshot:
+                try:
+                    if 'dual_gear_overrides' in inspect.signature(palace.run).parameters:
+                        all_kwargs['dual_gear_overrides'] = dict(gear_snapshot)
+                except (TypeError, ValueError):
+                    pass
             if sr_override is not None:
                 all_kwargs['smart_routing_override'] = sr_override
             try:
@@ -31823,45 +32413,201 @@ class PalaceWindow(QMainWindow):
             self.show_notice(f'✓ Website / Docs patch applied live ({", ".join(applied_ap)}) — no app reboot required')
         elif applied_ap and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
             self.show_notice(f'⚡ Self-Patch Verified & Staged ({", ".join(applied_ap)}): {ap_sum} — Hot-Rebooting in 1.5s…')
-            _ans_up_ap = str(getattr(result, 'final_answer', '') or '').upper()
-            _seq_done = ('[CONTINUE_CHAIN' not in _ans_up_ap) or ('[ALL TASKS COMPLETED' in _ans_up_ap)
-            if not _seq_done:
-                try:
-                    import re
-                    from palace_ouroboros import write_post_reboot_task
-                    last_q = self.last_question or ''
-                    chain_match = re.search(r'\(Chain:\s*(\d+)/(\d+)\)', last_q)
-                    cur_depth = int(chain_match.group(1)) if chain_match else (1 if '[POST-REBOOT CONTINUATION' in last_q else 0)
-                    next_depth = cur_depth + 1
-                    if '[POST-REBOOT CONTINUATION' in last_q:
-                        _ur_m = re.findall(r'for user request:\s*"([^"]+)"', last_q)
-                        if _ur_m:
-                            last_q = _ur_m[-1]
-                    if next_depth <= 3:
-                        if next_depth < 3:
-                            instructions = [
-                                'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
-                                'Verify that the latest patch is working cleanly.',
-                                'If there are remaining planned improvements in your sequence, proceed autonomously WITHOUT pausing for user confirmation and apply the next planned patch directly through the Consensus Gate.',
-                                'If all planned improvements are complete, or if you hit any blocker/ambiguity, confirm to the user and report completion.',
-                            ]
-                        else:
-                            instructions = [
-                                'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
-                                'All chained patches in this sequence (up to 3) are complete. Confirm to the user that all updates are live and working.',
-                            ]
-                        write_post_reboot_task(
-                            origin='autopatch_hot_reboot',
-                            chat_session_id=self.session_id,
-                            user_request_summary=last_q,
-                            what_was_attempted=ap_sum or f'Modified {", ".join(applied_ap)}',
-                            instructions_for_agents=instructions,
-                            chain_depth=next_depth,
+            self._continue_after_autopatch(
+                result=result,
+                session_id=self.session_id,
+                question=self.last_question or '',
+            )
+
+    def _continue_after_autopatch(self, *, result, session_id, question, ctx=None):
+        """One continuation policy for all completed code-patch turns."""
+        import hashlib
+        import logging
+        from orchestrator import _is_post_reboot_verified_complete
+        from palace_ouroboros import (
+            POST_REBOOT_TASK_PATH,
+            peek_post_reboot_task,
+            write_post_reboot_task,
+        )
+
+        log = logging.getLogger(__name__ + '.continuation')
+        files = list(getattr(result, 'applied_autopatch_files', None) or [])
+        if not files or self._is_static_only_autopatch(files):
+            return
+        if os.environ.get('QT_QPA_PLATFORM') == 'offscreen':
+            return
+        if is_frozen_app() or not IS_DEVELOPER_EDITION:
+            return
+
+        try:
+            sid = str(session_id or '').strip()
+            if not sid:
+                raise ValueError('Cannot persist continuation without its session ID')
+            summary = str(getattr(result, 'autopatch_reboot_summary', '') or '')
+            answer = str(getattr(result, 'final_answer', '') or '')
+            upper = answer.upper()
+            saved = getattr(self, '_continuation_execution_by_session', {}).get(sid)
+            execution = {}
+            if saved and (ctx is None or saved[0] == getattr(ctx, 'turn_id', None)):
+                execution = dict(saved[1])
+            previous = dict(execution.get('reboot_task') or {})
+            state = dict(previous.get('continuation_state') or {})
+            old_context = dict(previous.get('context') or {})
+            original = str(old_context.get('user_request_summary') or question or '')
+            depth = int((previous.get('loop_guard') or {}).get('reboot_chain_depth', 0))
+            cancel_event = (
+                getattr(ctx, 'cancel_event', None)
+                if ctx is not None else getattr(self, 'active_cancel_event', None)
+            )
+            cancelled = bool(cancel_event is not None and cancel_event.is_set())
+            paused = bool(
+                '[PAUSED]' in upper
+                or '[NEEDS_USER_DECISION:' in upper
+                or getattr(result, 'pending_actions', None)
+            )
+            verified = bool(
+                '[CONTINUE_CHAIN' not in upper
+                and not paused
+                and not cancelled
+                and _is_post_reboot_verified_complete(answer)
+            )
+
+            if not verified:
+                if POST_REBOOT_TASK_PATH.exists():
+                    pending = peek_post_reboot_task()
+                    if pending is None:
+                        raise RuntimeError('Existing recovery record is unreadable; refusing overwrite')
+                    if pending.get('task_id') != previous.get('task_id'):
+                        raise RuntimeError(
+                            'Another continuation is pending; refusing to overwrite its session'
                         )
-                except Exception:
-                    pass
-            if not is_frozen_app() and IS_DEVELOPER_EDITION:
-                QTimer.singleShot(1500, lambda s=ap_sum: self._schedule_autopatch_watchdog_reboot(s))
+
+                providers = list(
+                    execution.get('selected_providers')
+                    or getattr(ctx, 'selected_providers', None)
+                    or []
+                )
+                if not providers:
+                    providers = [
+                        name for name, enabled in
+                        (getattr(self, 'provider_states', {}) or {}).items()
+                        if enabled is True
+                    ]
+                models = dict(
+                    execution.get('model_overrides')
+                    if 'model_overrides' in execution
+                    else getattr(self, 'active_model_overrides', {}) or {}
+                )
+                provider = providers[0] if len(providers) == 1 else None
+                model = models.get(provider) if provider else None
+                gear = dict(execution.get('dual_gear_overrides') or {})
+                if not gear:
+                    gear = dict(getattr(self, 'dual_gear_overrides', {}) or {})
+                    gear.setdefault('mode', str(getattr(self, '_active_dual_gear_mode', '') or ''))
+
+                # Compare actual file contents, not edition numbers or AI prose.
+                root = Path(__file__).resolve().parent
+                tracked = set(state.get('tracked_files') or [])
+                for filename in files:
+                    candidate = (root / str(filename)).resolve()
+                    try:
+                        relative = candidate.relative_to(root)
+                    except ValueError:
+                        log.warning('Ignoring out-of-tree continuation fingerprint: %s', filename)
+                        continue
+                    tracked.add(relative.as_posix())
+                digest = hashlib.sha256()
+                readable = 0
+                for relative in sorted(tracked):
+                    candidate = (root / relative).resolve()
+                    try:
+                        candidate.relative_to(root)
+                    except ValueError:
+                        continue
+                    digest.update(relative.encode('utf-8'))
+                    digest.update(b'\0')
+                    try:
+                        digest.update(hashlib.sha256(candidate.read_bytes()).digest())
+                        readable += 1
+                    except OSError:
+                        log.warning('Could not fingerprint %s', relative, exc_info=True)
+                        digest.update(b'<unavailable>')
+
+                fingerprint = digest.hexdigest() if readable else ''
+                recent = list(state.get('recent_source_fingerprints') or [])
+                repeated = not fingerprint or fingerprint in recent
+                no_progress = (
+                    int(state.get('consecutive_no_progress', 0)) + 1
+                    if repeated else 0
+                )
+                if fingerprint:
+                    recent.append(fingerprint)
+                state.update({
+                    'selected_providers': providers,
+                    'model_overrides': models,
+                    'rounds': max(1, int(execution.get('rounds') or 1)),
+                    'tracked_files': sorted(tracked),
+                    'recent_source_fingerprints': recent[-12:],
+                    'consecutive_no_progress': no_progress,
+                    'cancelled': cancelled,
+                    'paused': paused or no_progress >= 3,
+                })
+                if no_progress >= 3:
+                    state['pause_reason'] = 'Repeated source state without measurable progress'
+                elif cancelled:
+                    state['pause_reason'] = 'Cancelled by user'
+                elif paused:
+                    state['pause_reason'] = 'Explicit pause or outstanding approval'
+                else:
+                    state.pop('pause_reason', None)
+
+                written = write_post_reboot_task(
+                    origin='autopatch_hot_reboot',
+                    chat_session_id=sid,
+                    user_request_summary=original,
+                    what_was_attempted=summary or 'Modified ' + ', '.join(map(str, files)),
+                    instructions_for_agents=[
+                        'Verify the applied patch against the live source and relevant tests.',
+                        'Continue unfinished authorized work in its original order.',
+                        'Do not interpret reboot success or chain depth as completion.',
+                        'Preserve unresolved work and report genuine blockers accurately.',
+                    ],
+                    chain_depth=depth + 1,
+                    active_provider=provider,
+                    active_model=model,
+                    dual_gear_overrides=gear,
+                    continuation_state=state,
+                )
+                persisted = peek_post_reboot_task()
+                if (
+                    written is None
+                    or not persisted
+                    or persisted.get('chat_session_id') != sid
+                    or not persisted.get('task_id')
+                    or (persisted.get('context') or {}).get('user_request_summary') != original
+                    or int((persisted.get('loop_guard') or {}).get('reboot_chain_depth', 0)) != depth + 1
+                ):
+                    raise RuntimeError('Continuation persistence verification failed')
+                log.info(
+                    'Saved continuation %s for session %s, depth %s, no-progress count %s',
+                    persisted['task_id'], sid, depth + 1, no_progress,
+                )
+                if state['paused'] or cancelled:
+                    self.show_notice(
+                        'Unfinished work retained: ' + state.get('pause_reason', 'Paused')
+                    )
+                    return
+
+            QTimer.singleShot(
+                1500,
+                lambda s=summary: self._schedule_autopatch_watchdog_reboot(s),
+            )
+        except Exception:
+            log.exception('Could not safely prepare continuation for session %s', session_id)
+            self.show_notice(
+                'Automatic reboot withheld: continuation could not be safely persisted. '
+                'See the runtime log.'
+            )
 
     @staticmethod
     def _is_static_only_autopatch(applied_ap) -> bool:
@@ -32377,45 +33123,12 @@ class PalaceWindow(QMainWindow):
             self.refresh_sessions()
             self._sync_sidebar_working_indicator()
 
-            applied_ap = getattr(result, 'applied_autopatch_files', None) or []
-            ap_sum = str(getattr(result, 'autopatch_reboot_summary', '') or '')
-            if applied_ap and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
-                if '[ALL TASKS COMPLETED' not in ans_text.upper():
-                    try:
-                        import re
-                        from palace_ouroboros import write_post_reboot_task
-                        last_q = ctx.question or ''
-                        chain_match = re.search(r'\(Chain:\s*(\d+)/(\d+)\)', last_q)
-                        cur_depth = int(chain_match.group(1)) if chain_match else (
-                            1 if '[POST-REBOOT CONTINUATION' in last_q else 0
-                        )
-                        next_depth = cur_depth + 1
-                        if '[POST-REBOOT CONTINUATION' in last_q:
-                            _ur_m = re.findall(r'for user request:\s*"([^"]+)"', last_q)
-                            if _ur_m:
-                                last_q = _ur_m[-1]
-                        if next_depth <= 3:
-                            instructions = [
-                                'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
-                                'Verify that the latest patch is working cleanly.',
-                                'If there are remaining planned improvements in your sequence, proceed autonomously WITHOUT pausing for user confirmation and apply the next planned patch directly through the Consensus Gate.',
-                                'If all planned improvements are complete, or if you hit any blocker/ambiguity, confirm to the user and report completion.',
-                            ]
-                            write_post_reboot_task(
-                                origin='autopatch_hot_reboot',
-                                chat_session_id=ctx.session_id,
-                                user_request_summary=last_q,
-                                what_was_attempted=ap_sum or f'Modified {", ".join(applied_ap)}',
-                                instructions_for_agents=instructions,
-                                chain_depth=next_depth,
-                            )
-                    except Exception:
-                        pass
-                if not is_frozen_app() and IS_DEVELOPER_EDITION:
-                    QTimer.singleShot(
-                        1500,
-                        lambda s=ap_sum: self._schedule_autopatch_watchdog_reboot(s),
-                    )
+            self._continue_after_autopatch(
+                result=result,
+                session_id=ctx.session_id,
+                question=ctx.question or '',
+                ctx=ctx,
+            )
             return
 
         # Foreground UI update (ctx.session_id == self.session_id)
@@ -32618,45 +33331,12 @@ class PalaceWindow(QMainWindow):
             self.show_notice(f'✓ Website / Docs patch applied live ({", ".join(applied_ap)}) — no app reboot required')
         elif applied_ap and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
             self.show_notice(f'⚡ Self-Patch Verified & Staged ({", ".join(applied_ap)}): {ap_sum} — Hot-Rebooting in 1.5s…')
-            _ans_up_ap = str(getattr(result, 'final_answer', '') or '').upper()
-            _seq_done = ('[CONTINUE_CHAIN' not in _ans_up_ap) or ('[ALL TASKS COMPLETED' in _ans_up_ap)
-            if not _seq_done:
-                try:
-                    import re
-                    from palace_ouroboros import write_post_reboot_task
-                    last_q = ctx.question or ''
-                    chain_match = re.search(r'\(Chain:\s*(\d+)/(\d+)\)', last_q)
-                    cur_depth = int(chain_match.group(1)) if chain_match else (1 if '[POST-REBOOT CONTINUATION' in last_q else 0)
-                    next_depth = cur_depth + 1
-                    if '[POST-REBOOT CONTINUATION' in last_q:
-                        _ur_m = re.findall(r'for user request:\s*"([^"]+)"', last_q)
-                        if _ur_m:
-                            last_q = _ur_m[-1]
-                    if next_depth <= 3:
-                        if next_depth < 3:
-                            instructions = [
-                                'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
-                                'Verify that the latest patch is working cleanly.',
-                                'If there are remaining planned improvements in your sequence, proceed autonomously WITHOUT pausing for user confirmation and apply the next planned patch directly through the Consensus Gate.',
-                                'If all planned improvements are complete, or if you hit any blocker/ambiguity, confirm to the user and report completion.',
-                            ]
-                        else:
-                            instructions = [
-                                'Examine what just happened after the hot-reboot ([TOOL: inspect_palace_ui] or read the updated lines).',
-                                'All chained patches in this sequence (up to 3) are complete. Confirm to the user that all updates are live and working.',
-                            ]
-                        write_post_reboot_task(
-                            origin='autopatch_hot_reboot',
-                            chat_session_id=ctx.session_id,
-                            user_request_summary=last_q,
-                            what_was_attempted=ap_sum or f'Modified {", ".join(applied_ap)}',
-                            instructions_for_agents=instructions,
-                            chain_depth=next_depth,
-                        )
-                except Exception:
-                    pass
-            if not is_frozen_app() and IS_DEVELOPER_EDITION:
-                QTimer.singleShot(1500, lambda s=ap_sum: self._schedule_autopatch_watchdog_reboot(s))
+            self._continue_after_autopatch(
+                result=result,
+                session_id=ctx.session_id,
+                question=ctx.question or '',
+                ctx=ctx,
+            )
         self.refresh_projects()
         self.refresh_sessions()
         self._sync_sidebar_working_indicator()
@@ -32970,6 +33650,7 @@ class PalaceWindow(QMainWindow):
                 pass
 
     def closeEvent(self, event: QCloseEvent):
+        self._save_window_geometry()
         force_quit = bool(getattr(self, '_force_quit', False))
         if (
             not force_quit

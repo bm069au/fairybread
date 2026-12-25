@@ -1737,10 +1737,17 @@ def write_post_reboot_task(
     what_was_attempted: str,
     instructions_for_agents: list[str] | None = None,
     chain_depth: int = 1,
+    active_provider: str | None = None,
+    active_model: str | None = None,
+    dual_gear_overrides: dict[str, Any] | None = None,
+    continuation_state: dict[str, Any] | None = None,
 ) -> Path | None:
-    """Atomically write a consume-once `post_reboot_task.json` continuation file before hot-reboot or autofallback."""
-    if chain_depth > 3:
-        return None
+    """Atomically persist a post-reboot continuation and its execution settings.
+
+    Depth is diagnostic. The caller evaluates measurable progress, cancellation
+    and failure conditions before scheduling another automatic reboot.
+    """
+    chain_depth = max(1, int(chain_depth))
     SANDBOX_ROOT.mkdir(parents=True, exist_ok=True)
     editions = list_code_editions()
     active_ed = editions[-1].get("version", "latest") if editions else "v0001"
@@ -1751,9 +1758,19 @@ def write_post_reboot_task(
         "origin": origin,
         "active_edition": active_ed,
         "chat_session_id": chat_session_id or "legacy",
+        "execution_settings": {
+            "active_provider": active_provider,
+            "active_model": active_model,
+            "dual_gear_overrides": dict(dual_gear_overrides or {}),
+        },
+        "continuation_state": dict(continuation_state or {}),
         "context": {
-            "user_request_summary": (user_request_summary or "")[:2000],
-            "what_was_attempted": (what_was_attempted or "")[:600],
+            "user_request_summary": user_request_summary or "",
+            # Preserve the complete handoff. Outstanding implementation steps,
+            # verification results and remaining requirements may appear after
+            # the first 600 characters. Prompt budgeting belongs at dispatch,
+            # not in the durable recovery record.
+            "what_was_attempted": what_was_attempted or "",
         },
         "instructions_for_agents": list(
             instructions_for_agents
@@ -1764,41 +1781,107 @@ def write_post_reboot_task(
         ),
         "loop_guard": {
             "reboot_chain_depth": chain_depth,
-            "max_chain_depth": 3,
+            "consecutive_no_progress": int(
+                (continuation_state or {}).get("consecutive_no_progress", 0)
+            ),
+            "paused": bool((continuation_state or {}).get("paused", False)),
         },
     }
-    tmp_p = POST_REBOOT_TASK_PATH.with_suffix(".json.tmp")
-    raw_bytes = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    with open(tmp_p, "wb") as fh:
-        fh.write(raw_bytes)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp_p, POST_REBOOT_TASK_PATH)
+    with _POST_REBOOT_TASK_LOCK:
+        tmp_p = POST_REBOOT_TASK_PATH.with_suffix(".json.tmp")
+        raw_bytes = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        with open(tmp_p, "wb") as fh:
+            fh.write(raw_bytes)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_p, POST_REBOOT_TASK_PATH)
     return POST_REBOOT_TASK_PATH
+
+import logging as _post_reboot_logging
+import threading as _post_reboot_threading
+
+_POST_REBOOT_TASK_LOCK = _post_reboot_threading.RLock()
+_POST_REBOOT_LOG = _post_reboot_logging.getLogger(__name__ + ".continuation")
+
+def peek_post_reboot_task() -> dict[str, Any] | None:
+    """Read a pending task without consuming it or discarding recovery data."""
+    with _POST_REBOOT_TASK_LOCK:
+        try:
+            raw = POST_REBOOT_TASK_PATH.read_text(encoding="utf-8")
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                _POST_REBOOT_LOG.error(
+                    "Pending continuation is not a JSON object; preserving %s",
+                    POST_REBOOT_TASK_PATH,
+                )
+                return None
+            task_id = data.get("task_id")
+            if not isinstance(task_id, str) or not task_id.strip():
+                _POST_REBOOT_LOG.error(
+                    "Pending continuation has no valid task ID; preserving %s",
+                    POST_REBOOT_TASK_PATH,
+                )
+                return None
+            return data
+        except FileNotFoundError:
+            return None
+        except Exception:
+            _POST_REBOOT_LOG.exception(
+                "Could not read pending post-reboot continuation; preserving %s",
+                POST_REBOOT_TASK_PATH,
+            )
+            return None
+
+def acknowledge_post_reboot_task(task_id: str) -> bool:
+    """Remove only the matching pending task after its turn has launched.
+
+    Callers must confirm successful turn launch before acknowledgement.
+    A stale callback must never remove a newer pending continuation.
+    """
+    if not isinstance(task_id, str) or not task_id.strip():
+        return False
+    with _POST_REBOOT_TASK_LOCK:
+        pending = peek_post_reboot_task()
+        if pending is None:
+            return False
+        if pending.get("task_id") != task_id:
+            _POST_REBOOT_LOG.warning(
+                "Ignoring stale continuation acknowledgement for task %s",
+                task_id,
+            )
+            return False
+        try:
+            POST_REBOOT_TASK_PATH.unlink()
+            _POST_REBOOT_LOG.info(
+                "Acknowledged launched post-reboot continuation %s",
+                task_id,
+            )
+            return True
+        except FileNotFoundError:
+            return False
+        except Exception:
+            _POST_REBOOT_LOG.exception(
+                "Could not acknowledge launched continuation %s",
+                task_id,
+            )
+            return False
 
 
 def consume_post_reboot_task() -> dict[str, Any] | None:
-    """Atomically read and unlink `post_reboot_task.json` on startup so it executes at most once."""
-    if not POST_REBOOT_TASK_PATH.exists():
-        return None
-    try:
-        data = json.loads(POST_REBOOT_TASK_PATH.read_text(encoding="utf-8"))
-        try:
-            POST_REBOOT_TASK_PATH.unlink()
-        except OSError:
-            pass
-        if not isinstance(data, dict):
+    """Compatibility consumer. Startup must use peek followed by launch acknowledgement."""
+    with _POST_REBOOT_TASK_LOCK:
+        data = peek_post_reboot_task()
+        if data is None:
             return None
-        depth = int((data.get("loop_guard") or {}).get("reboot_chain_depth", 1))
-        if depth > 3:
+        state = data.get("continuation_state") or {}
+        if state.get("paused") or state.get("cancelled"):
+            _POST_REBOOT_LOG.info(
+                "Preserving suspended continuation %s", data["task_id"]
+            )
+            return None
+        if not acknowledge_post_reboot_task(data["task_id"]):
             return None
         return data
-    except Exception:
-        try:
-            POST_REBOOT_TASK_PATH.unlink()
-        except OSError:
-            pass
-        return None
 
 
 def write_ready_heartbeat(pid: int, status: str = "READY") -> None:

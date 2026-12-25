@@ -5,6 +5,23 @@ Download official signed builds from **[GitHub Releases](https://github.com/bm06
 
 ---
 
+## [v0.991] — 2026-12-25 (Pre-1.0 Release Candidate)
+### Added
+- **Unsupervised Post-Reboot Task Continuation (`palace_gui.py`, `palace_ouroboros.py`, `orchestrator.py`)**: Unified foreground, background, Single-AI, and Multi-AI Squad continuation after hot-reboots with durable `peek_post_reboot_task()` / `acknowledge_post_reboot_task()` delivery, execution-setting preservation, lossless reboot history handoff, and removal of the legacy 3-reboot chain cap.
+- **Single-AI Exact-Diff Self-Review & 2-AI Squad Mutual Cross-Review (`patch_review_policy.py`, `orchestrator.py`)**: Added strict exact-diff review for Single-AI mode and unanimous `Multi-AI Mutual Cross-Review` for 2-AI squads (eliminating 2-AI coder/reviewer deadlocks), plus clearer peer-rejection consensus hold wording.
+- **Built-In Domain Playbooks & Compact On-Demand Tool Directory (`builtin_playbooks.py`, `tool_registry.py`, `prompt_deduplication.py`, `orchestrator.py`)**: Registered 7 first-class built-in playbooks (`repo_workflow`, `email_workflow`, `jellyfin_media`, `service_and_mcp`, `voice_tuning`, `media_generation`, `release_validation`) surfaced in `ToolRegistry.list_specs()` with 1-line prompt awareness (`format_directory_for_prompt()`) and on-demand full tag instructions (`get_tool_instructions()`).
+- **Lossless Prompt & Source-Evidence Deduplication (`prompt_deduplication.py`, `orchestrator.py`)**: Deduplicates repeated `[USER PROFILE SUMMARY]` blocks without dropping lines from unrelated memory records, and merges overlapping or adjacent same-file source evidence windows (e.g. `84–120` + `85–121` → `84–121`) while preserving stable prompt prefixes for provider caching.
+- **Source-First External Tool Discovery, Quarantine Builder & HMAC-Verified Runtime (`external_tool_discovery.py`, `github_tool_source.py`, `quarantined_tool_builder.py`, `verified_tool_service.py`, `verified_tool_runtime.py`, `tool_registry.py`)**: Immutable GitHub source discovery, isolated static candidate construction & contract validation, dedicated owner-ACL 32-byte app-local HMAC key store (fail-closed on missing/tampered keys or records), and assignment-bound `verified_tool` execution via `ToolRegistry`.
+- **Direct Anthropic Claude 5.6 Integration (`palace_config.py`)**: Replaced retired Claude 3.7 defaults with live Claude 5.6 models (`claude-sonnet-5-6`, `claude-opus-5-6`, `claude-haiku-5-5`) and fixed live Anthropic model discovery (`x-api-key` + `anthropic-version: 2023-06-01`).
+
+### Fixed
+- **Decluttered Chat Workspace, Sticky Bottom Scroll, Smooth Scroll, Persistent Window Geometry & Date-Aware Timestamps (`palace_gui.py`)**:
+  - Replaced fragile scroll-position checks with an explicit `ChatView._stick_to_bottom` state machine wired to `rangeChanged`, `showEvent`, `resizeEvent`, wheel/drag/key events, and 200ms `OutCubic` smooth scroll so tabs always open and stay at the most recent entries while preserving user scroll position when browsing upward.
+  - Added persistent multi-monitor-safe window size/position (`window_geometry.json`), date-aware message footers (today = time only; yesterday = `Yesterday · …`; older = `Dec 23 · …`), inline active working indicator inside the chat stream, borderless right-aligned tinted human prompts, error-only bottom status text, and removed duplicate `Studio` button from the composer bar.
+- **Atomic Parked-Work Delivery & Trusted Assignment Scope (`parked_work_service.py`, `tool_registry.py`, `idle_service.py`)**: Atomic SQLite savepoint delivery, pinned manifest approval checks, and end-to-end `trusted_assignment_id` forwarding across Round 1 and Round 2 autopatch tool execution.
+
+---
+
 ## [Unreleased / v0.98c target] — 2026-12-22
 ### Added
 - **Consumer-First Durable Job Recovery & Parked Work Library `Resubmit` (`parked_work_service.py`, `palace_gui.py`, `orchestrator.py`)**: Added green **`Resubmit`** button to both Summary and Full Record views, wired `retry_of_job_id` end-to-end, added `discard_in_flight()` and superseded-parent deduplication, and guaranteed end-of-turn cleanup before `return result`.

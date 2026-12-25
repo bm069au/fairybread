@@ -737,9 +737,11 @@ def _strip_preset_identity_prefix(blueprint: str) -> str:
 
 def parse_set_agent_name_tags(text: str) -> tuple[str, list[dict[str, str]]]:
     raw = text or ""
+    scan = re.sub(r"```[\s\S]*?```|`[^`\n]+`", "", raw)
     updates: list[dict[str, str]] = []
+    placeholders = {"chosenname", "customname", "newname", "agentname", "yourname", "placeholder"}
 
-    def _repl(match: re.Match[str]) -> str:
+    for match in _SET_AGENT_NAME_TAG_RE.finditer(scan):
         attrs_raw = match.group(1) or ""
         parsed: dict[str, str] = {}
         for m in _KV_ATTR_RE.finditer(attrs_raw):
@@ -748,12 +750,13 @@ def parse_set_agent_name_tags(text: str) -> tuple[str, list[dict[str, str]]]:
             if k:
                 parsed[k] = v.strip()
         prov = str(parsed.get("provider") or "").strip().lower()
+        if prov == "claude":
+            prov = "anthropic"
         nm = clean_given_name(str(parsed.get("name") or parsed.get("given_name") or ""))
-        if prov and nm:
+        if prov and nm and nm.strip("<>\"' ").lower() not in placeholders:
             updates.append({"provider": prov, "given_name": nm})
-        return ""
 
-    cleaned = _SET_AGENT_NAME_TAG_RE.sub(_repl, raw)
+    cleaned = _SET_AGENT_NAME_TAG_RE.sub("", raw) if updates else raw
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
     return cleaned, updates
 

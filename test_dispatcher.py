@@ -1,7 +1,9 @@
 import threading
-from dispatcher import ProviderDispatcher
+from types import SimpleNamespace
+from dispatcher import ProviderDispatcher, _Seat, _streaming_dead_socket_limits
 from provider_registry import ProviderRegistry
 from providers import AIProvider, ProviderResponse
+from streaming.deadlines import get_deadline_policy
 
 
 class FakeProvider(AIProvider):
@@ -99,6 +101,35 @@ def test_dispatcher():
     )
 
 
+def test_streaming_dead_socket_limits():
+    frontier = get_deadline_policy("frontier_reasoning", "round1")
+
+    seat_pre_semantic = _Seat("openai", policy=frontier)
+    assert _streaming_dead_socket_limits(seat_pre_semantic, 0.0) == (930.0, 0.0)
+
+    seat_post_semantic = _Seat(
+        "openai",
+        policy=frontier,
+        snapshot=SimpleNamespace(first_semantic_at=10.0, extra_grace_sec=0.0),
+    )
+    assert _streaming_dead_socket_limits(seat_post_semantic, 0.0) == (330.0, 0.0)
+
+    seat_with_grace = _Seat(
+        "openai",
+        policy=frontier,
+        snapshot=SimpleNamespace(first_semantic_at=0.0, extra_grace_sec=60.0),
+    )
+    assert _streaming_dead_socket_limits(seat_with_grace, 0.0) == (990.0, 0.0)
+
+    seat_no_policy = _Seat("openai", policy=None)
+    assert _streaming_dead_socket_limits(seat_no_policy, 0.0) == (930.0, 0.0)
+
+    assert _streaming_dead_socket_limits(_Seat("openai", policy=frontier), 12.0) == (120.0, 120.0)
+    _, abs_180 = _streaming_dead_socket_limits(_Seat("openai", policy=frontier), 180.0)
+    assert abs_180 == 450.0
+
+
 if __name__ == "__main__":
     test_dispatcher()
+    test_streaming_dead_socket_limits()
     print("Dispatcher tests passed.")

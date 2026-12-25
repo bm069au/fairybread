@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-23T12:11:06Z",
-  "latest_app_version": "0.98c",
+  "updated_at": "2026-12-25T05:42:06Z",
+  "latest_app_version": "0.991",
   "release_summary": "v0.98 Unified Release: Unified Semantic Turn Router (25/25 verified), top-bar History & split Memory toggle with expanded Context Depth, resizable non-modal User Guide, 1080p 3-column Picture Studio Create-mode polish, responsive main-window & Agents bar reflow, isolated External Agent IPC session with Pro model un-clamping, offline Ed25519 stacked keyring engine, multi-AI audit grounding & forged-tool sanitizer, multimodal Live Steer, hidden internal continuations, and self-patcher resilience.",
-  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.98c/Fairybread_v0.98c_Win_x64_Setup.exe",
+  "download_url": "https://github.com/bm069au/fairybread/releases/download/v0.991/Fairybread_v0.991_Win_x64_Setup.exe",
   "release_page_url": "https://github.com/bm069au/fairybread/releases/latest",
-  "installer_sha256": "91a48d541ea96470a077b244f4cce75bd00d28e9f88424f60b048fe4b1a49be6",
+  "installer_sha256": "67475ec3aeae8155e1f23c2b2e0a49557ff8c3fd6e8c4b89ad8ca7dac4823641",
   "model_token_rates_per_1m": {
     "gemini-4-carbon": [
       2.0,

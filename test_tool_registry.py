@@ -147,7 +147,7 @@ class ToolRegistrySecurityAndLiveTests(unittest.TestCase):
         for sp in r_bp["screenshots"]:
             self.assertTrue(os.path.isfile(sp) and os.path.getsize(sp) > 5000, f"Bad screenshot: {sp}")
         print("\nLIVE_BROWSER_PREVIEW_PNGS:", r_bp["screenshots"])
-        print("LIVE_DOM_SUMMARY:", r_bp["dom_summary"])
+        print("LIVE_DOM_SUMMARY:", ascii(r_bp["dom_summary"]))
         print("LIVE_WEB_VALIDATE:", r_val["summary"], "| missing=", r_val["missing_assets"], "| dup_ids=", r_val["duplicate_ids"])
 
         # Dispatch through idle_service [TOOL: list_tools]

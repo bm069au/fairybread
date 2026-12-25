@@ -2,7 +2,7 @@
 
 **Created by Brett Martin Moore (`bm069au@gmail.com`)**
 
-👉 **Download the Windows x64 Installer (Latest — v0.98c Unified Release):** [**Fairybread_v0.98c_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
+👉 **Download the Windows x64 Installer (Latest — v0.991 Unified Release):** [**Fairybread_v0.991_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
 👉 **Website & Release Notes:** [**fairybread.me**](https://fairybread.me) · [**Releases**](https://github.com/bm069au/fairybread/releases)  
 👉 **Live IRC Support Channel:** [**`#Fairybread` on Rizon IRC**](https://qchat.rizon.net/?channels=Fairybread) (`irc.rizon.net:+6697` · channel `#Fairybread`)  
 👉 **Full Operating & Drawing Instructions:** See [USER_GUIDE.md](USER_GUIDE.md) (or press **`F1`** / **`Help → Fairybread Help & Guide…`** inside the app).
@@ -50,7 +50,13 @@ I made Fairybread **Source-Available Donationware** under the [Fairybread Dual L
 
 ---
 
-## What's New & Technical Highlights (`v0.98c` Unified Release)
+## What's New & Technical Highlights (`v0.991` Unified Release)
+
+- **`v0.99` Pre-1.0 Release Candidate — Unsupervised Post-Reboot Continuation, Built-In Playbooks, Token Deduplication, Verified Tool Runtime & Decluttered Chat UI:**
+  - Unifies post-reboot continuation across Single-AI and Multi-AI Squad modes, adds 2-AI Squad Mutual Cross-Review and Single-AI exact-diff review, and upgrades direct Anthropic integration to live **Claude 5.6** models with `x-api-key` model discovery.
+  - Cuts prompt overhead via a compact 1-line `ToolRegistry` directory with 7 on-demand built-in domain playbooks, lossless profile-block deduplication, and overlapping source-evidence line-range merging.
+  - Completes the source-first GitHub tool discovery → quarantined builder/tester → HMAC-verified `verified_tool` runtime pipeline with fail-closed trusted assignment enforcement.
+  - Polishes the desktop workspace with a sticky-bottom scroll state machine + 200ms smooth scroll, persistent window size/position, date-aware message timestamps, inline active working status, borderless right-aligned human prompts, and error-only bottom status text.
 
 - **`v0.96c` Same-Model Reconnect, Free-Tier Profiler, ~30s Image Retries & Visible Queue/Steer Badges:**
   - Upgrades disconnect recovery to a 3-attempt ladder (`reconnect same model -> 1-rung family step-down -> peer failover`), auto-probes expired circuits across turns, and lets users reset tripped `Stopped` / `Too Big` / `Tier Cap` chips in one click.

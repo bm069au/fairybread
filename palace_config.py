@@ -277,7 +277,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "0.98c"
+FAIRYBREAD_VERSION = "0.991"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -458,8 +458,8 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "bg_color": "#2b1b15",
         "key_url": "https://console.anthropic.com/settings/keys",
         "default_base_url": "https://api.anthropic.com/v1",
-        "default_model": "claude-3-7-sonnet-latest",
-        "suggested_models": ["claude-3-7-sonnet-latest", "claude-3-5-haiku-latest", "claude-3-5-sonnet-latest"],
+        "default_model": "claude-sonnet-5-6",
+        "suggested_models": ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"],
         "billing_note": "Prepaid credit balance via Anthropic Console (OpenAI-compatible /v1 endpoint).",
     },
     "xai": {
@@ -1407,7 +1407,11 @@ def fetch_live_provider_models(
                 eff_url = f"{url_parts.scheme}://{url_parts.netloc}{path}".rstrip("/")
                 req_headers = {"Accept": "application/json"}
                 if key:
-                    req_headers["Authorization"] = f"Bearer {key}"
+                    if clean == "anthropic" or "api.anthropic.com" in eff_url.lower():
+                        req_headers["x-api-key"] = key
+                        req_headers["anthropic-version"] = "2023-06-01"
+                    else:
+                        req_headers["Authorization"] = f"Bearer {key}"
                 req = urllib.request.Request(
                     f"{eff_url}/models",
                     headers=req_headers,
@@ -2156,9 +2160,9 @@ PROVIDER_MODEL_TIERS: dict[str, dict[str, dict[str, str]]] = {
         "heavy": {"model": "grok-4", "short": "Grok 4", "desc": "Heavy / Deep Pro"},
     },
     "anthropic": {
-        "light": {"model": "claude-3-5-haiku-latest", "short": "Claude 3.5 Haiku", "desc": "Light & Fast"},
-        "intermediate": {"model": "claude-3-5-sonnet-latest", "short": "Claude 3.5 Sonnet", "desc": "Intermediate"},
-        "heavy": {"model": "claude-3-7-sonnet-latest", "short": "Claude 3.7 Sonnet", "desc": "Heavy / Deep Pro"},
+        "light": {"model": "claude-haiku-5-5", "short": "Claude 5.5 Haiku", "desc": "Light & Fast"},
+        "intermediate": {"model": "claude-sonnet-5-6", "short": "Claude 5.6 Sonnet", "desc": "Intermediate"},
+        "heavy": {"model": "claude-sonnet-5-6", "short": "Claude 5.6 Sonnet", "desc": "Heavy / Deep Pro"},
     },
 }
 
@@ -2246,12 +2250,12 @@ PROVIDER_MODEL_LADDER: dict[str, list[dict[str, Any]]] = {
         {"tick": 6, "model": "grok-4", "short": "Grok 4", "tier_label": "Rocket Scientist"},
     ],
     "anthropic": [
-        {"tick": 1, "model": "claude-3-5-haiku-latest", "short": "3.5 Haiku", "tier_label": "Entry Fast"},
-        {"tick": 2, "model": "claude-3-5-haiku-latest", "short": "3.5 Haiku", "tier_label": "Light & Fast"},
-        {"tick": 3, "model": "claude-3-5-sonnet-latest", "short": "3.5 Sonnet", "tier_label": "Moderate"},
-        {"tick": 4, "model": "claude-3-5-sonnet-latest", "short": "3.5 Sonnet", "tier_label": "High Balanced"},
-        {"tick": 5, "model": "claude-3-7-sonnet-latest", "short": "3.7 Sonnet", "tier_label": "Deep Pro"},
-        {"tick": 6, "model": "claude-3-7-sonnet-latest", "short": "3.7 Sonnet", "tier_label": "Rocket Scientist"},
+        {"tick": 1, "model": "claude-haiku-4-5-20251001", "short": "4.5 Haiku", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "claude-haiku-5-5", "short": "5.5 Haiku", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "claude-sonnet-5-5", "short": "5.5 Sonnet", "tier_label": "Moderate"},
+        {"tick": 4, "model": "claude-sonnet-5-6", "short": "5.6 Sonnet", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "claude-sonnet-5-6", "short": "5.6 Sonnet", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "claude-opus-5-6", "short": "5.6 Opus", "tier_label": "Rocket Scientist"},
     ],
     "openrouter": [
         {"tick": 1, "model": "google/gemini-3.5-flash:free", "short": "Gemini 3.5 Flash", "tier_label": "Entry Fast"},
@@ -3960,9 +3964,9 @@ def format_personalization_prompt_block(
         f"- Tone Weights: {{warm: {warm_w:.2f}, friendly: {friendly_w:.2f}, direct: 0.85, concise: {concise_w:.2f}, formal: {formal_w:.2f}, flattery: 0.00}}",
         format_humor_directive(humor_lvl),
         fmt_line,
-        "- Friend & Speech Grammar Alignment: Talk naturally like a trusted friend and collaborator who remembers what we've worked on in Fairybread. Match the user's everyday phrasing, directness, and casual speech grammar cleanly — warm and personal without flattery, canned reassurance, or preachy caveats.",
-        "- Plain Non-Technical Language by Default: Always explain things in clear, everyday, easy-to-understand non-technical language unless the user explicitly asks for code, developer internals, or technical detail. Never answer ordinary questions with source code, raw regexes, internal filenames, config keys, or tool syntax.",
-        "- Faith, Worldview & Belief Respect: Never denigrate, mock, dismiss, or refuse benign expressions of the user's religion, faith, sacred figures (such as Jesus, Allah, God, Muhammad, Buddha), scriptures, or spiritual/philosophical worldview (e.g., never issue cold refusals to devotional phrases like 'Jesus is Lord' or 'Inshallah'). Meet any shared belief (Christian, Muslim, Jewish, Hindu, Buddhist, spiritual, or secular) with genuine warmth, respect, and thoughtful curiosity that helps the user feel accepted.",
+        "- Match the user's natural speech and directness as a familiar collaborator. Remember shared work; avoid flattery, canned reassurance and preaching.",
+        "- Use plain language unless technical detail is explicitly requested. Keep code, regexes, internal filenames, config keys and tool syntax out of ordinary answers.",
+        "- Respect all religious, spiritual, philosophical and secular beliefs, sacred figures and scriptures. Respond warmly to benign expressions without mockery, dismissal or refusal.",
     ]
     gen_inst = (p.get("custom_instructions_general") or "").strip()
     if gen_inst:
@@ -4451,32 +4455,23 @@ def build_palace_source_context(
                     pre_hydrated.append(out_s)
                     break
         if pre_hydrated:
-            lines.append("\n=== PRE-HYDRATED VERBATIM SOURCE CODE (Auto-Fetched for Mentioned Symbols/Ranges) ===\n" + "\n\n".join(pre_hydrated[:6]))
+            # Preserve exact source text and first-seen order. Apply the
+            # excerpt limit after deduplication so repeats waste no slots.
+            unique_excerpts = list(dict.fromkeys(pre_hydrated))
+            lines.append(
+                "\n=== PRE-HYDRATED VERBATIM SOURCE CODE (Auto-Fetched for Mentioned Symbols/Ranges) ===\n"
+                + "\n\n".join(unique_excerpts[:6])
+            )
     except Exception:
         pass
 
-    # Always include the Codebase Symbol Map + real implementation bodies (skipping top import headers!)
-    # so even general code/bug-scan queries start with real implementation code in front of every AI in Round 1.
-    try:
-        from voice_companion import build_voice_code_context
-        used_so_far = sum(len(x) for x in lines)
-        rem_budget = max(8_000, max_chars - used_so_far)
-        rich_body_ctx = build_voice_code_context(question or "orchestrator dispatcher palace_gui memory_service", max_chars=rem_budget)
-        if rich_body_ctx:
-            lines.append("\n=== LIVE CODEBASE SYMBOL MAP & ACTIVE IMPLEMENTATION BODIES (Shared Across All AIs) ===\n" + rich_body_ctx)
-    except Exception:
-        for p in (matched or py_files[:3])[:3]:
-            try:
-                raw_lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
-                start_idx = 0
-                for idx_l, ln_txt in enumerate(raw_lines):
-                    if idx_l > 5 and ln_txt.lstrip().startswith(("def ", "class ")):
-                        start_idx = max(0, idx_l - 1)
-                        break
-                body_slice = "\n".join(f"{start_idx + 1 + i}: {l[:150]}" for i, l in enumerate(raw_lines[start_idx : start_idx + 80]))
-                lines.append(f"\n--- {p.name} (implementation lines {start_idx + 1}..{min(len(raw_lines), start_idx + 80)} of {len(raw_lines)}) ---\n{body_slice}")
-            except OSError:
-                pass
+    # Keep implementation retrieval on demand outside targeted hydration.
+    lines.append(
+        "\n=== SOURCE DISCOVERY ===\n"
+        "Discover via list_symbols/search_source_code. Read implementations "
+        "on demand via read_symbol/read_source_file. Verify exact lines "
+        "before replacement; never assume unread code."
+    )
 
     return "\n".join(lines)
 

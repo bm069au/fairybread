@@ -1,4 +1,4 @@
-# Fairybread (Beta v0.98c) — User Guide & Setup Handbook
+# Fairybread (Beta v0.991) — User Guide & Setup Handbook
 
 **Created by Brett Martin Moore (`bm069au@gmail.com`)** · Official site: [fairybread.me](https://fairybread.me) · **Live IRC Support:** [**`#Fairybread` on Rizon IRC**](https://qchat.rizon.net/?channels=Fairybread) (`irc.rizon.net:+6697`)
 
@@ -16,7 +16,7 @@ Open **Settings → AI Providers & API Keys** and paste 1–2 keys:
 - **Google Gemini** ([aistudio.google.com/app/apikey](https://aistudio.google.com/app/apikey)) — Strong general, coding, vision, image gen, and audio.
 - **OpenAI** ([platform.openai.com/api-keys](https://platform.openai.com/api-keys)) — ChatGPT/GPT family, flagship `gpt-image-2.6-sunburst` graphics, Whisper STT, neural TTS.
 - **DeepSeek** ([platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys)) — Low-cost frontier reasoning and coding.
-- **Anthropic (Claude)** ([console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys)) — Nuanced writing and code review *(note: strict anti-roleplay guardrails)*.
+- **Anthropic (Claude)** ([console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys)) — Nuanced writing and code review (`claude-sonnet-5-6`, `claude-opus-5-6`, `claude-haiku-5-5`, live model fetch via `x-api-key`; *note: strict anti-roleplay guardrails*).
 - **Single-Account Alternative:** **OpenRouter** ([openrouter.ai/settings/keys](https://openrouter.ai/settings/keys)) lets you manage one prepaid balance across 300+ models.
 - **Free Test Path (`$0`):** Free **Gemini** + **Groq** ([console.groq.com/keys](https://console.groq.com/keys)) for fast smoke-testing, or **Ollama** ([ollama.com/download](https://ollama.com/download)) for 100% offline local AI. *(Honest note: free cloud tiers hit tight per-minute rate limits and cannot showcase flagship graphics or heavy reasoning.)*
 

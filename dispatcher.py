@@ -221,6 +221,7 @@ class _Seat:
     runner: Any = None
     handle: Any = None
     snapshot: Any = None
+    policy: Any = None
     watcher_handles: dict[int, Any] = field(default_factory=dict)
     panels_used: int = 0
 
@@ -293,6 +294,31 @@ def _stop_result(seat: _Seat) -> ProviderResult:
     else:
         error = f"Cancelled ({seat.reason or 'manual_abort'})."
     return ProviderResult(provider_name=seat.name, error=error)
+
+def _streaming_dead_socket_limits(seat: _Seat, ceiling: float) -> tuple[float, float]:
+    """Compute outer dead-socket backstop limits (idle_sec, abs_sec) strictly above StreamRunner's policy.
+
+    Returns (idle_limit_sec, abs_limit_sec) where abs_limit_sec == 0.0 means Unlimited.
+    """
+    pol = seat.policy
+    snap = seat.snapshot
+    extra_grace = _positive(getattr(snap, "extra_grace_sec", 0.0)) if snap is not None else 0.0
+    has_semantic = bool(snap is not None and _positive(getattr(snap, "first_semantic_at", 0.0)))
+    if pol is not None:
+        pol_idle = (
+            _positive(getattr(pol, "inter_semantic_budget_sec", 0.0))
+            if has_semantic
+            else _positive(getattr(pol, "first_semantic_budget_sec", 0.0))
+        )
+        idle_limit = max(pol_idle + extra_grace + 30.0, 120.0)
+    else:
+        idle_limit = max(float(ceiling) + 30.0, 120.0) if ceiling else 930.0
+    if ceiling:
+        abs_limit = max(float(ceiling) * 2.5, float(ceiling) + 60.0, 120.0)
+        idle_limit = min(idle_limit, abs_limit)
+    else:
+        abs_limit = 0.0
+    return idle_limit, abs_limit
 
 def _make_runner(
     seat_id: str, epoch: int, route: _Route, policy: Any, handle: Any, callback: Any
@@ -636,6 +662,8 @@ class ProviderDispatcher:
                 seat.epoch = epoch
                 seat.handle = handle
                 seat.snapshot = None
+                seat.policy = policy
+                seat.last_activity_at = time.monotonic()
             runner = _make_runner(seat.name, epoch, route, policy, handle, state_changed)
             with seat.lock:
                 if seat.stopped.is_set():
@@ -670,7 +698,7 @@ class ProviderDispatcher:
         finally:
             with seat.lock:
                 if handle is not None and seat.handle is handle:
-                    seat.handle = seat.runner = seat.snapshot = None
+                    seat.handle = seat.runner = seat.snapshot = seat.policy = None
         return result
 
     def _watcher_call(
@@ -1465,12 +1493,14 @@ class ProviderDispatcher:
                             seat.legacy and seat.started_at and ceiling
                             and now - seat.started_at >= ceiling
                         )
-                        streaming_idle_limit = max(float(ceiling or 120.0), 120.0)
-                        streaming_abs_limit = max(float(ceiling or 180.0) * 2.5, 360.0)
+                        streaming_idle_limit, streaming_abs_limit = _streaming_dead_socket_limits(seat, ceiling)
                         streaming_expired = (
                             (not seat.legacy)
                             and seat.started_at
-                            and ((last_act and now - last_act >= streaming_idle_limit) or (now - seat.started_at >= streaming_abs_limit))
+                            and (
+                                (last_act and now - last_act >= streaming_idle_limit)
+                                or (streaming_abs_limit > 0.0 and now - seat.started_at >= streaming_abs_limit)
+                            )
                         )
                     if legacy_expired:
                         seat.stop("timeout")

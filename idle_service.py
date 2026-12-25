@@ -326,11 +326,20 @@ def execute_sandbox_tool(
     start_line: int = 1,
     end_line: int = 80,
     sandbox_root: Path | None = None,
+    trusted_assignment_id: str = "",
 ) -> str:
-    """Execute a Stage-1 sandboxed read-only tool for Idle or Normal Mode agents."""
+    """Execute a Stage-1 sandboxed read-only tool for Idle or Normal Mode agents.
+
+    trusted_assignment_id must come from application state, never from
+    model output or tool-tag text.
+    """
     eff_sandbox = Path(sandbox_root) if sandbox_root is not None else get_experimental_data_root()
     if "[TOOL:" in (tool_name or "").upper():
-        return execute_all_code_tools_in_text(tool_name, sandbox_root=eff_sandbox)
+        return execute_all_code_tools_in_text(
+            tool_name,
+            sandbox_root=eff_sandbox,
+            trusted_assignment_id=trusted_assignment_id,
+        )
 
     name = (tool_name or "").strip().lower()
     mirror_dir = eff_sandbox / "source_mirror"
@@ -947,6 +956,7 @@ def execute_sandbox_tool(
                 query_arg=query_arg,
                 start_line=start_line,
                 end_line=end_line,
+                trusted_assignment_id=trusted_assignment_id,
             )
     except Exception as exc:
         return f"Tool registry error for '{name}': {exc}"
@@ -998,8 +1008,13 @@ def execute_all_code_tools_in_text(
     sandbox_root: Path | None = None,
     settings_only: bool = False,
     readonly_only: bool = False,
+    trusted_assignment_id: str = "",
 ) -> str:
-    """Parse and run all [TOOL: ...] tags in response_text and return concatenated tool results without ever middle-eliding code blocks."""
+    """Parse and run all [TOOL: ...] tags in response_text and return concatenated tool results without ever middle-eliding code blocks.
+
+    trusted_assignment_id must come from application state, never from
+    response_text or any parsed tool-tag field.
+    """
     eff_sandbox = Path(sandbox_root) if sandbox_root is not None else get_experimental_data_root()
     if not response_text or "[TOOL:" not in response_text.upper():
         return ""
@@ -1051,6 +1066,7 @@ def execute_all_code_tools_in_text(
             start_line=t_start,
             end_line=t_end,
             sandbox_root=eff_sandbox,
+            trusted_assignment_id=trusted_assignment_id,
         )
         if is_broad_search:
             remaining = broad_search_cap - broad_search_chars

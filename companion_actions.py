@@ -36,8 +36,8 @@ _PROVIDER_ALIAS_TO_ID: dict[str, str] = {
     "gpt": "openai",
     "gemini": "gemini",
     "google": "gemini",
-    "claude": "claude",
-    "anthropic": "claude",
+    "claude": "anthropic",
+    "anthropic": "anthropic",
     "deepseek": "deepseek",
     "deep seek": "deepseek",
     "qwen": "qwen",
@@ -61,9 +61,16 @@ _RESERVED_BAD_NAMES: set[str] = {
     "provider", "name", "default", "seat", "ai", "bot",
     "later", "back", "soon", "now", "today", "tomorrow", "tonight", "anyway",
     "again", "shortly", "sometime", "someday", "crazy", "silly", "stupid",
+    "chosenname", "customname", "newname", "agentname", "yourname", "placeholder",
     *KNOWN_PROVIDERS,
     *_PROVIDER_ALIAS_TO_ID.keys(),
 }
+
+_MARKDOWN_CODE_SPAN_RE = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
+
+
+def _strip_markdown_code_spans(text: str) -> str:
+    return _MARKDOWN_CODE_SPAN_RE.sub("", str(text or ""))
 
 _MY_NAME_TAG_RE = re.compile(r"\[MY_NAME:\s*([A-Za-z][A-Za-z'\-]{1,20})\]", re.IGNORECASE)
 
@@ -229,17 +236,19 @@ def is_pick_name_request(text: str) -> bool:
 
 
 def extract_picked_name_tag(text: str) -> tuple[str, str]:
-    """Extract and strip `[MY_NAME: ChosenName]` from an AI reply.
+    """Extract and strip `[MY_NAME: ...]` from an AI reply (ignoring code/backtick examples).
 
     Returns (cleaned_text, valid_chosen_name_or_empty).
     """
     raw = str(text or "")
+    scan_text = _strip_markdown_code_spans(raw)
     chosen = ""
-    m = _MY_NAME_TAG_RE.search(raw)
+    m = _MY_NAME_TAG_RE.search(scan_text)
     if m:
         chosen = clean_valid_agent_name(m.group(1))
-        raw = _MY_NAME_TAG_RE.sub("", raw).strip()
-        raw = re.sub(r"\n{3,}", "\n\n", raw).strip()
+        if chosen:
+            raw = _MY_NAME_TAG_RE.sub("", raw).strip()
+            raw = re.sub(r"\n{3,}", "\n\n", raw).strip()
     return raw, chosen
 
 
