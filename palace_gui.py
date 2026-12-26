@@ -13523,6 +13523,7 @@ class PalaceWindow(QMainWindow):
         self.workspace_tabs.setObjectName('workspaceTabs')
         self.workspace_tabs.tabBar().hide()
         self.workspace_tabs.setStyleSheet('QTabWidget::pane { border: none; background: transparent; }')
+        self.workspace_tabs.currentChanged.connect(self._on_workspace_tab_changed)
         layout.addWidget(self.workspace_tabs, 1)
 
         # ================= TAB 0: NORMAL PALACE =================
@@ -16037,10 +16038,44 @@ class PalaceWindow(QMainWindow):
 
     def _activate_normal_mode_from_menu(self):
         self.stop_all_voice_modes(exit_talk_only=True, notice='Normal AI Mode active · Talk Mode & Live Voice stopped.')
-        self.idle_switch_btn.blockSignals(True)
-        self.idle_switch_btn.setChecked(False)
-        self.idle_switch_btn.blockSignals(False)
+        self._stop_experimental_mode_for_normal_chat(force=True)
+
+    def _is_experimental_mode_running(self) -> bool:
+        if not all(hasattr(self, attr) for attr in (
+            'idle_manager', 'idle_auto_timer', 'idle_timer',
+            'idle_switch_btn', 'normal_pause_banner',
+        )):
+            return False
+        return (
+            bool(getattr(self.idle_manager, 'is_idle_mode', False))
+            or bool(self.idle_switch_btn.isChecked())
+            or bool(self.idle_auto_timer.isActive())
+            or bool(self.idle_timer.isActive())
+            or getattr(self, 'current_profile', '') == 'Idle'
+            or not self.normal_pause_banner.isHidden()
+        )
+
+    def _stop_experimental_mode_for_normal_chat(self, force: bool = False):
+        """Ensure Experimental Mode never keeps running silently after returning to Normal Chat."""
+        if getattr(self, '_stopping_experimental_mode', False):
+            return
+        if not all(hasattr(self, attr) for attr in (
+            'idle_manager', 'idle_auto_timer', 'idle_timer',
+            'idle_switch_btn', 'normal_pause_banner', 'composer', 'send_button',
+        )):
+            return
+        if not force and not self._is_experimental_mode_running():
+            return
+        if self.idle_switch_btn.isChecked():
+            self.idle_switch_btn.blockSignals(True)
+            self.idle_switch_btn.setChecked(False)
+            self.idle_switch_btn.blockSignals(False)
         self._on_idle_switch_toggled(False)
+
+    def _on_workspace_tab_changed(self, index: int):
+        """Automatically stop Experimental Mode when returning to Normal Mode (tab 0), while allowing Agent Mail (tab 2) peeks."""
+        if index == 0:
+            self._stop_experimental_mode_for_normal_chat()
 
     def _activate_experimental_mode_from_menu(self):
         self.idle_switch_btn.blockSignals(True)
@@ -20803,8 +20838,16 @@ class PalaceWindow(QMainWindow):
 
     def _on_idle_switch_toggled(self, active: bool):
         """Front-interface Experimental Mode status notice & handler: pauses Normal AI mode when ON and runs Experimental Mode autonomously."""
+        if not active and hasattr(self, 'idle_switch_btn') and self.idle_switch_btn.isChecked():
+            self.idle_switch_btn.blockSignals(True)
+            self.idle_switch_btn.setChecked(False)
+            self.idle_switch_btn.blockSignals(False)
         self._apply_experimental_topbar_indicator(active)
         if hasattr(self, 'sidebar_mail_btn'):
+            if not active and self.sidebar_mail_btn.isChecked():
+                self.sidebar_mail_btn.blockSignals(True)
+                self.sidebar_mail_btn.setChecked(False)
+                self.sidebar_mail_btn.blockSignals(False)
             self.sidebar_mail_btn.setVisible(bool(active))
         if active:
             self._set_experimental_badge_state('running')
@@ -20824,42 +20867,49 @@ class PalaceWindow(QMainWindow):
             self.workspace_tabs.setCurrentIndex(1)
             self.start_idle_session()
         else:
-            self._set_experimental_badge_state('off')
-            self.idle_auto_timer.stop()
-            self.idle_timer.stop()
-            self.idle_manager.leave_idle_mode()
-            if self.worker is not None:
-                old_worker = self.worker
-                self.worker = None
-                try:
-                    old_worker.succeeded.disconnect()
-                    old_worker.failed.disconnect()
-                    old_worker.progress.disconnect()
-                    old_worker.finished.disconnect()
-                except Exception:
-                    pass
-                self.pending_status_text = ''
-                self.pulse_timer.stop()
-                self._update_inline_status_banner()
-                self.set_busy(False)
-            self.idle_step_btn.setEnabled(False)
-            self.idle_join_btn.setEnabled(False)
-            self.idle_stop_btn.setEnabled(False)
-            for name, enabled in self.provider_states.items():
-                if enabled is True:
-                    self.set_provider_status(name, 'Enabled', provider_color(name))
-            self.normal_pause_banner.hide()
-            self.composer.setEnabled(True)
-            self.send_button.setEnabled(True)
-            self.composer.setPlaceholderText('Ask anything, @ to mention, or drop files')
-            if self.profile_combo.currentText() == 'Idle':
-                self.profile_combo.blockSignals(True)
-                self.profile_combo.setCurrentText('Multi-AI · Deliberate')
-                self.profile_combo.blockSignals(False)
-                self.current_profile = 'Multi-AI · Deliberate'
-            self._refresh_idle_view()
-            self.workspace_tabs.setCurrentIndex(0)
-            self.status_label.setText('Experimental Mode switched OFF · Active agents stopped immediately · Normal AI Mode resumed.')
+            self._stopping_experimental_mode = True
+            try:
+                self._set_experimental_badge_state('off')
+                self.idle_auto_timer.stop()
+                self.idle_timer.stop()
+                self.idle_manager.leave_idle_mode()
+                self.idle_manager.is_idle_mode = False
+                self.idle_manager.status = 'Stopped'
+                if self.worker is not None:
+                    old_worker = self.worker
+                    self.worker = None
+                    try:
+                        old_worker.succeeded.disconnect()
+                        old_worker.failed.disconnect()
+                        old_worker.progress.disconnect()
+                        old_worker.finished.disconnect()
+                    except Exception:
+                        pass
+                    self.pending_status_text = ''
+                    self.pulse_timer.stop()
+                    self._update_inline_status_banner()
+                    self.set_busy(False)
+                self.idle_step_btn.setEnabled(False)
+                self.idle_join_btn.setEnabled(False)
+                self.idle_stop_btn.setEnabled(False)
+                for name, enabled in self.provider_states.items():
+                    if enabled is True:
+                        self.set_provider_status(name, 'Enabled', provider_color(name))
+                self.normal_pause_banner.hide()
+                self.composer.setEnabled(True)
+                self.send_button.setEnabled(True)
+                self.composer.setPlaceholderText('Ask anything, @ to mention, or drop files')
+                if self.profile_combo.currentText() == 'Idle':
+                    self.profile_combo.blockSignals(True)
+                    self.profile_combo.setCurrentText('Multi-AI · Deliberate')
+                    self.profile_combo.blockSignals(False)
+                    self.current_profile = 'Multi-AI · Deliberate'
+                self._refresh_idle_view()
+                if self.workspace_tabs.currentIndex() != 0:
+                    self.workspace_tabs.setCurrentIndex(0)
+                self.status_label.setText('Experimental Mode switched OFF · Active agents stopped immediately · Normal AI Mode resumed.')
+            finally:
+                self._stopping_experimental_mode = False
 
     def _on_profile_changed(self, profile_text: str):
         if profile_text == 'Manage Profiles…':
@@ -29273,6 +29323,8 @@ class PalaceWindow(QMainWindow):
 
     @Slot()
     def new_conversation(self):
+        if self._is_experimental_mode_running():
+            self._stop_experimental_mode_for_normal_chat()
         if not self.confirm_switch():
             return
         if self.worker is not None:
