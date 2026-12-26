@@ -405,12 +405,45 @@ from palace_theme import (
     voice_wave_qicon,
 )
 
-if os.name == 'nt':
+FAIRYBREAD_AUMID = 'Fairybread'
+
+def _register_windows_aumid() -> None:
+    """Register HKCU AppUserModelId DisplayName/IconUri and bind process AUMID on Windows."""
+    if os.name != 'nt':
+        return
     try:
-        import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('BrettMoore.Fairybread.Palace.Desktop.v3')
+        ico_path = Path(__file__).resolve().parent / 'fairybread_icon.ico'
+        if not ico_path.is_file():
+            try:
+                from palace_config import get_resource_path
+                alt_ico = Path(get_resource_path('fairybread_icon.ico'))
+                if alt_ico.is_file():
+                    ico_path = alt_ico
+            except Exception:
+                pass
+        if os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+            import winreg
+            key_path = rf'Software\Classes\AppUserModelId\{FAIRYBREAD_AUMID}'
+            with winreg.CreateKeyEx(
+                winreg.HKEY_CURRENT_USER,
+                key_path,
+                0,
+                winreg.KEY_SET_VALUE,
+            ) as reg_key:
+                winreg.SetValueEx(reg_key, 'DisplayName', 0, winreg.REG_SZ, 'Fairybread')
+                if ico_path.is_file():
+                    winreg.SetValueEx(reg_key, 'IconUri', 0, winreg.REG_SZ, str(ico_path))
+                winreg.SetValueEx(reg_key, 'IconBackgroundColor', 0, winreg.REG_SZ, '00000000')
     except Exception:
         pass
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(FAIRYBREAD_AUMID)
+    except Exception:
+        pass
+
+if os.name == 'nt':
+    _register_windows_aumid()
 
 
 _PARSED_TS_CACHE: dict[str, datetime] = {}
@@ -14725,8 +14758,26 @@ class PalaceWindow(QMainWindow):
         )
         self.bottom_token_label.clicked.connect(self.open_spend_billing_dialog)
 
+        self.unlicensed_status_btn = QPushButton('🔑 Unlicensed copy')
+        self.unlicensed_status_btn.setObjectName('unlicensedStatusBtn')
+        self.unlicensed_status_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.unlicensed_status_btn.setMaximumHeight(22)
+        self.unlicensed_status_btn.setStyleSheet(
+            'QPushButton { font-size: 11px; font-weight: 600; color: #fbbf24; background: #3b1d0a; '
+            'border: 1px solid #f59e0b; border-radius: 4px; padding: 1px 7px; } '
+            'QPushButton:hover { background: #4d260d; }'
+        )
+        self.unlicensed_status_btn.setToolTip(
+            'Unlicensed evaluation copy — Click to enter or purchase a Fairybread license key'
+        )
+        self.unlicensed_status_btn.clicked.connect(
+            lambda: self.show_license_nag_dialog() if hasattr(self, 'show_license_nag_dialog') else None
+        )
+        self.unlicensed_status_btn.hide()
+
         self.right_status_grid.addWidget(self.status_label, 0, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.right_status_grid.addWidget(self.bottom_token_label, 0, 1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.right_status_grid.addWidget(self.unlicensed_status_btn, 0, 2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.providers_layout.addWidget(self.right_status_host)
         self._relayout_agent_bar()
         layout.addWidget(agent_workbench_frame)
@@ -17370,8 +17421,17 @@ class PalaceWindow(QMainWindow):
         lic_lay.addWidget(lic_feedback_lbl)
 
         def _refresh_licensing_ui(feedback_msg: str = '', *, is_error: bool = False):
+            try:
+                license_service.ensure_trial_started()
+            except Exception:
+                pass
             store = license_service.load_keyring()
             vinfo = license_service.parse_version_info(str(FAIRYBREAD_VERSION))
+            status_snap: dict = {}
+            try:
+                status_snap = license_service.get_license_status(version_str=str(FAIRYBREAD_VERSION)) or {}
+            except Exception:
+                status_snap = {}
             revoked_ids = {str(x).strip() for x in store.get('revoked_key_ids', []) if str(x).strip()}
             valid_keys = [
                 k for k in store.get('keys', [])
@@ -17420,7 +17480,27 @@ class PalaceWindow(QMainWindow):
                     f'(v{html.escape(str(FAIRYBREAD_VERSION))})</span>'
                 )
             else:
-                tier_badge = '<span style="color:#f59e0b; font-weight:700;">Unlicensed Evaluation (Activate Core v1.x Key)</span>'
+                trial_rem = status_snap.get('trial_days_remaining')
+                if isinstance(trial_rem, int) and not isinstance(trial_rem, bool) and trial_rem > 0:
+                    tier_badge = (
+                        f'<span style="color:#38bdf8; font-weight:700;">Evaluation Trial '
+                        f'({trial_rem} day{"s" if trial_rem != 1 else ""} remaining)</span>'
+                    )
+                else:
+                    tier_badge = '<span style="color:#f59e0b; font-weight:700;">Unlicensed Evaluation (Activate Core v1.x Key)</span>'
+
+            first_seen_raw = str(status_snap.get('first_seen_date') or store.get('first_seen_date') or '').strip()
+            active_days_list = [str(d).strip() for d in (store.get('active_days') or []) if str(d).strip()]
+            active_days_cnt = int(status_snap.get('active_days_count', len(active_days_list)) or 0)
+            raw_turns = status_snap.get('ai_turns_count', store.get('ai_turns_count', 0))
+            if not isinstance(raw_turns, int) or isinstance(raw_turns, bool):
+                raw_turns = 0
+            usage_parts: list[str] = []
+            if first_seen_raw:
+                usage_parts.append(f'First seen {html.escape(first_seen_raw)}')
+            usage_parts.append(f'{active_days_cnt} active day{"s" if active_days_cnt != 1 else ""}')
+            usage_parts.append(f'{max(0, raw_turns):,} AI turn{"s" if raw_turns != 1 else ""}')
+            usage_summary_html = ' &bull; '.join(usage_parts)
 
             holder_text = html.escape(', '.join(holders)) if holders else (
                 'Unregistered (Free Public Beta)' if is_beta else 'No active license key'
@@ -17437,6 +17517,7 @@ class PalaceWindow(QMainWindow):
                 f'<div style="font-size:12.5px; margin:2px 0;"><b>Active Tier:</b> {tier_badge}</div>'
                 f'<div style="font-size:12.5px; margin:2px 0;"><b>License Holder:</b> <span style="color:#f0f6fc;">{holder_text}</span></div>'
                 f'<div style="font-size:12.5px; margin:2px 0;"><b>Movie Maker Add-On:</b> {mm_badge}</div>'
+                f'<div style="font-size:12px; color:#c9d1d9; margin:2px 0;"><b>Local Usage:</b> {usage_summary_html}</div>'
                 '<div style="font-size:11.5px; color:#94a3b8; margin-top:6px;">'
                 '<b>Model Tiers:</b> <b>Free Public Beta</b> (all v0.x builds) &bull; '
                 '<b>Core Per-Person v1.x License</b> at <b>$29 AUD per person</b> covering <b>all personal PCs</b> &bull; '
@@ -27875,10 +27956,16 @@ class PalaceWindow(QMainWindow):
         if role == 'user':
             import urllib.parse
             from attachment_service import parse_user_message_attachments
+            _INTERNAL_DEFAULT_ATTACHMENT_PROMPTS = frozenset({
+                'Examine the attached image(s) thoroughly — describe what you see, transcribe any readable text (OCR), and ask what I would like to do with it.',
+                'Examine the attached file(s) thoroughly — summarize what they contain and ask what I would like to do with them.',
+            })
             clean_user_text, user_atts = parse_user_message_attachments(content)
             is_queued_item = bool(item.get('is_queued'))
             is_steer_item = bool(item.get('is_steer')) or clean_user_text.startswith('[LIVE STEER')
             disp_user_text = clean_user_text
+            if user_atts and disp_user_text.strip() in _INTERNAL_DEFAULT_ATTACHMENT_PROMPTS:
+                disp_user_text = ''
             user_tag_row = ''
             if is_queued_item:
                 from urllib.parse import quote as _quote_queue_id
@@ -30308,6 +30395,12 @@ class PalaceWindow(QMainWindow):
             self.show_notice(str(exc))
             return
 
+        try:
+            import license_service
+            license_service.record_active_usage_day(increment_turns=1)
+        except Exception:
+            pass
+
         # Register uploaded attachments into Memory Palace permanent media_assets (with SHA-256)
         if self.attachments:
             try:
@@ -32674,16 +32767,274 @@ class PalaceWindow(QMainWindow):
                     app_inst.quit()
             QTimer.singleShot(250, _quit_for_reboot)
 
+    def _should_enforce_licensing(self) -> bool:
+        return bool(getattr(self, '_enforce_licensing_in_tests', False)) or (
+            not getattr(self, 'demo', False)
+            and os.environ.get('QT_QPA_PLATFORM') != 'offscreen'
+        )
+
+    def _is_license_locked(self) -> bool:
+        return bool(
+            self._should_enforce_licensing()
+            and getattr(self, '_workspace_license_locked', False)
+        )
+
+    def _refresh_license_enforcement_state(self, *, store_path=None) -> dict:
+        import license_service
+        from palace_config import FAIRYBREAD_VERSION
+
+        st = license_service.get_license_status(
+            version_str=str(FAIRYBREAD_VERSION),
+            store_path=store_path,
+        )
+        is_licensed = bool(st.get('is_licensed', False))
+        is_locked = bool(st.get('is_workspace_locked', False))
+        self._workspace_license_locked = is_locked
+
+        btn = getattr(self, 'unlicensed_status_btn', None)
+        if btn is not None:
+            badge_text = str(st.get('status_bar_license_text') or '').strip()
+            if is_licensed or not badge_text:
+                btn.hide()
+            else:
+                if is_locked:
+                    btn.setText(f"🔒 {badge_text}")
+                    btn.setStyleSheet(
+                        "QPushButton { color: #fca5a5; background: rgba(239, 68, 68, 0.16); "
+                        "border: 1px solid rgba(239, 68, 68, 0.45); border-radius: 9px; "
+                        "padding: 2px 8px; font-size: 11px; font-weight: 600; }"
+                        "QPushButton:hover { background: rgba(239, 68, 68, 0.28); }"
+                    )
+                else:
+                    btn.setText(f"🔑 {badge_text}")
+                    btn.setStyleSheet(
+                        "QPushButton { color: #fcd34d; background: rgba(245, 158, 11, 0.14); "
+                        "border: 1px solid rgba(245, 158, 11, 0.40); border-radius: 9px; "
+                        "padding: 2px 8px; font-size: 11px; font-weight: 600; }"
+                        "QPushButton:hover { background: rgba(245, 158, 11, 0.24); }"
+                    )
+                btn.show()
+            if hasattr(self, '_relayout_agent_bar_inner'):
+                try:
+                    self._relayout_agent_bar_inner()
+                except Exception:
+                    pass
+                if not is_licensed and badge_text:
+                    btn.show()
+
+        if self._should_enforce_licensing():
+            composer = getattr(self, 'composer', None)
+            send_btn = getattr(self, 'send_button', None)
+            if is_locked:
+                if send_btn is not None:
+                    send_btn.setEnabled(False)
+                if composer is not None:
+                    if not getattr(self, '_composer_locked_by_license', False):
+                        self._normal_composer_placeholder = composer.placeholderText()
+                    self._composer_locked_by_license = True
+                    composer.setReadOnly(True)
+                    composer.setPlaceholderText(
+                        "Unlicensed copy — 14-day trial ended. Click 'Unlicensed copy' below or Help → About & Licenses to enter your key."
+                    )
+                for _attr in ('parallel_button', 'attach_button'):
+                    _w = getattr(self, _attr, None)
+                    if _w is not None:
+                        _w.setEnabled(False)
+            else:
+                if send_btn is not None:
+                    send_btn.setEnabled(True)
+                if composer is not None:
+                    composer.setEnabled(True)
+                    composer.setReadOnly(False)
+                    if getattr(self, '_composer_locked_by_license', False):
+                        composer.setPlaceholderText(
+                            getattr(self, '_normal_composer_placeholder', '') or 'Ask Fairybread anything...'
+                        )
+                        self._composer_locked_by_license = False
+                for _attr in ('parallel_button', 'attach_button'):
+                    _w = getattr(self, _attr, None)
+                    if _w is not None:
+                        _w.setEnabled(True)
+
+        return st
+
+    def show_license_nag_dialog(self) -> None:
+        import license_service
+        from PySide6.QtCore import Qt, QUrl
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtWidgets import (
+            QDialog,
+            QFileDialog,
+            QHBoxLayout,
+            QLabel,
+            QLineEdit,
+            QPushButton,
+            QVBoxLayout,
+        )
+
+        st = self._refresh_license_enforcement_state()
+        if st.get('is_licensed'):
+            return
+        if (
+            os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
+            and not getattr(self, '_allow_modal_license_dialog_in_tests', False)
+        ):
+            return
+
+        is_locked = bool(st.get('is_workspace_locked', False))
+        days_left = int(st.get('trial_days_remaining', 0) or 0)
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(
+            'Fairybread License Required' if is_locked else 'Fairybread — 14-Day Free Trial'
+        )
+        dlg.setModal(True)
+        dlg.setMinimumWidth(500)
+
+        layout = QVBoxLayout(dlg)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(12)
+
+        heading = QLabel(
+            '🔒 Your 14-day Fairybread trial has ended'
+            if is_locked
+            else f'🔑 Unlicensed copy — {days_left} day{"s" if days_left != 1 else ""} left in your 14-day trial'
+        )
+        heading.setWordWrap(True)
+        heading.setStyleSheet('font-size: 15px; font-weight: 700;')
+        layout.addWidget(heading)
+
+        body = QLabel(
+            'Fairybread is an independent desktop workspace with a one-time per-person v1.x license ($29 AUD — no subscription). '
+            'Paste your FB1- license key or load a .fblicense file below to unlock immediately.'
+        )
+        body.setWordWrap(True)
+        layout.addWidget(body)
+
+        key_row = QHBoxLayout()
+        key_edit = QLineEdit()
+        key_edit.setPlaceholderText('Paste FB1-... license key here')
+        activate_btn = QPushButton('Activate Key')
+        browse_btn = QPushButton('Browse…')
+        key_row.addWidget(key_edit, 1)
+        key_row.addWidget(activate_btn)
+        key_row.addWidget(browse_btn)
+        layout.addLayout(key_row)
+
+        feedback_lbl = QLabel('')
+        feedback_lbl.setWordWrap(True)
+        feedback_lbl.hide()
+        layout.addWidget(feedback_lbl)
+
+        def _activate_raw(raw_text: str) -> None:
+            token = (raw_text or '').strip()
+            if not token:
+                feedback_lbl.setStyleSheet('color: #f87171; font-size: 12px;')
+                feedback_lbl.setText('Please paste an FB1- license key or choose a .fblicense file.')
+                feedback_lbl.show()
+                return
+            try:
+                info = license_service.activate_license_key(token)
+                self._refresh_license_enforcement_state()
+                feedback_lbl.setStyleSheet('color: #4ade80; font-size: 12px;')
+                feedback_lbl.setText(f"Activated for {info.get('holder', 'Licensed User')} — thank you!")
+                feedback_lbl.show()
+                dlg.accept()
+            except Exception as exc:
+                feedback_lbl.setStyleSheet('color: #f87171; font-size: 12px;')
+                feedback_lbl.setText(f'Activation failed: {exc}')
+                feedback_lbl.show()
+
+        def _browse_file() -> None:
+            fp, _ = QFileDialog.getOpenFileName(
+                dlg,
+                'Select Fairybread License File',
+                str(Path.home()),
+                'Fairybread License (*.fblicense *.txt);;All Files (*)',
+            )
+            if not fp:
+                return
+            try:
+                raw_content = Path(fp).read_text(encoding='utf-8')
+                key_edit.setText(raw_content.strip())
+                _activate_raw(raw_content)
+            except Exception as exc:
+                feedback_lbl.setStyleSheet('color: #f87171; font-size: 12px;')
+                feedback_lbl.setText(f'Could not read file: {exc}')
+                feedback_lbl.show()
+
+        activate_btn.clicked.connect(lambda: _activate_raw(key_edit.text()))
+        key_edit.returnPressed.connect(lambda: _activate_raw(key_edit.text()))
+        browse_btn.clicked.connect(_browse_file)
+
+        links_row = QHBoxLayout()
+        buy_btn = QPushButton('Buy License ($29 AUD)')
+        buy_btn.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(license_service.BUY_CORE_LICENSE_URL))
+        )
+        hardship_btn = QPushButton('Hardship / $1 Key (Email Brett)')
+        hardship_btn.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(license_service.HARDSHIP_KEY_REQUEST_URL))
+        )
+        dismiss_btn = QPushButton('Close' if is_locked else 'Continue Trial')
+        dismiss_btn.clicked.connect(dlg.reject)
+
+        links_row.addWidget(buy_btn)
+        links_row.addWidget(hardship_btn)
+        links_row.addStretch(1)
+        links_row.addWidget(dismiss_btn)
+        layout.addLayout(links_row)
+
+        dlg.exec()
+
     def show_desktop_toast(self, title: str, message: str):
         try:
             if not bool(load_ui_settings(self.config_path).get('show_tray_balloon_notifications', True)):
                 return
+            raw_title = (title or '').strip()
+            if not raw_title or raw_title.startswith('Fairybread — Response Ready'):
+                clean_title = 'Fairybread'
+            else:
+                clean_title = raw_title
+            clean_msg = re.sub(r'\[GENERATE_IMAGE[^\]]*\]', '[Generated Image]', message or '')
+            clean_msg = re.sub(r'\s+', ' ', clean_msg).strip()[:180]
+            toast_body = clean_msg or 'Task finished: Conversation'
+            if os.name == 'nt' and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+                try:
+                    import subprocess
+                    toast_env = os.environ.copy()
+                    toast_env['FB_TOAST_TITLE'] = clean_title
+                    toast_env['FB_TOAST_BODY'] = toast_body
+                    ps_cmd = (
+                        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; "
+                        "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null; "
+                        "$title = [System.Security.SecurityElement]::Escape($env:FB_TOAST_TITLE); "
+                        "$body = [System.Security.SecurityElement]::Escape($env:FB_TOAST_BODY); "
+                        "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; "
+                        "$xml.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>' + $title + '</text><text>' + $body + '</text></binding></visual></toast>'); "
+                        "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml); "
+                        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Fairybread').Show($toast)"
+                    )
+                    subprocess.Popen(
+                        ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps_cmd],
+                        env=toast_env,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000),
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    return
+                except Exception:
+                    pass
             tray = self._ensure_system_tray()
             if tray is None:
                 return
-            clean_msg = re.sub(r'\[GENERATE_IMAGE[^\]]*\]', '[Generated Image]', message or '')
-            clean_msg = re.sub(r'\s+', ' ', clean_msg).strip()[:180]
-            tray.showMessage(title, clean_msg or 'Task completed.', QSystemTrayIcon.MessageIcon.Information, 4500)
+            tray.showMessage(
+                clean_title,
+                toast_body,
+                QSystemTrayIcon.MessageIcon.NoIcon,
+                4500,
+            )
         except Exception:
             pass
 
@@ -32710,7 +33061,27 @@ class PalaceWindow(QMainWindow):
                     or (d_mode == 'background_or_long' and (is_bg or elapsed_seconds >= min_s or is_idle))
                 )
                 if should_toast and not self.demo:
-                    self.show_desktop_toast(title, summary)
+                    raw_t = (title or '').strip()
+                    conv_title = ''
+                    if raw_t.startswith('Fairybread — ') and not raw_t.startswith('Fairybread — Response Ready'):
+                        conv_title = raw_t[len('Fairybread — '):].strip()
+                    if not conv_title:
+                        sid = getattr(self, 'session_id', None)
+                        sessions_obj = getattr(getattr(self, 'store', None), 'sessions', None)
+                        if sid and sessions_obj:
+                            iterable = sessions_obj.values() if isinstance(sessions_obj, dict) else sessions_obj
+                            for s_item in iterable:
+                                s_id = s_item.get('id') if isinstance(s_item, dict) else getattr(s_item, 'id', None)
+                                if s_id == sid:
+                                    s_title = (
+                                        s_item.get('title')
+                                        if isinstance(s_item, dict)
+                                        else getattr(s_item, 'title', '')
+                                    )
+                                    conv_title = str(s_title or '').strip()
+                                    break
+                    conv_title = re.sub(r'\s+', ' ', conv_title).strip()[:90] or 'Conversation'
+                    self.show_desktop_toast('Fairybread', f'Task finished: {conv_title}')
 
             if cfg.get('email_notify_enabled', False) and is_email_configured(self.config_path):
                 e_mode = str(cfg.get('email_notify_mode', 'long_or_idle'))
@@ -33907,11 +34278,7 @@ def main(argv=None):
         if args.rescue_exit:
             return 0
     if sys.platform == 'win32':
-        try:
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('BrettMoore.Fairybread.Palace.Desktop.v3')
-        except Exception:
-            pass
+        _register_windows_aumid()
     app = QApplication(sys.argv[:1])
     app.setApplicationName('Fairybread')
     _app_font_family = 'Segoe UI'

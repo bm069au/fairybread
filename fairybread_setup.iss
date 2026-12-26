@@ -14,10 +14,10 @@
   #define AppIdGuid "{B7F4E2A1-6C3D-4B89-9E51-FA18B4EAD001}"
 #endif
 #ifndef AppDispVer
-  #define AppDispVer "0.991"
+  #define AppDispVer "1.0"
 #endif
 #ifndef AppWinVer
-  #define AppWinVer "0.991.0.0"
+  #define AppWinVer "1.0.0.0"
 #endif
 #ifndef DefaultIncludeSource
   #define DefaultIncludeSource "0"
@@ -32,14 +32,14 @@
   #define OutputDirPath "dist"
 #endif
 #ifndef OutputExeBase
-  #define OutputExeBase "Fairybread_v0.991_Win_x64_Setup"
+  #define OutputExeBase "Fairybread_v1.0_Win_x64_Setup"
 #endif
 
 [Setup]
 AppId={{#AppIdGuid}
 AppName={#AppName}
 AppVersion={#AppWinVer}
-AppVerName={#AppName} (Beta v{#AppDispVer})
+AppVerName={#AppName} v{#AppDispVer}
 AppPublisher=Brett Martin Moore
 AppPublisherURL=https://fairybread.me
 AppSupportURL=https://fairybread.me
@@ -53,7 +53,7 @@ AllowNoIcons=yes
 LicenseFile=LICENSE.txt
 SetupIconFile=fairybread_icon.ico
 UninstallDisplayIcon={app}\Fairybread.exe
-UninstallDisplayName={#AppName} (Beta v{#AppDispVer})
+UninstallDisplayName={#AppName} v{#AppDispVer}
 UninstallFilesDir={app}
 CreateUninstallRegKey=yes
 Uninstallable=yes
@@ -105,6 +105,12 @@ Source: "{#SourceStageDir}\*"; DestDir: "{app}\Source code v{#AppDispVer}"; Flag
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\Fairybread.exe"; IconFilename: "{app}\fairybread_icon.ico"; Comment: "Launch {#AppName} Multi-AI Workspace"; Tasks: startmenuicon; Check: ShouldInstallApp
 Name: "{autoprograms}\{#AppName} (Safe Mode — Restore Default Theme)"; Filename: "{app}\Fairybread.exe"; Parameters: "--restore-default-theme"; IconFilename: "{app}\fairybread_icon.ico"; Comment: "Rescue {#AppName} UI by resetting theme to factory Midnight Dark"; Tasks: startmenuicon; Check: ShouldInstallApp
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\Fairybread.exe"; IconFilename: "{app}\fairybread_icon.ico"; Comment: "Launch {#AppName} Multi-AI Workspace"; Tasks: desktopicon; Check: ShouldInstallApp
+
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Fairybread"; ValueType: string; ValueName: "DisplayName"; ValueData: "Fairybread"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Fairybread"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\fairybread_icon.ico"
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Fairybread"; ValueType: string; ValueName: "IconBackgroundColor"; ValueData: "00000000"
 
 [Run]
 Filename: "{app}\Fairybread.exe"; Description: "Launch {#AppName} now"; Flags: nowait postinstall skipifsilent; Check: ShouldLaunchAfterInstall

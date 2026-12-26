@@ -5,6 +5,24 @@ Download official signed builds from **[GitHub Releases](https://github.com/bm06
 
 ---
 
+## [v1.0] — 2026-12-26 (Official Version 1.0 Release)
+### Added
+- **Official `v1.0` Offline Ed25519 Licensing & 14-Day Full Evaluation Trial (`license_service.py`, `palace_gui.py`, `test_license_service.py`)**:
+  - Replaced Beta exemption with full `v1.0` 14-day evaluation trial tracking (`first_seen_date` + active days), clickable **`🔑 Unlicensed copy`** bottom status-bar indicator, startup & 24-hour reminder dialog with inline key/file activation, and 14-day workspace lockout that preserves all local conversations and Memory Palace data while allowing instant offline unlock upon entering a valid `FB1-` key.
+  - Supports stacked offline Ed25519 keyring entitlements for Core `v1.x` (`FB1-`) and future add-on modules (`FBM1-`, e.g. Movie Maker) plus signed revocation lists (`docs/feed/revoked_keys.json`).
+- **NativeGate Architect Decomposition & Post-Reboot Verification Completion (`orchestrator.py`)**:
+  - Added automatic `NATIVE GATE ARCHITECT DIRECTIVE` class-method ordering guidance on AST method-resolution rejections and clean completion of verified post-reboot continuation turns (eliminating false post-reboot parked jobs).
+- **`fairybread.me` Official `v1.0` Release & Direct Licensing Launch (`docs/index.html`, `docs/terms.html`, `README.md`)**:
+  - Updated public website, Schema.org `SoftwareApplication` metadata, and EULA terms for official `v1.0` release and direct license ordering.
+
+### Fixed
+- **Native Windows 11 `ToastGeneric` Notifications & Registered `Fairybread` AUMID (`palace_gui.py`, `fairybread_setup.iss`)**:
+  - Registered `HKCU\Software\Classes\AppUserModelId\Fairybread` (`DisplayName = "Fairybread"`, `IconUri = fairybread_icon.ico`) and switched Windows desktop notifications to native WinRT `ToastGeneric` XML — eliminating the legacy Win32 `Shell_NotifyIcon` blue `(i)` badge and raw internal AUMID string.
+- **Invisible Default Attachment Fallback Prompts (`palace_gui.py`)**:
+  - Pasting or sending an image/file without typed text now displays only the user's screenshot/attachment in the chat view while keeping the internal OCR/analysis fallback prompt invisible.
+
+---
+
 ## [v0.991] — 2026-12-25 (Pre-1.0 Release Candidate)
 ### Added
 - **Unsupervised Post-Reboot Task Continuation (`palace_gui.py`, `palace_ouroboros.py`, `orchestrator.py`)**: Unified foreground, background, Single-AI, and Multi-AI Squad continuation after hot-reboots with durable `peek_post_reboot_task()` / `acknowledge_post_reboot_task()` delivery, execution-setting preservation, lossless reboot history handoff, and removal of the legacy 3-reboot chain cap.

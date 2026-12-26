@@ -1,8 +1,8 @@
-# Fairybread (Beta) — Democratic Multi-AI Council, 100% Local Shared Memory & Autonomous Experimental Mode Lab
+# Fairybread v1.0 — Multi-AI Desktop Workstation, 100% Local Shared Memory & Offline Ed25519 Licensing
 
 **Created by Brett Martin Moore (`bm069au@gmail.com`)**
 
-👉 **Download the Windows x64 Installer (Latest — v0.991 Unified Release):** [**Fairybread_v0.991_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
+👉 **Download the Windows x64 Installer (Latest — v1.0 Unified Release):** [**Fairybread_v1.0_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
 👉 **Website & Release Notes:** [**fairybread.me**](https://fairybread.me) · [**Releases**](https://github.com/bm069au/fairybread/releases)  
 👉 **Live IRC Support Channel:** [**`#Fairybread` on Rizon IRC**](https://qchat.rizon.net/?channels=Fairybread) (`irc.rizon.net:+6697` · channel `#Fairybread`)  
 👉 **Full Operating & Drawing Instructions:** See [USER_GUIDE.md](USER_GUIDE.md) (or press **`F1`** / **`Help → Fairybread Help & Guide…`** inside the app).
@@ -30,27 +30,19 @@ Fairybread includes an automated **Experimental Mode** that gives the agents the
 
 ---
 
-## ❤️ A Personal Note from Brett (USD Donations & Corporate Licensing)
+## 🔑 Fairybread v1.0 Licensing (14-Day Full Trial · Zero Monthly Subscriptions)
 
-In real life, I am a disabled man living on a disability pension, and I struggle to pay my everyday bills.
+Fairybread is **proprietary source-available software** (you can inspect the Python source to verify zero telemetry, Windows DPAPI vault encryption, and 100% local SQLite memory):
 
-I made Fairybread **Source-Available Donationware** under the [Fairybread Dual License](LICENSE.md)—**free for personal use and small teams up to two (2) seats**—because I want everyone to have access to this freedom and privacy. If you download Fairybread, enjoy using it, and can spare a donation, **it will genuinely help me pay my bills and keep building.** My appreciation is enormous.
-
-### One-Click Voluntary USD Donations (via GitHub Sponsors)
-- [**💵 \$5 USD — Every Bit Helps (Thank You & Sponsor Badge)**](https://github.com/sponsors/bm069au/sponsorships?frequency=one-time&amount=5)
-- [**💵 \$10 USD — Supporter + The Fairybread Newsletter**](https://github.com/sponsors/bm069au/sponsorships?frequency=one-time&amount=10)
-- [**💵 \$25 USD — Release Notes Credit + Newsletter & Early Theme/Add-On Previews**](https://github.com/sponsors/bm069au/sponsorships?frequency=one-time&amount=25)
-- [**💵 \$50 USD — Beta Test Group + Priority Code Requests + Newsletter**](https://github.com/sponsors/bm069au/sponsorships?frequency=one-time&amount=50)
-- [**💵 \$350 USD — 1 Hour 1-on-1 Consulting + Custom Code Modifications**](https://github.com/sponsors/bm069au/sponsorships?frequency=one-time&amount=350)
-- [**💝 Custom USD Amount**](https://github.com/sponsors/bm069au?frequency=one-time)
-
-### 🏢 Commercial / Corporate License (More Than 2 Seats)
-- Businesses and commercial organizations deploying Fairybread across **more than two (2) seats/users** require a commercial license (negotiable pricing based on seat count).
-- 📧 Contact **Brett Martin Moore** at [`bm069au@gmail.com`](mailto:bm069au@gmail.com?subject=Fairybread%20Corporate%20License%20Inquiry%20%28%3E2%20Seats%29) to arrange a Corporate Seat License.
+- **14-Day Full Evaluation Trial:** Every fresh install runs unlocked for 14 days so you can test your own API keys and local Ollama models thoroughly.
+- **Personal `v1.x` License — \$29 AUD One-Time Per Person:** Covers **all personal PCs you own** (desktop + laptop) and every `v1.0–v1.99` update, verified 100% offline with an Ed25519 key (`FB1-...`). Zero monthly subscriptions, zero token markup.
+  - 📧 **Order Direct:** Email **Brett Martin Moore** at [`bm069au@gmail.com`](mailto:bm069au@gmail.com?subject=Fairybread%20v1.x%20Personal%20License%20Order%20%28%2429%20AUD%29) (or visit [**fairybread.me/#pricing**](https://fairybread.me/#pricing)).
+- **Pay-What-You-Can Hardship Keys (Even \$1):** Pensioner, student, or genuinely strapped for cash? Email [`bm069au@gmail.com`](mailto:bm069au@gmail.com?subject=Fairybread%20Hardship%20Pay-What-You-Can%20License) directly and offer what you can afford.
+- **Corporate & Team Multi-Seat Licensing:** Businesses and teams can request multi-seat offline Ed25519 keys via [`bm069au@gmail.com`](mailto:bm069au@gmail.com?subject=Fairybread%20Corporate%20%26%20Team%20Multi-Seat%20License).
 
 ---
 
-## What's New & Technical Highlights (`v0.991` Unified Release)
+## What's New & Technical Highlights (`v1.0` Unified Release)
 
 - **`v0.99` Pre-1.0 Release Candidate — Unsupervised Post-Reboot Continuation, Built-In Playbooks, Token Deduplication, Verified Tool Runtime & Decluttered Chat UI:**
   - Unifies post-reboot continuation across Single-AI and Multi-AI Squad modes, adds 2-AI Squad Mutual Cross-Review and Single-AI exact-diff review, and upgrades direct Anthropic integration to live **Claude 5.6** models with `x-api-key` model discovery.

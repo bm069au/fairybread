@@ -104,18 +104,18 @@ def update_all_version_references(ver: str) -> str:
     p_readme = ROOT / "README.md"
     if p_readme.is_file():
         rm = p_readme.read_text(encoding="utf-8")
-        rm = re.sub(r"Latest — v0\.\d+[a-z]?", f"Latest — v{ver}", rm)
-        rm = re.sub(r"Fairybread_v0\.\d+[a-z]?_Win_x64_Setup\.exe", f"Fairybread_v{ver}_Win_x64_Setup.exe", rm)
-        rm = re.sub(r"## Key Technical Highlights \(`v0\.\d+[a-z]?`\)", f"## Key Technical Highlights (`v{ver}`)", rm)
-        rm = re.sub(r"## What's New & Technical Highlights \(`v0\.\d+[a-z]?`", f"## What's New & Technical Highlights (`v{ver}`", rm)
+        rm = re.sub(r"Latest — v\d+\.\d+[a-z]?", f"Latest — v{ver}", rm)
+        rm = re.sub(r"Fairybread_v\d+\.\d+[a-z]?_Win_x64_Setup\.exe", f"Fairybread_v{ver}_Win_x64_Setup.exe", rm)
+        rm = re.sub(r"## Key Technical Highlights \(`v\d+\.\d+[a-z]?`\)", f"## Key Technical Highlights (`v{ver}`)", rm)
+        rm = re.sub(r"## What's New & Technical Highlights \(`v\d+\.\d+[a-z]?`", f"## What's New & Technical Highlights (`v{ver}`", rm)
         p_readme.write_text(rm, encoding="utf-8")
 
     p_ug = ROOT / "USER_GUIDE.md"
     if p_ug.is_file():
         ug = p_ug.read_text(encoding="utf-8")
         ug = re.sub(
-            r"# Fairybread \(Beta v0\.\d+[a-z]?\) — User Guide & Setup Handbook",
-            f"# Fairybread (Beta v{ver}) — User Guide & Setup Handbook",
+            r"# Fairybread \((?:Beta )?v\d+\.\d+[a-z]?\) — User Guide & Setup Handbook",
+            f"# Fairybread (v{ver}) — User Guide & Setup Handbook",
             ug,
         )
         p_ug.write_text(ug, encoding="utf-8")
@@ -124,7 +124,7 @@ def update_all_version_references(ver: str) -> str:
     p_js = ROOT / "docs" / "app.js"
     if p_js.is_file():
         js = p_js.read_text(encoding="utf-8")
-        js = re.sub(r"const currentSiteVersion = 'v0\.\d+[a-z]?';", f"const currentSiteVersion = 'v{ver}';", js)
+        js = re.sub(r"const currentSiteVersion = 'v\d+\.\d+[a-z]?';", f"const currentSiteVersion = 'v{ver}';", js)
         p_js.write_text(js, encoding="utf-8")
 
     p_css = ROOT / "docs" / "styles.css"
@@ -138,27 +138,27 @@ def update_all_version_references(ver: str) -> str:
         js_q = f"app.js?v={ver}-{js_sha8}" if js_sha8 else f"app.js?v={ver}"
         idx = re.sub(r'styles\.css(?:\?v=[^"\'>\s]+)?', css_q, idx)
         idx = re.sub(r'app\.js(?:\?v=[^"\'>\s]+)?', js_q, idx)
-        idx = re.sub(r'"softwareVersion"\s*:\s*"0\.\d+[a-z]?"', f'"softwareVersion": "{ver}"', idx)
+        idx = re.sub(r'"softwareVersion"\s*:\s*"\d+\.\d+[a-z]?"', f'"softwareVersion": "{ver}"', idx)
         idx = re.sub(
-            r'(<span class="brand-tag dynamic-version-tag">)v0\.\d+[a-z]?(</span>)',
+            r'(<span class="brand-tag dynamic-version-tag">)v\d+\.\d+[a-z]?(</span>)',
             rf"\g<1>v{ver}\2",
             idx,
         )
         idx = re.sub(
-            r"Fairybread_v0\.\d+[a-z]?_Win_x64_Setup\.exe",
+            r"Fairybread_v\d+\.\d+[a-z]?_Win_x64_Setup\.exe",
             f"Fairybread_v{ver}_Win_x64_Setup.exe",
             idx,
         )
-        idx = re.sub(r"⬇ Download v0\.\d+[a-z]? \(Win_x64\)", f"⬇ Download v{ver} (Win_x64)", idx)
-        idx = re.sub(r"⬇ Download Fairybread v0\.\d+[a-z]?", f"⬇ Download Fairybread v{ver}", idx)
+        idx = re.sub(r"⬇ Download v\d+\.\d+[a-z]? \(Win_x64\)", f"⬇ Download v{ver} (Win_x64)", idx)
+        idx = re.sub(r"⬇ Download Fairybread v\d+\.\d+[a-z]?", f"⬇ Download Fairybread v{ver}", idx)
         p_idx.write_text(idx, encoding="utf-8")
 
     for cat_p in (ROOT / "catalog_feed_template.json", ROOT / "docs" / "feed" / "catalog.json"):
         if cat_p.is_file():
             cat_txt = cat_p.read_text(encoding="utf-8")
-            cat_txt = re.sub(r'"latest_app_version"\s*:\s*"0\.\d+[a-z]?"', f'"latest_app_version": "{ver}"', cat_txt)
+            cat_txt = re.sub(r'"latest_app_version"\s*:\s*"\d+\.\d+[a-z]?"', f'"latest_app_version": "{ver}"', cat_txt)
             cat_txt = re.sub(
-                r'releases/download/v0\.\d+[a-z]?/Fairybread_v0\.\d+[a-z]?_Win_x64_Setup\.exe',
+                r'releases/download/v\d+\.\d+[a-z]?/Fairybread_v\d+\.\d+[a-z]?_Win_x64_Setup\.exe',
                 f'releases/download/v{ver}/Fairybread_v{ver}_Win_x64_Setup.exe',
                 cat_txt,
             )
@@ -168,19 +168,19 @@ def update_all_version_references(ver: str) -> str:
     p_tg = ROOT / "test_palace_gui.py"
     if p_tg.is_file():
         tg = p_tg.read_text(encoding="utf-8")
-        tg = re.sub(r"self\.assertEqual\(FAIRYBREAD_VERSION,\s*'0\.\d+[a-z]?'\)", f"self.assertEqual(FAIRYBREAD_VERSION, '{ver}')", tg)
+        tg = re.sub(r"self\.assertEqual\(FAIRYBREAD_VERSION,\s*'\d+\.\d+[a-z]?'\)", f"self.assertEqual(FAIRYBREAD_VERSION, '{ver}')", tg)
         p_tg.write_text(tg, encoding="utf-8")
 
     p_tp = ROOT / "test_pipeline_and_autopatch.py"
     if p_tp.is_file():
         tp = p_tp.read_text(encoding="utf-8")
         tp = re.sub(
-            r'self\.assertEqual\(FAIRYBREAD_WINDOWS_VERSION,\s*"0\.\d+\.\d+\.\d+"\)',
+            r'self\.assertEqual\(FAIRYBREAD_WINDOWS_VERSION,\s*"\d+\.\d+\.\d+\.\d+"\)',
             f'self.assertEqual(FAIRYBREAD_WINDOWS_VERSION, "{win_ver}")',
             tp,
         )
-        tp = re.sub(r'self\.assertIn\(\'AppDispVer "0\.\d+[a-z]?"\', iss\)', f'self.assertIn(\'AppDispVer "{ver}"\', iss)', tp)
-        tp = re.sub(r'self\.assertIn\(\'AppWinVer "0\.\d+\.\d+\.\d+"\'', f'self.assertIn(\'AppWinVer "{win_ver}"\'', tp)
+        tp = re.sub(r'self\.assertIn\(\'AppDispVer "\d+\.\d+[a-z]?"\', iss\)', f'self.assertIn(\'AppDispVer "{ver}"\', iss)', tp)
+        tp = re.sub(r'self\.assertIn\(\'AppWinVer "\d+\.\d+\.\d+\.\d+"\'', f'self.assertIn(\'AppWinVer "{win_ver}"\'', tp)
         p_tp.write_text(tp, encoding="utf-8")
 
     return win_ver
@@ -299,9 +299,9 @@ def commit_and_push_git(ver: str, notes: str) -> None:
 
 def publish_github_release(ver: str, assets: list[Path], notes: str) -> None:
     tag = f"v{ver}"
-    title = f"Fairybread Beta v{ver} (Win_x64)"
+    title = f"Fairybread v{ver} Official Release (Win_x64)"
     print(f"[5/6] Publishing GitHub Release {tag} ({title}) with {len(assets)} asset(s)...")
-    rel_notes = notes.strip() or f"Fairybread Beta v{ver} (Win_x64) Official Release. See CHANGELOG.md for full details."
+    rel_notes = notes.strip() or f"Fairybread v{ver} (Win_x64) Official Release. See CHANGELOG.md for full details."
     # Check if release tag already exists
     chk = subprocess.run(["gh", "release", "view", tag, "--repo", "bm069au/fairybread"], cwd=str(ROOT), capture_output=True, text=True)
     if chk.returncode == 0:

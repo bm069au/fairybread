@@ -19,7 +19,11 @@ COMMUNITY_KEY_REQUEST_URL = (
     "&body=Hi%20Brett%2C%0A%0AI%20would%20like%20to%20request%20a%20needs-based%20free"
     "%20community%20license%20key%20for%20Fairybread%20v1.x.%0A%0AName%3A%20"
 )
+HARDSHIP_KEY_REQUEST_URL = (
+    "mailto:bm069au@gmail.com?subject=Fairybread%20Hardship%20License%20Request"
+)
 
+TRIAL_DAYS = 14
 _ACCEPTED_PREFIXES = ("FBM1-", "FBP1-", "FB1-")
 _ACTIVE_DAYS_CAP = 400
 _STORE_SCHEMA_VERSION = 1
@@ -174,9 +178,19 @@ def verify_license_token(token: str, public_b64: str = "") -> dict[str, Any]:
         "raw_token": clean_token,
     }
 
+def _parse_iso_date(raw_value: Any) -> date | None:
+    text = str(raw_value or "").strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
 def _default_store() -> dict[str, Any]:
     return {
         "schema_version": _STORE_SCHEMA_VERSION,
+        "first_seen_date": "",
         "keys": [],
         "revoked_key_ids": [],
         "active_days": [],
@@ -203,6 +217,10 @@ def load_keyring(store_path: Path | None = None) -> dict[str, Any]:
         )
     except (TypeError, ValueError):
         store["schema_version"] = _STORE_SCHEMA_VERSION
+
+    parsed_first_seen = _parse_iso_date(data.get("first_seen_date", ""))
+    if parsed_first_seen is not None:
+        store["first_seen_date"] = parsed_first_seen.isoformat()
 
     keys = data.get("keys")
     if isinstance(keys, list):
@@ -309,6 +327,29 @@ def remove_license_key(key_id: str, *, store_path: Path | None = None) -> bool:
     save_keyring(store, store_path=store_path)
     return True
 
+def ensure_trial_started(
+    *,
+    store_path: Path | None = None,
+    today_str: str = "",
+) -> str:
+    """Ensure ``first_seen_date`` is recorded in the keyring and return its ISO date."""
+    store = load_keyring(store_path=store_path)
+    existing = _parse_iso_date(store.get("first_seen_date", ""))
+    if existing is not None:
+        return existing.isoformat()
+
+    today_date = _parse_iso_date(today_str) or date.today()
+    candidate_dates = [today_date]
+    for raw_day in store.get("active_days", []):
+        parsed_day = _parse_iso_date(raw_day)
+        if parsed_day is not None:
+            candidate_dates.append(parsed_day)
+
+    first_seen = min(candidate_dates).isoformat()
+    store["first_seen_date"] = first_seen
+    save_keyring(store, store_path=store_path)
+    return first_seen
+
 def record_active_usage_day(
     *,
     increment_turns: int = 0,
@@ -316,11 +357,20 @@ def record_active_usage_day(
 ) -> dict[str, Any]:
     """Record today's local usage date (capped at 400) and optionally add AI turns."""
     store = load_keyring(store_path=store_path)
-    today = date.today().isoformat()
+    today_date = date.today()
+    today = today_date.isoformat()
 
     days = {str(item) for item in store.get("active_days", []) if str(item)}
     days.add(today)
     store["active_days"] = sorted(days)[-_ACTIVE_DAYS_CAP:]
+
+    if _parse_iso_date(store.get("first_seen_date", "")) is None:
+        valid_days = [today_date]
+        for raw_day in store["active_days"]:
+            parsed_day = _parse_iso_date(raw_day)
+            if parsed_day is not None:
+                valid_days.append(parsed_day)
+        store["first_seen_date"] = min(valid_days).isoformat()
 
     try:
         turns_to_add = max(0, int(increment_turns))
@@ -334,6 +384,7 @@ def record_active_usage_day(
 
     save_keyring(store, store_path=store_path)
     return {
+        "first_seen_date": store["first_seen_date"],
         "active_days_count": len(store["active_days"]),
         "ai_turns_count": store["ai_turns_count"],
     }
@@ -413,17 +464,58 @@ def get_license_status(
         if verified["key_id"] not in revoked_ids:
             valid_keys.append(verified)
 
+    from datetime import date as _date
+
+    req_major = max(1, int(vinfo["major"]))
     core_keys = [key for key in valid_keys if "core" in key["products"]]
     eligible_core_keys = [key for key in core_keys if int(key["major"]) >= req_major]
 
+    active_days_raw = store.get("active_days", [])
+    active_days_count = len(active_days_raw) if isinstance(active_days_raw, list) else 0
+
+    today_dt = _date.today()
+    raw_first_seen = str(store.get("first_seen_date") or "").strip()
+    first_seen_dt = today_dt
+    if raw_first_seen:
+        try:
+            first_seen_dt = _date.fromisoformat(raw_first_seen)
+        except ValueError:
+            first_seen_dt = today_dt
+    elif isinstance(active_days_raw, list) and active_days_raw:
+        parsed_active = []
+        for item in active_days_raw:
+            try:
+                parsed_active.append(_date.fromisoformat(str(item).strip()))
+            except ValueError:
+                continue
+        if parsed_active:
+            first_seen_dt = min(parsed_active)
+
+    elapsed_days = max(0, (today_dt - first_seen_dt).days)
+    trial_limit = int(globals().get("TRIAL_DAYS", 14))
+
     if eligible_core_keys:
         core_state = "licensed"
-    elif core_keys:
-        core_state = "renewal_needed"
-    elif vinfo["is_beta"]:
-        core_state = "free_beta"
+        is_licensed = True
+        trial_expired = False
+        trial_days_remaining = 0
+        is_workspace_locked = False
+        status_bar_license_text = ""
     else:
-        core_state = "unlicensed_evaluation"
+        is_licensed = False
+        trial_expired = (elapsed_days >= trial_limit) or (active_days_count > trial_limit)
+        trial_days_remaining = 0 if trial_expired else max(1, trial_limit - elapsed_days)
+        if core_keys:
+            core_state = "renewal_needed"
+        elif trial_expired:
+            core_state = "trial_expired"
+        else:
+            core_state = "unlicensed_trial"
+        is_workspace_locked = (not is_licensed) and trial_expired
+        if trial_expired:
+            status_bar_license_text = "Unlicensed copy (Expired)"
+        else:
+            status_bar_license_text = f"Unlicensed copy ({trial_days_remaining}d left)"
 
     movie_maker_licensed = any(
         "movie_maker" in key["products"] and int(key["major"]) >= req_major
@@ -452,26 +544,28 @@ def get_license_status(
         primary_users = 0
         primary_key_id = ""
 
-    active_days_count = len(store.get("active_days", []))
     raw_turns = store.get("ai_turns_count", 0)
     ai_turns_count = raw_turns if isinstance(raw_turns, int) and not isinstance(raw_turns, bool) else 0
     ai_turns_count = max(0, ai_turns_count)
 
-    should_show_startup_evaluation_notice = (
-        (not vinfo["is_beta"])
-        and core_state in {"unlicensed_evaluation", "renewal_needed"}
-        and active_days_count >= 14
-    )
+    should_show_startup_evaluation_notice = not is_licensed
 
-    if vinfo["is_beta"] or core_state == "licensed":
+    if is_licensed:
         window_title_tag = ""
     elif core_state == "renewal_needed":
-        window_title_tag = "[v1.x KEY — RENEW FOR v2.0]"
+        window_title_tag = f"[v{highest_core_major}.x KEY — RENEW FOR v{req_major}.0]"
+    elif trial_expired:
+        window_title_tag = "[UNLICENSED COPY — TRIAL EXPIRED]"
     else:
-        window_title_tag = "[UNLICENSED EVALUATION]"
+        window_title_tag = f"[UNLICENSED COPY — {trial_days_remaining}D TRIAL]"
 
     return {
         "core_state": core_state,
+        "is_licensed": is_licensed,
+        "trial_days_remaining": trial_days_remaining,
+        "trial_expired": trial_expired,
+        "is_workspace_locked": is_workspace_locked,
+        "status_bar_license_text": status_bar_license_text,
         "movie_maker_licensed": movie_maker_licensed,
         "primary_holder": primary_holder,
         "primary_email": primary_email,

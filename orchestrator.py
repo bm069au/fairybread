@@ -3234,6 +3234,15 @@ def _run_multi_ai_closed_loop_patch_engine(
                     prompt_parts.append(f"VERIFIED SOURCE EXCERPTS:\n{locker_ctx}")
                 if prior_diag:
                     prompt_parts.append(f"EXACT ERROR / REVIEW CRITIQUE TO FIX:\n{prior_diag[-6000:]}")
+                    if (
+                        "AST Method Resolution Error" in prior_diag
+                        or "references undefined method" in prior_diag
+                    ):
+                        prompt_parts.append(
+                            "NATIVE GATE ARCHITECT DIRECTIVE: Your previous patch referenced a helper method on the class before defining it. "
+                            "You MUST define the missing helper method(s) on the target class in THIS same [IDLE_PATCH] block "
+                            "(or define the helper methods FIRST before adding caller guards) so the class AST resolves cleanly."
+                        )
                 if prior_patch:
                     prompt_parts.append(f"PREVIOUS FAILED PATCH BLOCK:\n{prior_patch[-8000:]}")
                 if mismatch_ctx:
@@ -10502,7 +10511,28 @@ Instructions:
                         except Exception:
                             pass
                 if not applied_files:
-                    if _pw_turn_jid and (
+                    _pr_prompts = tuple(
+                        str(_s or "").lstrip()
+                        for _s in (question, cleaned_q, effective_question)
+                        if _s
+                    )
+                    _is_post_reboot_continuation = any(
+                        _p.startswith("[POST-REBOOT CONTINUATION") for _p in _pr_prompts
+                    )
+                    _pr_chain_m = re.search(r"\(Chain:\s*(\d+)\)", "\n".join(_pr_prompts))
+                    _pr_chain_ok = (int(_pr_chain_m.group(1)) >= 1) if _pr_chain_m else True
+                    _only_empty_patch_rejection = bool(rejection_notes) and all(
+                        ("emitted no valid `[IDLE_PATCH]` block" in str(_rn or ""))
+                        or ("emitted no valid [IDLE_PATCH] block" in str(_rn or ""))
+                        for _rn in rejection_notes
+                    )
+                    _post_reboot_verified_clean = (
+                        _is_post_reboot_continuation
+                        and _pr_chain_ok
+                        and not _held_by_consensus_notes
+                        and (not rejection_notes or _only_empty_patch_rejection)
+                    )
+                    if _pw_turn_jid and not _post_reboot_verified_clean and (
                         _held_by_consensus_notes
                         or rejection_notes
                         or (is_autopatch and not _synthesis_paused_for_user and not _post_reboot_done and not bool(_closed_res.get("no_op_verified")) and not _synthesis_verified_already_in_place)
@@ -10529,7 +10559,8 @@ Instructions:
                         except Exception:
                             pass
                     elif _pw_turn_jid and (
-                        _post_reboot_done
+                        _post_reboot_verified_clean
+                        or _post_reboot_done
                         or bool(_closed_res.get("no_op_verified"))
                         or _synthesis_verified_already_in_place
                         or (bool(_pw_retry_of) and not _synthesis_paused_for_user and not is_autopatch)
@@ -10540,7 +10571,7 @@ Instructions:
                             _pw_turn_jid = ""
                         except Exception:
                             pass
-                    if _held_by_consensus_notes or rejection_notes:
+                    if (_held_by_consensus_notes or rejection_notes) and not _post_reboot_verified_clean:
                         try:
                             from memory_service import record_unapplied_patch as _rec_up_orch
                             _rec_files = list(_final_held_files or [])
