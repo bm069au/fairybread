@@ -33,6 +33,8 @@ FORBIDDEN_STAGE_FILES = {
     "memory_assistant.spec",
     "install_fairybread_beta.py",
     "uninstall_fairybread.py",
+    "owner_keygen.py",
+    "ask_gpt_WORKING_BACKUP.py",
 }
 
 DOC_AND_ASSET_FILES = (
@@ -127,9 +129,10 @@ def stage_clean_source(edition: str, stage_dir: Path, *, public_key_b64: str) ->
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
 
+    forbidden_lower = {name.lower() for name in FORBIDDEN_STAGE_FILES}
     for fp in sorted(ROOT.glob("*.py")):
         low = fp.name.lower()
-        if low.startswith("test_") or low in FORBIDDEN_STAGE_FILES or low == "build_release.py":
+        if low.startswith("test_") or low in forbidden_lower or low == "build_release.py":
             continue
         txt = fp.read_text(encoding="utf-8", errors="replace")
         if fp.name == "integrity_service.py" and public_key_b64:
