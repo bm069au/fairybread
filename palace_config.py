@@ -2115,14 +2115,14 @@ PROFILES_SCHEMA_VERSION = 2
 
 PROVIDER_MODEL_TIERS: dict[str, dict[str, dict[str, str]]] = {
     "gemini": {
-        "light": {"model": "gemini-3.5-flash", "short": "3.5 Flash", "desc": "Light & Fast (Low cost, instant voice/chat)"},
+        "light": {"model": "gemini-3.8-flash", "short": "3.8 Flash", "desc": "Light & Fast (Low cost, instant voice/chat)"},
         "intermediate": {"model": "gemini-4-hydrogen", "short": "4 Hydrogen", "desc": "Everyday Smart (Natural, fast, relatable)"},
         "heavy": {"model": "gemini-4-neon", "short": "4 Neon", "desc": "Heavy / Deep Pro (Frontier reasoning)"},
     },
     "openai": {
         "light": {"model": "gpt-5-mini", "short": "GPT-5 Mini", "desc": "Light & Fast (Low cost, quick turns)"},
-        "intermediate": {"model": "gpt-6-luna", "short": "GPT-6 Luna", "desc": "Intermediate (Balanced conversational)"},
-        "heavy": {"model": "gpt-6.2-sol", "short": "GPT-6.2 Sol", "desc": "Heavy / Deep Pro (High-IQ flagship)"},
+        "intermediate": {"model": "gpt-6.2-sol", "short": "GPT-6.2 Sol", "desc": "Intermediate (Balanced flagship speed & IQ)"},
+        "heavy": {"model": "gpt-6.3-astra", "short": "GPT-6.3 Astra", "desc": "Heavy / Deep Pro (Top OpenAI flagship)"},
     },
     "deepseek": {
         "light": {"model": "deepseek-flash", "short": "V4 Flash", "desc": "Light & Fast (1M context fast)"},
@@ -2162,7 +2162,7 @@ PROVIDER_MODEL_TIERS: dict[str, dict[str, dict[str, str]]] = {
     "anthropic": {
         "light": {"model": "claude-haiku-5-5", "short": "Claude 5.5 Haiku", "desc": "Light & Fast"},
         "intermediate": {"model": "claude-sonnet-5-6", "short": "Claude 5.6 Sonnet", "desc": "Intermediate"},
-        "heavy": {"model": "claude-sonnet-5-6", "short": "Claude 5.6 Sonnet", "desc": "Heavy / Deep Pro"},
+        "heavy": {"model": "claude-opus-5-6", "short": "Claude 5.6 Opus", "desc": "Heavy / Deep Pro (Top Claude flagship)"},
     },
 }
 
@@ -2175,7 +2175,7 @@ PROVIDER_MODEL_LADDER: dict[str, list[dict[str, Any]]] = {
         {"tick": 4, "model": "gpt-6-luna", "short": "GPT-6 Luna", "tier_label": "High Balanced"},
         {"tick": 5, "model": "gpt-6.2-sol", "short": "GPT-6.2 Sol", "tier_label": "Deep Pro"},
         {"tick": 6, "model": "gpt-6.3-astra", "short": "GPT-6.3 Astra", "tier_label": "Rocket Scientist",
-         "domains": {"coding": 6, "architecture": 6, "reasoning": 6, "synthesis": 6, "fast_chat": 6, "vision": 6, "voice": 0}},
+         "domains": {"coding": 6, "architecture": 6, "reasoning": 6, "synthesis": 6, "fast_chat": 6, "vision": 6, "voice": 6}},
     ],
     "gemini": [
         {"tick": 1, "model": "gemini-3.5-flash-lite", "short": "3.5 Flash-Lite", "tier_label": "Entry Fast"},

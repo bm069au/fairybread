@@ -1218,15 +1218,26 @@ class VoiceCompanion:
             gem_cfg_model = str((p_cfgs.get("gemini") or {}).get("model") or "").strip()
             tier_gem = _resolve_provider_tier_model("gemini")
             if ov_model and (pref in {"gemini", "auto"} or not preferred_provider):
-                gem_models = [ov_model, tier_gem, "gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-neon"]
+                gem_models = [
+                    ov_model,
+                    tier_gem,
+                    "gemini-3.8-flash",
+                    "gemini-4-hydrogen",
+                    "gemini-4-neon",
+                    "gemini-4-carbon",
+                    "gemini-3.5-flash",
+                ]
             else:
                 gem_models = [tier_gem] if tier_gem else []
                 if gem_cfg_model and (v_tier == "heavy" or not talk_only):
-                    if talk_only and gem_cfg_model.lower() == "gemini-4-carbon" and not use_range:
-                        gem_models.append("gemini-4-neon")
-                    else:
-                        gem_models.append(gem_cfg_model)
-                for fb_gem in ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-4-neon"):
+                    gem_models.append(gem_cfg_model)
+                for fb_gem in (
+                    "gemini-3.8-flash",
+                    "gemini-4-hydrogen",
+                    "gemini-4-neon",
+                    "gemini-4-carbon",
+                    "gemini-3.5-flash",
+                ):
                     if fb_gem not in gem_models:
                         gem_models.append(fb_gem)
             gem_models = list(dict.fromkeys(m for m in gem_models if m))
@@ -1264,19 +1275,22 @@ class VoiceCompanion:
                         # Benchmarked gemini-4-neon returning "" after 3.8s when thinking_budget=0.
                         # Use thinking_level="low" on gemini-4-* models; keep thinking_budget=0 on gemini-3.x/2.5.
                         # Revert note: replace _build_gem_cfg with ThinkingConfig(thinking_budget=0).
-                        cfg_g = None
+                        gm_low = gm.lower()
                         if low_latency:
-                            gm_low = gm.lower()
                             if gm_low.startswith("gemini-4"):
                                 cfg_g = types.GenerateContentConfig(
                                     thinking_config=types.ThinkingConfig(thinking_level="low"),
-                                    max_output_tokens=360,
+                                    max_output_tokens=1024,
                                 )
                             else:
                                 cfg_g = types.GenerateContentConfig(
                                     thinking_config=types.ThinkingConfig(thinking_budget=0),
-                                    max_output_tokens=360,
+                                    max_output_tokens=1024,
                                 )
+                        else:
+                            cfg_g = types.GenerateContentConfig(
+                                max_output_tokens=1536,
+                            )
 
                         # [VOICE_SPEEDUP_v0.96j] Stream Gemini tokens via generate_content_stream when on_text_chunk is set
                         # so sentence 1 can start TTS synthesis immediately while sentences 2-3 finish generating.
@@ -1352,7 +1366,7 @@ class VoiceCompanion:
                 oai_models.append(tier_oai)
             if cfg_oai and cfg_oai not in oai_models:
                 oai_models.append(cfg_oai)
-            for fb_oai in ("gpt-6-luna", "gpt-5-mini", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-5.4", "gpt-4o-mini"):
+            for fb_oai in ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5-mini", "gpt-6.1-terra", "gpt-5.4", "gpt-4o-mini"):
                 if fb_oai not in oai_models:
                     oai_models.append(fb_oai)
             oai_models_t = tuple(dict.fromkeys(m for m in oai_models if m))
@@ -2430,7 +2444,7 @@ class VoiceCompanion:
                 f"{recent_skip_block}"
                 f"USER JUST SAID: {utterance}\n\n"
                 "SPOKEN STYLE RULES:\n"
-                "- Reply in plain, warm, natural conversational sentences (1-3 spoken sentences; contractions natural).\n"
+                "- Match the user's conversational depth naturally — keep quick checks snappy (1-3 sentences), and when the user wants a real discussion, explanation, or banter, speak freely in a warm, natural multi-sentence flow without sounding clipped or stunted.\n"
                 "- React to the user's last point or joke FIRST. When they share an idea, effort, win, or frustration, briefly reflect what you heard with genuine warmth or encouragement (never fake buttery flattery), then answer or build on it naturally.\n"
                 "- Avoid cold clinical phrasing and canned customer-service fluff (no 'great question', no over-apologizing, no scripted sign-offs); ask at most one natural follow-up only when it genuinely moves the conversation forward.\n"
                 "- Tool requests are silent, standalone responses using the on-demand directory above. "
@@ -2569,10 +2583,26 @@ class VoiceCompanion:
                 ):
                     return "Multiple or nested requests were rejected. Emit one standalone tool call."
                 if _kind == "WEB_SEARCH":
-                    if not re.fullmatch(r'\[WEB_SEARCH\s+query="[^"]*"\s*\]', _request, re.I):
+                    _ws_m = re.fullmatch(
+                        r"""\[\s*WEB_SEARCH\s+query\s*=\s*(?:"((?:\\.|[^"])*)"|'((?:\\.|[^'])*)')\s*\]""",
+                        _request,
+                        re.I | re.S,
+                    )
+                    if _ws_m:
+                        _ws_q = (
+                            _ws_m.group(1) if _ws_m.group(1) is not None else (_ws_m.group(2) or "")
+                        ).replace('\\"', '"').replace("\\'", "'").strip()
+                    else:
+                        _ws_m_loose = re.fullmatch(
+                            r"""\[\s*WEB_SEARCH\s+query\s*=\s*(['"])(.*)\1\s*\]""",
+                            _request,
+                            re.I | re.S,
+                        )
+                        _ws_q = (_ws_m_loose.group(2) if _ws_m_loose else _voice_attr(_request, "query")).strip()
+                    if not _ws_q:
                         return "Invalid web search request. Supply one quoted query."
                     _voice_tool_notes.append("Web search requested.")
-                    return _voice_web_search(_voice_attr(_request, "query"))
+                    return _voice_web_search(_ws_q)
                 if _kind == "TOOL":
                     from idle_service import execute_all_code_tools_in_text
                     _result = execute_all_code_tools_in_text(_request, readonly_only=True)
@@ -2869,9 +2899,10 @@ class VoiceCompanion:
             f"{recent_skip_block}"
             f"USER JUST SAID: {utterance}\n\n"
             "Respond ONLY with a single valid JSON object matching this exact schema:\n"
-            '{"action": "chat|delegate|steer|status", "spoken_reply": "...", "delegated_task": "...", "steer_note": "...", "save_memory": null, "set_agent_name": null, "set_voice_sensitivity": null, "add_ignored_noise": null, "always_include_word": null}\n\n'
+            '{"action": "chat|delegate|steer|status", "spoken_reply": "...", "web_search": null, "delegated_task": "...", "steer_note": "...", "save_memory": null, "set_agent_name": null, "set_voice_sensitivity": null, "add_ignored_noise": null, "always_include_word": null}\n\n'
             "ROUTING RULES:\n"
             f"{mem_json_rule}"
+            "- Live Web Search: Whenever the user asks for current events, live facts, prices, news, releases, or asks to search the web, set `\"action\": \"chat\"` and `\"web_search\": \"<concise query>\"` so you can answer directly grounded in live web results.\n"
             + (
                 "- Live Source Code Inspection (`{ } Code` is ON): Matched Fairybread Python source implementation bodies and symbol maps are included above (NOT just headers). If the user is asking you to look at, explain, or talk through the code, answer directly right now using `action=\"chat\"` based on the real code above! Only use `action=\"delegate\"` if they want a full multi-AI audit or code edits/patches.\n"
                 if code_ctx
@@ -2881,13 +2912,13 @@ class VoiceCompanion:
             + f"- Custom AI Name: If the user gives you (or another AI) a name to go by (e.g. 'call yourself Ash' or 'your name is Max'), set optional "
             f'`"set_agent_name": {{"provider": "{eff_prov or "auto"}", "name": "NewName"}}` in the JSON (keeping `action="chat"`) and adopt it naturally in `spoken_reply`.\n'
             + _voice_sound_rule_active
-            + "1. 'chat': Casual talk, debate, roleplay, follow-up banter, quick questions, memory recalls/saves, brainstorming, or simple explanations you can answer directly right now (even if the background crew is BUSY).\n"
-            "2. 'delegate': Complex or heavy work suited to Fairybread's multi-AI team — generating/drawing images, editing/debugging/patching code, deep research, multi-AI comparisons, reading files/emails. "
+            + "1. 'chat': Casual talk, debate, roleplay, follow-up banter, quick questions, live web lookups (via `web_search`), memory recalls/saves, brainstorming, or explanations you can answer directly right now (even if the background crew is BUSY).\n"
+            "2. 'delegate': Complex or heavy work suited to Fairybread's multi-AI team — generating/drawing images, editing/debugging/patching code, deep multi-report research, multi-AI comparisons, reading files/emails. "
             "Put a clean self-contained prompt in 'delegated_task', and in 'spoken_reply' give a warm 1-2 sentence handoff letting them know the team started in the background (or queued it if already busy) and they can keep talking with you.\n"
             "3. 'steer': ONLY when BACKGROUND CREW STATUS is BUSY and the user is adjusting, redirecting, or adding constraints to the currently running background task. Put the instruction in 'steer_note' and confirm warmly in 'spoken_reply'.\n"
             "4. 'status': ONLY when BACKGROUND CREW STATUS is BUSY and the user asks how the background work is going. Summarize the live phase naturally in 'spoken_reply'.\n"
             "SPOKEN STYLE RULES:\n"
-            "- Keep 'spoken_reply' to 1-3 warm, natural conversational sentences (everyday phrasing, contractions natural).\n"
+            "- Match the user's conversational depth naturally — keep quick checks snappy (1-3 sentences), and when the user wants a real discussion, explanation, or banter, speak freely in a warm, natural multi-sentence flow without sounding clipped or stunted.\n"
             "- Engage directly with the active subject, reflect what the user shared with brief genuine encouragement or validation when warranted (never fake buttery flattery), and follow jokes or tangents naturally — never robotic or clinical.\n"
             "- ZERO markdown, ZERO asterisks, ZERO bullet lists, ZERO URLs, ZERO code blocks, and ZERO [bracket tags] in 'spoken_reply'."
         )
@@ -3008,6 +3039,48 @@ class VoiceCompanion:
         action = str(obj.get("action") or "chat").strip().lower()
         if action not in {"chat", "delegate", "steer", "status"}:
             action = "chat"
+        raw_ws_query = obj.get("web_search")
+        ws_query_str = raw_ws_query.strip() if isinstance(raw_ws_query, str) else ""
+        if ws_query_str:
+            action = "chat"
+            try:
+                import search_service as _fc_search_service
+                _fc_ws_res = _fc_search_service.run_multi_tier_search(ws_query_str, depth="light")
+                _fc_ws_summary = str(getattr(_fc_ws_res, "shared_summary", _fc_ws_res) or "No live web results found.")
+            except Exception as _fc_ws_exc:
+                _fc_ws_summary = f"Web search error: {_fc_ws_exc}"
+            _fc_ws_prompt = (
+                f"USER JUST SAID: {utterance}\n"
+                f"WEB SEARCH QUERY: {ws_query_str}\n"
+                f"LIVE WEB SEARCH RESULTS:\n{_fc_ws_summary[:3600]}\n\n"
+                "Answer the user directly in natural spoken conversation grounded in the live web search results above. "
+                "Match the user's conversational depth naturally — keep quick checks snappy (1-3 sentences), and when the user wants a real discussion, explanation, or banter, speak freely in a warm, natural multi-sentence flow without sounding clipped or stunted. "
+                "Plain spoken reply ONLY: ZERO JSON, ZERO markdown, ZERO asterisks, ZERO bullet lists, ZERO URLs, and ZERO [bracket tags]."
+            )
+            try:
+                _ws_out, _ws_p, _ws_m, _, _, _ = self._invoke_fast_llm_detailed(
+                    _fc_ws_prompt,
+                    talk_only=False,
+                    preferred_provider=(pname if pname and pname != "fallback" else preferred_provider),
+                    fallback_provider=fallback_provider,
+                    model_override=(m_used or model_override),
+                    system_prompt=system_prompt,
+                    history_messages=structured_hist,
+                    low_latency=False,
+                    question=utterance,
+                    recent_topic_text=topic_lock,
+                )
+                _ws_json = _extract_json_obj(_ws_out)
+                if isinstance(_ws_json, dict) and str(_ws_json.get("spoken_reply") or "").strip():
+                    obj["spoken_reply"] = str(_ws_json["spoken_reply"]).strip()
+                elif (_ws_out or "").strip():
+                    obj["spoken_reply"] = _ws_out.strip()
+                if _ws_p and _ws_p != "fallback":
+                    pname = _ws_p
+                if _ws_m:
+                    m_used = _ws_m
+            except Exception:
+                pass
         raw_reply_field = str(obj.get("spoken_reply") or "")
         stripped_reply, tag_saves = parse_save_memory_tags(raw_reply_field, replace_with_badge=False)
         stripped_reply, reply_name_tags = parse_set_agent_name_tags(stripped_reply)

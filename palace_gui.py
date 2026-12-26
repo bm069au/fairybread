@@ -24998,7 +24998,7 @@ class PalaceWindow(QMainWindow):
         parent_win = anchor_widget.window() if isinstance(anchor_widget, QWidget) else self
         dlg = QDialog(parent_win, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         dlg.setObjectName('aiModelControlPanelPopup')
-        dlg.setFixedWidth(365)
+        dlg.setFixedWidth(395)
         dlg.setStyleSheet(
             'QDialog#aiModelControlPanelPopup { background: #121723; color: #f0f6fc; '
             'border: 1.5px solid #4f46e5; border-radius: 12px; } '
@@ -25019,27 +25019,36 @@ class PalaceWindow(QMainWindow):
         hdr_lbl.setStyleSheet('font-size: 13px; font-weight: 800; color: #f8fafc;')
         outer.addWidget(hdr_lbl)
 
-        # Row of Provider Tabs
-        prov_row = QHBoxLayout()
-        prov_row.setSpacing(5)
+        # 2 Clean Rows of Provider Tabs (including Anthropic)
+        prov_grid_box = QVBoxLayout()
+        prov_grid_box.setSpacing(5)
         prov_btns: dict[str, QPushButton] = {}
         avail_provs: list[str] = []
-        for pk in ('gemini', 'openai', 'deepseek', 'mistral', 'groq', 'qwen', 'cohere', 'xai', 'cerebras'):
+        for pk in ('gemini', 'openai', 'anthropic', 'deepseek', 'mistral', 'groq', 'qwen', 'cohere', 'xai', 'cerebras'):
             has_k = False
             try:
                 has_k = bool((cred.get_api_key(pk) or '').strip()) or (self.provider_states.get(pk) is True)
             except Exception:
                 has_k = (self.provider_states.get(pk) is True)
-            if has_k or pk in {'gemini', 'openai', 'deepseek', 'mistral'}:
+            if has_k or pk in {'gemini', 'openai', 'anthropic', 'deepseek', 'mistral'} or pk == cur_p:
                 avail_provs.append(pk)
-        for pk in avail_provs[:6]:
-            short_dn = provider_display_name(pk, config_path=self.config_path).split('(')[0].split('/')[0].strip()
-            b = QPushButton(short_dn)
-            b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setFixedHeight(26)
-            prov_btns[pk] = b
-            prov_row.addWidget(b)
-        outer.addLayout(prov_row)
+        if len(avail_provs) > 5:
+            mid_idx = (len(avail_provs) + 1) // 2
+            prov_chunks = [avail_provs[:mid_idx], avail_provs[mid_idx:]]
+        else:
+            prov_chunks = [avail_provs]
+        for chunk in prov_chunks:
+            p_row = QHBoxLayout()
+            p_row.setSpacing(5)
+            for pk in chunk:
+                short_dn = provider_display_name(pk, config_path=self.config_path).split('(')[0].split('/')[0].strip()
+                b = QPushButton(short_dn)
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                b.setFixedHeight(26)
+                prov_btns[pk] = b
+                p_row.addWidget(b)
+            prov_grid_box.addLayout(p_row)
+        outer.addLayout(prov_grid_box)
 
         # 3 Explicit Tier Cards (Light & Fast / Intermediate / Heavy Deep Pro)
         tier_specs = [
@@ -25149,6 +25158,19 @@ class PalaceWindow(QMainWindow):
                 for tm in p_tiers.values():
                     if tm.get('model') and tm['model'] not in suggested:
                         suggested.insert(0, tm['model'])
+                p_now_cfg = p_cfgs.get(p_now) or {}
+                cfg_live_m = str(p_now_cfg.get('model') or '').strip()
+                if cfg_live_m and cfg_live_m not in suggested:
+                    suggested.insert(0, cfg_live_m)
+                for dyn_key in ('fetched_models', 'available_models'):
+                    dyn_list = p_now_cfg.get(dyn_key)
+                    if isinstance(dyn_list, (list, tuple)):
+                        for dm in dyn_list:
+                            dm_s = str(dm or '').strip()
+                            if dm_s and dm_s not in suggested:
+                                suggested.append(dm_s)
+                if m_now and m_now not in suggested:
+                    suggested.insert(0, m_now)
                 for sm in suggested:
                     ver_combo.addItem(f'{format_short_model_version(p_now, sm)}  ({sm})', sm)
                 idx_m = ver_combo.findData(m_now)
