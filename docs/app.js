@@ -21,6 +21,33 @@ const LEGACY_KEYS_TO_CLEAR = [
 
 const DEFAULT_NEWS = [
   {
+    id: 'news-v10-official',
+    title: 'Fairybread v1.0 Official Release: Automatic Verified Tool Builder, 1200-DPI Picture Studio, Offline Licensing & Full Desktop Polish',
+    tag: 'Official Release v1.0',
+    date: '2026-12-26',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Fairybread v1.0 is officially live for Windows 10 & 11 (64-bit):
+
+• Automatic Tool Search, Quarantine Testing & Verified Local Build: When a job needs a missing tool, Fairybread searches GitHub for real source-code implementations (never blindly running untrusted prebuilt binaries), builds and tests the candidate inside an isolated local quarantine sandbox, and registers it into an HMAC-verified local tool runtime so it can finish your assignment seamlessly.
+• 7 On-Demand Playbooks & Living Codebase Architecture Atlas: Keeps everyday prompts light with a 1-line directory of 7 built-in domain playbooks loaded only when needed, backed by a full AST Living Architecture Atlas, 2-AI mutual cross-review, single-AI exact-diff review, and Native Gate Architect self-healing.
+• Flagship Picture Studio (Create + Edit up to 1200 DPI) & Built-In #Fairybread Live Support Chat: Create new artwork or edit existing images up to print-ready 1200 DPI, and hop into the built-in TLS-encrypted #Fairybread IRC support channel anytime for live community help.
+• Modern Desktop Polish: Smooth sticky-bottom scrolling that never yanks your view while reading upward, remembered window size and screen position, date-aware timestamps, inline working status right below the active turn, invisible image-paste fallback prompts, and native Windows 11 notifications.
+• 14-Day Full Trial & 100% Offline Ed25519 Licensing: Try every v1.0 feature free for 14 days, backed by offline FB1- cryptographic license keys with zero subscriptions and zero phone-home DRM servers.`,
+  },
+  {
+    id: 'news-v0991-rc',
+    title: 'Fairybread v0.991 Release Candidate: Unsupervised Hot-Reboot Continuation, Token Deduplication, Custom AI Names & Claude 5.6',
+    tag: 'Release v0.991',
+    date: '2026-12-25',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Christmas Day pre-1.0 Release Candidate milestones leading into v1.0:
+
+• Unsupervised Multi-Step Hot-Reboot Continuation: Long multi-stage engineering and self-patching runs now save state cleanly across detached Windows hot-reboots and resume the next step automatically on startup.
+• Lossless Token-Saving Deduplication: Eliminates repeated profile blocks and duplicate source-code lines across multi-turn context so your API budget goes toward real reasoning instead of redundant tokens.
+• Custom Personal Names for Your AIs & Direct Anthropic Claude 5.6: Give individual AIs their own personal names (like Ash or Max) across chat, team rounds, and voice, alongside direct Bring-Your-Own-Key support for Claude Sonnet 5.6, Opus 5.6, and Haiku 5.5.
+• Picture Studio Create + Edit Modes & #Fairybread Live Chat Preview: Introduces dedicated Create and Edit workflows up to 1200 DPI alongside the built-in TLS #Fairybread live community chat client.`,
+  },
+  {
     id: 'news-v098c-preview',
     title: 'Fairybread v0.98c (Preview): 4-Layer Durable Job Recovery, 3D Website, Licensing & Auto-Loaded Tool Registry',
     tag: 'Preview v0.98c',
@@ -1088,11 +1115,11 @@ async function autoUpdateLatestRelease() {
     document.querySelectorAll('.dynamic-download-btn').forEach((btn) => {
       btn.href = downloadUrl;
       if (btn.id === 'heroDownloadBtn') {
-        btn.textContent = 'Download v0.98b ↓';
+        btn.textContent = `Download ${cleanTag} ↓`;
       } else if (btn.classList.contains('btn-download-sm')) {
         btn.textContent = `Download ${cleanTag}`;
       } else if (btn.classList.contains('btn-tier')) {
-        btn.textContent = `⬇ Download Free Beta ${cleanTag}`;
+        btn.textContent = `⬇ Download ${cleanTag} (14-Day Trial)`;
       } else {
         btn.textContent = `⬇ Download Fairybread ${cleanTag}`;
       }
