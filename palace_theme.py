@@ -1362,6 +1362,164 @@ def _md_cache_put(
         else:
             _MARKDOWN_HTML_DEPS.pop(key, None)
         _MARKDOWN_HTML_CACHE.move_to_end(key)
+
+_PYGMENTS_FORMATTER_CACHE: dict[bool, Any] = {}
+_PYGMENTS_LANG_ALIASES: dict[str, str] = {
+    "c++": "cpp",
+    "c#": "csharp",
+    "cs": "csharp",
+    "fs": "fsharp",
+    "py": "python",
+    "js": "javascript",
+    "mjs": "javascript",
+    "cjs": "javascript",
+    "ts": "typescript",
+    "sh": "bash",
+    "shell": "bash",
+    "zsh": "bash",
+    "ps1": "powershell",
+    "yml": "yaml",
+    "md": "markdown",
+    "iss": "ini",
+}
+
+_FILE_CHIP_EXTENSIONS: tuple[str, ...] = (
+    ".py", ".pyi", ".pyw", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx",
+    ".html", ".htm", ".css", ".scss", ".less", ".json", ".jsonl",
+    ".md", ".markdown", ".rst", ".txt", ".iss", ".yml", ".yaml",
+    ".toml", ".ini", ".cfg", ".conf", ".sql", ".sqlite", ".db",
+    ".sh", ".bash", ".zsh", ".ps1", ".psm1", ".bat", ".cmd",
+    ".exe", ".msi", ".msix", ".dll", ".so", ".dylib",
+    ".fblicense", ".fbskin", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".ico",
+    ".xml", ".csv", ".lock", ".env", ".gitignore",
+    ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".go", ".rs", ".rb", ".php", ".java", ".kt", ".swift",
+)
+_NON_FILEPATH_CHARS_RE = re.compile(r'[\s()\[\]{}<>="\'?*|^$;,]')
+
+def _is_file_chip_span(raw_span: str) -> bool:
+    s = (raw_span or "").strip()
+    if not s or _NON_FILEPATH_CHARS_RE.search(s):
+        return False
+    lower = s.lower()
+    if lower.startswith(("http://", "https://", "mailto:")):
+        return False
+    base = re.sub(r"(?::\d+){1,2}$", "", lower)
+    if base in (".env", ".gitignore", ".fblicense", ".fbskin"):
+        return True
+    for ext in _FILE_CHIP_EXTENSIONS:
+        if base.endswith(ext) and len(base) > len(ext) and not base.endswith(".." + ext):
+            return True
+    if "/" in s:
+        if s != "/" and not re.fullmatch(r"\d+/\d+", s):
+            return True
+    if "\\" in s:
+        if s.startswith("\\\\") or (not s.startswith("\\") and len(s) >= 3):
+            return True
+    return False
+
+def _highlight_code_html(code_raw: str, lang: str, *, is_light: bool, fallback_fg: str) -> str:
+    cleaned = (code_raw or "").replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+    if not cleaned:
+        return ""
+    lang_norm = (lang or "").strip().lower()
+    if not lang_norm:
+        return html.escape(cleaned)
+    try:
+        from pygments import highlight as _pyg_highlight
+        from pygments.formatters import HtmlFormatter as _PygHtmlFormatter
+        from pygments.lexers import get_lexer_by_name as _pyg_get_lexer
+        from pygments.style import Style as _PygStyle
+        from pygments.token import (
+            Comment, Error, Generic, Keyword, Literal, Name, Number, Operator, Punctuation, String, Token,
+        )
+
+        lexer_name = _PYGMENTS_LANG_ALIASES.get(lang_norm, lang_norm)
+        lexer = _pyg_get_lexer(lexer_name, stripnl=False, ensurenl=False)
+
+        formatter = _PYGMENTS_FORMATTER_CACHE.get(is_light)
+        if formatter is None:
+            if is_light:
+                class _AntigravityLightStyle(_PygStyle):
+                    default_style = ""
+                    styles = {
+                        Token: "",
+                        Error: "",
+                        Comment: "italic #6e7781",
+                        Comment.Preproc: "#cf222e",
+                        Keyword: "#cf222e",
+                        Keyword.Constant: "#0550ae",
+                        Keyword.Type: "#953800",
+                        Operator: "#1f2328",
+                        Operator.Word: "#cf222e",
+                        Punctuation: "#1f2328",
+                        Name: "",
+                        Name.Builtin: "#953800",
+                        Name.Builtin.Pseudo: "#0550ae",
+                        Name.Function: "#8250df",
+                        Name.Function.Magic: "#8250df",
+                        Name.Class: "#953800",
+                        Name.Decorator: "#8250df",
+                        Name.Attribute: "#0550ae",
+                        Name.Tag: "#116329",
+                        Name.Constant: "#0550ae",
+                        Name.Exception: "#953800",
+                        String: "#0a3069",
+                        String.Doc: "italic #6e7781",
+                        String.Interpol: "#cf222e",
+                        String.Escape: "#0550ae",
+                        Number: "#0550ae",
+                        Literal: "#0550ae",
+                        Generic.Deleted: "#82071e",
+                        Generic.Inserted: "#116329",
+                        Generic.Heading: "bold #0550ae",
+                    }
+
+                style_cls = _AntigravityLightStyle
+            else:
+                class _AntigravityDarkStyle(_PygStyle):
+                    default_style = ""
+                    styles = {
+                        Token: "",
+                        Error: "",
+                        Comment: "italic #8b949e",
+                        Comment.Preproc: "#ff7b72",
+                        Keyword: "#ff7b72",
+                        Keyword.Constant: "#79c0ff",
+                        Keyword.Type: "#ffa657",
+                        Operator: "#d0d7de",
+                        Operator.Word: "#ff7b72",
+                        Punctuation: "#d0d7de",
+                        Name: "",
+                        Name.Builtin: "#ffa657",
+                        Name.Builtin.Pseudo: "#79c0ff",
+                        Name.Function: "#d2a8ff",
+                        Name.Function.Magic: "#d2a8ff",
+                        Name.Class: "#ffa657",
+                        Name.Decorator: "#ffa657",
+                        Name.Attribute: "#ffa657",
+                        Name.Tag: "#7ee787",
+                        Name.Constant: "#79c0ff",
+                        Name.Exception: "#ffa657",
+                        String: "#a5d6ff",
+                        String.Doc: "italic #8b949e",
+                        String.Interpol: "#ff7b72",
+                        String.Escape: "#79c0ff",
+                        Number: "#79c0ff",
+                        Literal: "#79c0ff",
+                        Generic.Deleted: "#ffa198",
+                        Generic.Inserted: "#7ee787",
+                        Generic.Heading: "bold #79c0ff",
+                    }
+
+                style_cls = _AntigravityDarkStyle
+
+            formatter = _PygHtmlFormatter(noclasses=True, nowrap=True, style=style_cls)
+            _PYGMENTS_FORMATTER_CACHE[is_light] = formatter
+
+        return _pyg_highlight(cleaned, lexer, formatter).rstrip("\r\n")
+    except Exception:
+        _ = fallback_fg
+        return html.escape(cleaned)
         while len(_MARKDOWN_HTML_CACHE) > _MARKDOWN_HTML_CACHE_MAX:
             evicted_key, _ = _MARKDOWN_HTML_CACHE.popitem(last=False)
             _MARKDOWN_HTML_DEPS.pop(evicted_key, None)
@@ -3945,7 +4103,7 @@ def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
     txt_inline_code = str(t_dict.get("chat_code_fg") or _dyn_acc["code_fg"])
     txt_link = str(t_dict.get("chat_link_fg") or _dyn_acc["link_fg"])
 
-    cache_key = f"{raw}\n@@THEME:{'L' if is_light else 'D'}:{bg_hex}"
+    cache_key = f"@@MDV2@@\n{raw}\n@@THEME:{'L' if is_light else 'D'}:{bg_hex}"
     has_snapshot_tag = "[PALACE_UI_SNAPSHOT" in raw
     if has_snapshot_tag:
         snap_gen_mtime = -1
@@ -4009,28 +4167,45 @@ def format_markdown_and_drawings(content: str, *, theme_id: str = "") -> str:
 
     # 2. Extract fenced code blocks ```lang ... ``` and inline backticks `...` BEFORE matching [GENERATE_IMAGE]
     # so backticked documentation examples never trigger image rendering!
+    code_surface_bg = "#f3f5f8" if is_light else "#121620"
+    file_chip_bg = "#ddf4ff" if is_light else "#13233a"
+    file_chip_fg = "#0969da" if is_light else "#79c0ff"
+    code_chip_bg = "#fff1e5" if is_light else "#271c14"
+    code_chip_fg = "#bc4c00" if is_light else "#ffa657"
+
     def _replace_code(match: re.Match) -> str:
         lang = (match.group(1) or "").strip()
-        code_txt = html.escape(match.group(2) or "")
+        code_txt = _highlight_code_html(
+            match.group(2) or "",
+            lang,
+            is_light=is_light,
+            fallback_fg=txt_code,
+        )
         lang_hdr = (
-            f'<div style="color:{txt_muted}; font-size:11px; font-family:\'Cascadia Mono\', Consolas, monospace; margin-bottom:4px;">{html.escape(lang)}</div>'
+            f'<div style="color:{txt_muted}; font-size:11px; font-family:\'Cascadia Mono\', Consolas, monospace; margin-bottom:6px;">{html.escape(lang)}</div>'
             if lang else ""
         )
         block = (
-            f'<table width="100%" cellspacing="0" cellpadding="10" style="margin:8px 0; background:{card_bg}; border:1px solid {card_border};">'
-            f'<tr><td style="font-family:\'Cascadia Mono\', Consolas, monospace; font-size:12.5px; color:{txt_code}; white-space:pre-wrap;">'
+            f'<table width="100%" cellspacing="0" cellpadding="12" style="margin:10px 0; background:{code_surface_bg}; border:none;">'
+            f'<tr><td style="font-family:\'Cascadia Mono\', Consolas, monospace; font-size:12.5px; color:{txt_code}; white-space:pre-wrap; border:none;">'
             f'{lang_hdr}{code_txt}</td></tr></table>'
         )
         idx = len(code_blocks)
         code_blocks.append(block)
         return f"@@PALACE_CODE_{idx}@@"
 
-    processed = re.sub(r"```([a-zA-Z0-9_-]*)\n(.*?)```", _replace_code, processed, flags=re.DOTALL)
+    processed = re.sub(r"```([a-zA-Z0-9_+#.-]*)[ \t]*\r?\n(.*?)```", _replace_code, processed, flags=re.DOTALL)
 
     def _replace_inline_code(match: re.Match) -> str:
+        raw_span = match.group(1)
+        if _is_file_chip_span(raw_span):
+            chip_bg, chip_fg = file_chip_bg, file_chip_fg
+        else:
+            chip_bg, chip_fg = code_chip_bg, code_chip_fg
         code_span = (
-            f'<span style="color:{txt_inline_code}; font-family:\'Cascadia Mono\', Consolas, monospace; '
-            f'font-size:13px;">{html.escape(match.group(1))}</span>'
+            f'<span style="background:{chip_bg}; color:{chip_fg}; padding:1px 5px; '
+            f'font-family:\'Cascadia Mono\', Consolas, monospace; font-size:12.5px;">'
+            f'{html.escape(raw_span)}</span>'
         )
         idx = len(inline_codes)
         inline_codes.append(code_span)
@@ -5658,10 +5833,11 @@ def _resolve_chat_box_chrome(t: dict[str, Any]) -> tuple[int, str]:
         chat_border_css = f"2px outset {border}"
     elif chat_bdr_style == "glow":
         chat_border_css = f"1.5px solid {send_bg}"
-    elif chat_bdr_style == "none":
-        chat_border_css = "none"
-    else:
+    elif chat_bdr_style in ("solid", "box"):
         chat_border_css = f"1px solid {border}"
+    else:
+        chat_border_css = "none"
+        chat_rad = 0
     return chat_rad, chat_border_css
 
 

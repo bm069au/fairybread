@@ -14996,6 +14996,44 @@ class PalaceWindow(QMainWindow):
         if callable(fn):
             fn()
 
+    def reset_window_geometry_to_default(self) -> None:
+        """Reset saved window geometry and center Fairybread (1120x740) on the primary screen."""
+        try:
+            geom_path = self._window_geometry_path()
+            if geom_path is not None:
+                Path(geom_path).unlink(missing_ok=True)
+        except Exception:
+            pass
+        self.setWindowState(Qt.WindowState.WindowNoState)
+        self.showNormal()
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            screens = QGuiApplication.screens()
+            screen = screens[0] if screens else None
+        target_w, target_h = 1120, 740
+        if screen is not None:
+            avail = screen.availableGeometry()
+            target_w = min(target_w, max(640, avail.width()))
+            target_h = min(target_h, max(480, avail.height()))
+            self.resize(target_w, target_h)
+            x = avail.left() + max(0, (avail.width() - target_w) // 2)
+            y = avail.top() + max(0, (avail.height() - target_h) // 2)
+            self.move(x, y)
+        else:
+            self.resize(target_w, target_h)
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        try:
+            self._sync_system_tray_visibility()
+        except Exception:
+            pass
+        try:
+            self._save_window_geometry()
+        except Exception:
+            pass
+        self.show_notice('✓ Window size and position reset to default (1120×740, centered).')
+
     def _ensure_system_tray(self):
         try:
             if hasattr(self, '_tray_icon') and self._tray_icon is not None:
@@ -15009,6 +15047,10 @@ class PalaceWindow(QMainWindow):
             expand_act.setToolTip('Bring the Fairybread desktop window back to the foreground')
             expand_act.triggered.connect(self.restore_from_tray)
             tray_menu.addAction(expand_act)
+            reset_win_act = QAction('↺ Reset Window Size & Position', tray_menu)
+            reset_win_act.setToolTip('Reset Fairybread to 1120×740 and center on the primary monitor')
+            reset_win_act.triggered.connect(self.reset_window_geometry_to_default)
+            tray_menu.addAction(reset_win_act)
             tray_menu.addSeparator()
             quit_act = QAction('✕ Exit Fairybread', tray_menu)
             quit_act.triggered.connect(self.exit_application)
@@ -15799,8 +15841,9 @@ class PalaceWindow(QMainWindow):
         box.setText('<b>Need to rescue your Fairybread interface or settings?</b>')
         box.setInformativeText(
             'Your encrypted API keys (Windows DPAPI) and Memory Palace conversations are ALWAYS kept 100% safe.\n\n'
+            '• Reset Window Size & Center: Resets window size to 1120×740 and centers it on your primary monitor.\n'
             '• Restore Default Theme Only: Resets only the color theme & background artwork to Midnight Dark.\n'
-            '• Restore All Default Settings (Full): Saves a backup snapshot of palace_config.json and resets all app settings to factory defaults.'
+            '• Restore All Default Settings (Full): Saves a backup snapshot of palace_config.json and resets all app settings & window geometry to factory defaults.'
         )
         box.setStyleSheet(
             'QMessageBox { background: #111318; color: #ffffff; font-size: 12.5px; } '
@@ -15808,12 +15851,15 @@ class PalaceWindow(QMainWindow):
             'QMessageBox QPushButton { background: #1f2937; color: #ffffff; border: 1px solid #60a5fa; border-radius: 5px; padding: 6px 12px; font-weight: 700; } '
             'QMessageBox QPushButton:hover { background: #2563eb; }'
         )
+        win_btn = box.addButton('🪟 Reset Window Size & Center', QMessageBox.ButtonRole.ActionRole)
         theme_btn = box.addButton('🎨 Restore Default Theme Only', QMessageBox.ButtonRole.AcceptRole)
         full_btn = box.addButton('↺ Restore All Default Settings (Full)', QMessageBox.ButtonRole.DestructiveRole)
         box.addButton('Cancel', QMessageBox.ButtonRole.RejectRole)
         box.exec()
         clicked = box.clickedButton()
-        if clicked == theme_btn:
+        if clicked == win_btn:
+            self.reset_window_geometry_to_default()
+        elif clicked == theme_btn:
             restore_default_theme_only(self.config_path)
             self.apply_theme('dark', render_chat=True)
             self._rebuild_theme_menu()
@@ -15823,6 +15869,7 @@ class PalaceWindow(QMainWindow):
             self.reload_providers_from_config()
             self.apply_theme('dark', render_chat=True)
             self._rebuild_theme_menu()
+            self.reset_window_geometry_to_default()
             bak_p = res.get('backup_path') or ''
             self.show_notice(f'✓ Restored all factory default settings (API keys & Memory kept). Backup: {bak_p}')
 
@@ -23159,16 +23206,48 @@ class PalaceWindow(QMainWindow):
                     y = data.get('y')
                     if isinstance(x, int) and isinstance(y, int):
                         self.move(x, y)
+            if self.windowState() & Qt.WindowState.WindowMinimized:
+                self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
             screens = QGuiApplication.screens() if QGuiApplication is not None else []
             if screens:
                 fg = self.frameGeometry()
-                if not any(s.availableGeometry().intersects(fg) for s in screens):
-                    avail = screens[0].availableGeometry()
-                    w = min(self.width(), avail.width())
-                    h = min(self.height(), avail.height())
-                    self.resize(max(860, w), max(600, h))
-                    self.move(avail.left() + max(0, (avail.width() - self.width()) // 2),
-                              avail.top() + max(0, (avail.height() - self.height()) // 2))
+                best_screen = None
+                best_area = 0
+                for s in screens:
+                    inter = s.availableGeometry().intersected(fg)
+                    if not inter.isEmpty():
+                        area = inter.width() * inter.height()
+                        if area > best_area:
+                            best_area = area
+                            best_screen = s
+                if best_screen is None:
+                    best_screen = QGuiApplication.primaryScreen() or screens[0]
+                avail = best_screen.availableGeometry()
+                frame_w = max(0, fg.width() - self.width())
+                frame_h = max(0, fg.height() - self.height())
+                max_client_w = max(0, avail.width() - frame_w) or max(1, avail.width())
+                max_client_h = max(0, avail.height() - frame_h) or max(1, avail.height())
+                cur_min_w = self.minimumWidth()
+                cur_min_h = self.minimumHeight()
+                new_min_w = min(cur_min_w, max_client_w)
+                new_min_h = min(cur_min_h, max_client_h)
+                if new_min_w != cur_min_w or new_min_h != cur_min_h:
+                    self.setMinimumSize(new_min_w, new_min_h)
+                clamped_w = max(new_min_w, min(self.width(), max_client_w))
+                clamped_h = max(new_min_h, min(self.height(), max_client_h))
+                if clamped_w != self.width() or clamped_h != self.height():
+                    self.resize(clamped_w, clamped_h)
+                fg = self.frameGeometry()
+                if best_area == 0:
+                    clamped_x = avail.left() + max(0, (avail.width() - fg.width()) // 2)
+                    clamped_y = avail.top() + max(0, (avail.height() - fg.height()) // 2)
+                else:
+                    max_x = avail.left() + max(0, avail.width() - fg.width())
+                    max_y = avail.top() + max(0, avail.height() - fg.height())
+                    clamped_x = max(avail.left(), min(fg.x(), max_x))
+                    clamped_y = max(avail.top(), min(fg.y(), max_y))
+                if clamped_x != fg.x() or clamped_y != fg.y():
+                    self.move(clamped_x, clamped_y)
             if bool(data.get('maximized', False)):
                 self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
         except Exception:
@@ -23179,6 +23258,8 @@ class PalaceWindow(QMainWindow):
             not getattr(self, '_window_geometry_restored', False)
             or getattr(self, 'demo', False)
             or os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
+            or self.isMinimized()
+            or self.isHidden()
         ):
             return
         try:
@@ -27915,6 +27996,8 @@ class PalaceWindow(QMainWindow):
                 target_sid=str(payload.get('session_id') or '').strip(),
                 title_query=str(payload.get('title') or '').strip(),
             )
+        elif cmd == 'RESET_WINDOW':
+            self.reset_window_geometry_to_default()
 
     def _render_single_chat_item(self, item: dict, *, theme_dict: dict | None = None) -> str:
         role = item['role']
@@ -28176,7 +28259,7 @@ class PalaceWindow(QMainWindow):
             mode_label = 'Peer deliberation' if has_peer else 'Individual AI responses'
             action_hint = 'Hide thinking' if is_open else f'{step_count} steps · Show thinking'
             delib_html = (
-                f'<div style="padding-bottom:6px; margin-bottom:8px; border-bottom:1px solid {div_col};">'
+                f'<div style="padding-bottom:6px; margin-bottom:8px;">'
                 f'<a href="toggle-peer:{item_idx}" style="color:{asst_mut_col}; text-decoration:none; font-size:12px; font-weight:500;">'
                 f'Worked across {len(active_contribs)} AIs · {mode_label} '
                 f'<span style="color:{asst_mut_col};">({action_hint})</span> {arrow}</a>'
@@ -28221,7 +28304,7 @@ class PalaceWindow(QMainWindow):
         ts_str = format_message_timestamp(item.get('timestamp'))
         ts_tag = f'&nbsp;&nbsp;<span style="color:{asst_mut_col}; font-size:11px;">· {ts_str}</span>' if ts_str else ''
         actions_row_html = (
-            f'<table width="100%" cellspacing="0" cellpadding="0" style="margin-top:10px; border-top:1px solid {div_col}; padding-top:6px;">'
+            f'<table width="100%" cellspacing="0" cellpadding="0" style="margin-top:10px; padding-top:6px;">'
             f'<tr>'
             f'<td align="left" style="vertical-align:middle;">{badges_html}{ts_tag}</td>'
             f'<td align="right" style="vertical-align:middle; margin-right:6px; color:{asst_mut_col}; font-size:11.5px;">'
@@ -34262,6 +34345,7 @@ def _trigger_zero_touch_autofallback(trigger: str, exc_type: str, exc_msg: str, 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Palace Windows interface')
     parser.add_argument('--demo', action='store_true', help='Local simulated responses in separate preview storage; no credentials or APIs.')
+    parser.add_argument('--reset-window', action='store_true', help='Reset saved window size and center Fairybread on the primary monitor.')
     parser.add_argument('--restore-default-theme', action='store_true', help='Reset UI theme and background artwork to factory Midnight Dark before launch.')
     parser.add_argument('--restore-default-settings', action='store_true', help='Reset all app settings to factory defaults (keeping API keys & Memory Palace) before launch.')
     parser.add_argument('--rescue-exit', action='store_true', help='Exit immediately after applying --restore-default-theme or --restore-default-settings (used by Setup.exe rescue mode).')
@@ -34319,10 +34403,12 @@ def main(argv=None):
         probe.connectToServer(server_name)
         if probe.waitForConnected(250):
             try:
+                if args.reset_window:
+                    probe.write((json.dumps({'cmd': 'RESET_WINDOW'}) + '\n').encode('utf-8'))
                 if cli_fbskin_path:
                     msg_b = (json.dumps({'cmd': 'INSTALL_SKIN', 'path': cli_fbskin_path}) + '\n').encode('utf-8')
                     probe.write(msg_b)
-                else:
+                elif not args.reset_window:
                     probe.write(b'ACTIVATE\n')
                 probe.flush()
                 probe.waitForBytesWritten(350)
@@ -34429,6 +34515,8 @@ def main(argv=None):
     except Exception:
         pass
     window.show()
+    if args.reset_window:
+        window.reset_window_geometry_to_default()
     if cli_fbskin_path:
         QTimer.singleShot(150, lambda p=cli_fbskin_path: window.install_and_activate_fbskin(p))
     if single_server is not None:
@@ -34450,7 +34538,7 @@ def main(argv=None):
                                 parsed_ipc = None
                             if not (
                                 isinstance(parsed_ipc, dict)
-                                and str(parsed_ipc.get('cmd') or '').strip().upper() in ('EXTERNAL_PROMPT', 'EXTERNAL_EXCHANGE', 'EXTERNAL_INSPECT_TAB')
+                                and str(parsed_ipc.get('cmd') or '').strip().upper() in ('EXTERNAL_PROMPT', 'EXTERNAL_EXCHANGE', 'EXTERNAL_INSPECT_TAB', 'RESET_WINDOW')
                             ):
                                 should_restore = True
                             window.handle_external_ipc_payload(line)
