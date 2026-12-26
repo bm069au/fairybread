@@ -2451,6 +2451,24 @@ class IdleSessionManager:
         self.status = new_status
         self.remaining_seconds = self.duration_minutes * 60 if new_status == "Ready" else 0
 
+    def post_operator_note(self, content: str) -> dict[str, Any] | None:
+        """Immediately append an owner/operator note to the RAM transcript without dropping it."""
+        from datetime import datetime
+
+        txt = str(content or "").strip()
+        if not txt:
+            return None
+        entry: dict[str, Any] = {
+            "speaker": "operator",
+            "content": txt,
+            "timestamp": datetime.now().isoformat(),
+            "delivered": False,
+        }
+        self.transcript.append(entry)
+        self.consecutive_agreement_rounds = 0
+        self.stop_reason = ""
+        return entry
+
     def check_budget_exceeded(self) -> str | None:
         if self.max_tokens_limit > 0 and self.tokens_used_this_session >= self.max_tokens_limit:
             return f"Token limit reached ({self.tokens_used_this_session:,} / {self.max_tokens_limit:,} tokens)"
@@ -2553,8 +2571,14 @@ class IdleSessionManager:
         submode = settings.get("idle_submode") or getattr(self, "idle_submode", "free_talk")
         if not IS_DEVELOPER_EDITION:
             submode = "free_talk"
-        allow_live = IS_DEVELOPER_EDITION and bool(settings.get("allow_live_self_modify", False))
-        share_code = IS_DEVELOPER_EDITION and bool(settings.get("share_source_code", False) or submode == "self_improve" or allow_live)
+        allow_live = (
+            IS_DEVELOPER_EDITION
+            and submode != "free_talk"
+            and bool(settings.get("allow_live_self_modify", False))
+        )
+        share_code = IS_DEVELOPER_EDITION and bool(
+            settings.get("share_source_code", False) or submode == "self_improve" or allow_live
+        )
         code_tools_line = (
             '- Inspect Fairybread source code & UI (Read-Only): [TOOL: list_source_files] | [TOOL: search_source_code query="..."] | [TOOL: read_source_file file="palace_gui.py" start=1 end=60] | [TOOL: inspect_palace_ui]\n'
             if share_code
@@ -2605,11 +2629,11 @@ class IdleSessionManager:
                 f"OWNER STANDING INSTRUCTION & CHARTER (FOLLOW THIS FIRST):\n{standing_instruction}\n\n"
                 f"SHARED EXPERIMENTAL MEMORY:\n{idle_notebook_block}\n\n"
                 f"RECENT LIVE CHAT (RAM-only):\n{convo_block}\n"
-                f"{topic_line}{loop_warning}{pending_review_block}\n"
+                f"{topic_line}{loop_warning}\n"
                 f"OPTIONAL TOOLS (only if you genuinely want to remember a note or message Brett):\n"
                 f'- Save a shared note: [IDLE_SAVE title="..."]...[/IDLE_SAVE]\n'
                 f'- Email Brett ({mail_rem}/{self.mailbox.max_per_window} left in 30m): [IDLE_MAIL subject="..."]...[/IDLE_MAIL]\n'
-                f"{code_tools_line}{live_patch_line}"
+                f"{code_tools_line}"
                 f"- Keep replies natural and conversational (< 300 words). Never echo polite agreement — if you have nothing net-new to add, reply ONLY with [PASS]."
             )
 

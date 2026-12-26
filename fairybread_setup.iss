@@ -419,7 +419,7 @@ begin
       False
     );
     MaintPage.Add('1. Update only (Recommended — update binaries cleanly, touch no keys/data/settings, and relaunch)');
-    MaintPage.Add('2. Rescue: Restore Default Theme Only (fix unreadable theme/layout back to Midnight Dark and launch)');
+    MaintPage.Add('2. Rescue: Restore Default Theme & Window Size (reset theme to Midnight Dark + default window size and launch)');
     MaintPage.Add('3. Rescue: Restore All Default Settings (Full settings reset — keeps API keys & Memory Palace intact)');
     MaintPage.Add('4. Reinstall clean copy (stop running app, clean program folder, and install fresh v{#AppDispVer})');
     MaintPage.Add('5. Install source code only (keep installed app intact and add/update packaged \Source code v{#AppDispVer}\)');
@@ -464,7 +464,7 @@ begin
       if MaintPage.SelectedValueIndex = 1 then
       begin
         RescueFlag := '--restore-default-theme';
-        RescueDesc := 'Restore Default Theme Only (Midnight Dark)';
+        RescueDesc := 'Restore Default Theme & Window Size (Midnight Dark + Centered Default Window)';
       end else
       begin
         RescueFlag := '--restore-default-settings';

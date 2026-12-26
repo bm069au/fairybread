@@ -14252,6 +14252,14 @@ class PalaceWindow(QMainWindow):
 
         idle_top.addStretch(1)
 
+        self.idle_mail_btn = QPushButton(' Agent Mail (0)')
+        self.idle_mail_btn.setIcon(mail_grey_qicon(False))
+        self.idle_mail_btn.setIconSize(QSize(15, 15))
+        self.idle_mail_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.idle_mail_btn.setToolTip('Open Experimental Mode Agent Mail inbox')
+        self.idle_mail_btn.clicked.connect(lambda: self._toggle_workspace_view('mail', checked=True))
+        idle_top.addWidget(self.idle_mail_btn)
+
         back_chat_from_idle_btn = QPushButton('← Normal Chat')
         back_chat_from_idle_btn.setToolTip('Switch back to Normal Mode chat')
         back_chat_from_idle_btn.clicked.connect(self._activate_normal_mode_from_menu)
@@ -14346,13 +14354,16 @@ class PalaceWindow(QMainWindow):
         self.idle_stop_btn.setEnabled(False)
         idle_actions.addWidget(self.idle_stop_btn)
 
-        self.idle_mail_btn = QPushButton(' Agent Mail (0)')
-        self.idle_mail_btn.setIcon(mail_grey_qicon(False))
-        self.idle_mail_btn.setIconSize(QSize(15, 15))
-        self.idle_mail_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.idle_mail_btn.setToolTip('Open Experimental Mode Agent Mail inbox')
-        self.idle_mail_btn.clicked.connect(lambda: self._toggle_workspace_view('mail', checked=True))
-        idle_actions.addWidget(self.idle_mail_btn)
+        for _row_lay in (idle_top, idle_actions):
+            for _idx in range(_row_lay.count()):
+                _item = _row_lay.itemAt(_idx)
+                _w = _item.widget() if _item is not None else None
+                if isinstance(_w, QPushButton):
+                    _existing_ss = _w.styleSheet().strip()
+                    if 'padding' not in _existing_ss:
+                        _w.setStyleSheet((_existing_ss + '; ' if _existing_ss else '') + 'padding: 4px 10px;')
+                    _w.ensurePolished()
+                    _w.setMinimumWidth(_w.sizeHint().width() + (10 if _w is self.idle_mail_btn else 4))
 
         idle_actions.addStretch(1)
         idle_lay.addLayout(idle_actions)
@@ -19076,9 +19087,8 @@ class PalaceWindow(QMainWindow):
             self.status_label.setTextFormat(Qt.TextFormat.RichText)
             self.status_label.setText(f'{format_ai_badge_html(name)} · Ready & active (circuit reset)')
             return
-        if self.worker is not None:
-            self._show_provider_badge_info(name)
-            return
+        # Running turns retain their provider snapshot. Update the selection
+        # immediately so the next round uses the newly selected roster.
         self._toggle_provider_quick(name, not cur_active)
 
     def _select_single_provider(
@@ -19182,6 +19192,8 @@ class PalaceWindow(QMainWindow):
         state_word = 'enabled' if enabled else 'paused for this discussion'
         self.status_label.setTextFormat(Qt.TextFormat.RichText)
         self.status_label.setText(f'{format_ai_badge_html(name)} · {state_word}')
+        if self.current_profile == 'Idle' or self.workspace_tabs.currentIndex() == 1:
+            self._refresh_idle_view()
 
     def _clear_sidebar_nav_checks(self):
         has_running_auto = bool(getattr(self, '_running_automation_ids', None))
@@ -21107,7 +21119,27 @@ class PalaceWindow(QMainWindow):
         if not self.idle_manager.is_idle_mode or self.idle_manager.status not in {'Active', 'Waiting', 'Paused'}:
             self.idle_manager.start_session()
             self.idle_timer.start()
-        self.run_idle_exchange_step(operator_message=txt)
+        if hasattr(self.idle_manager, 'post_operator_note'):
+            self.idle_manager.post_operator_note(txt)
+        else:
+            from datetime import datetime
+
+            self.idle_manager.transcript.append(
+                {
+                    'speaker': 'operator',
+                    'content': txt,
+                    'timestamp': datetime.now().isoformat(),
+                    'delivered': False,
+                }
+            )
+            self.idle_manager.consecutive_agreement_rounds = 0
+        self._refresh_idle_view()
+        if self.worker is not None:
+            self._pending_idle_owner_followup = True
+            self.show_notice('✓ Note posted to Experimental Council — next AI speaker will read it immediately.')
+            return
+        self._pending_idle_owner_followup = False
+        self.run_idle_exchange_step()
 
     def run_idle_exchange_step(self, operator_message: str = ''):
         if not isinstance(operator_message, str):
@@ -21192,6 +21224,17 @@ class PalaceWindow(QMainWindow):
             f'{self.idle_manager.saved_notes_this_session} notes saved · '
             f'{self.idle_manager.sent_emails_this_session} emails sent{stop_note}'
         )
+        if getattr(self, '_pending_idle_owner_followup', False):
+            self._pending_idle_owner_followup = False
+            if (
+                self.idle_manager.is_idle_mode
+                and self.idle_manager.status in {'Active', 'Waiting', 'Paused'}
+                and not self.idle_auto_timer.isActive()
+            ):
+                if self.worker is None:
+                    self.run_idle_exchange_step()
+                else:
+                    QTimer.singleShot(0, self.run_idle_exchange_step)
 
     def request_idle_operator_join(self):
         if self.worker is not None:
@@ -21324,9 +21367,9 @@ class PalaceWindow(QMainWindow):
                     ic = provider_icon(sp)
                     disp = provider_display_name(sp)
                     blocks.append(
-                        f'<div style="margin-top:8px; padding:10px 14px; background:#141820; border:1px solid #232834; border-radius:8px;">'
+                        f'<div style="margin-top:12px; padding:4px 2px;">'
                         f'<div style="color:{col}; font-size:12.5px; font-weight:700;">{ic} {html.escape(disp)} <span style="color:#6e7681; font-size:11px; font-weight:400;">({html.escape(sp)})</span></div>'
-                        f'<div style="color:#e6edf3; font-size:13px; margin-top:4px;">{txt}</div></div>'
+                        f'<div style="color:#e6edf3; font-size:13px; margin-top:4px; line-height:1.45;">{txt}</div></div>'
                     )
 
         self.idle_live_chat.setHtml(''.join(blocks))
@@ -34346,7 +34389,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='Palace Windows interface')
     parser.add_argument('--demo', action='store_true', help='Local simulated responses in separate preview storage; no credentials or APIs.')
     parser.add_argument('--reset-window', action='store_true', help='Reset saved window size and center Fairybread on the primary monitor.')
-    parser.add_argument('--restore-default-theme', action='store_true', help='Reset UI theme and background artwork to factory Midnight Dark before launch.')
+    parser.add_argument('--restore-default-theme', action='store_true', help='Reset UI theme and background artwork to factory Midnight Dark and restore default window size and position before launch.')
     parser.add_argument('--restore-default-settings', action='store_true', help='Reset all app settings to factory defaults (keeping API keys & Memory Palace) before launch.')
     parser.add_argument('--rescue-exit', action='store_true', help='Exit immediately after applying --restore-default-theme or --restore-default-settings (used by Setup.exe rescue mode).')
     args = parser.parse_args(argv)
@@ -34354,13 +34397,18 @@ def main(argv=None):
     if args.restore_default_settings:
         from palace_config import restore_default_settings
         restore_default_settings(CONFIG_PATH)
-        if args.rescue_exit:
-            return 0
     elif args.restore_default_theme:
         from palace_config import restore_default_theme_only
         restore_default_theme_only(CONFIG_PATH)
+
+    if args.restore_default_settings or args.restore_default_theme:
+        # Both Setup rescue modes must discard stale/off-screen geometry,
+        # including when Setup requests an immediate exit before relaunch.
+        geometry_path = get_palace_data_root(CONFIG_PATH) / 'window_geometry.json'
+        geometry_path.unlink(missing_ok=True)
         if args.rescue_exit:
             return 0
+        args.reset_window = True
     if sys.platform == 'win32':
         _register_windows_aumid()
     app = QApplication(sys.argv[:1])
