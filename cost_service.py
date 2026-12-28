@@ -54,7 +54,15 @@ MODEL_TOKEN_RATES_PER_1M: dict[str, tuple[float, float]] = {
     "gpt-5": (1.25, 10.00),
     "gpt-4o-mini": (0.15, 0.60),
     "gpt-4o": (2.50, 10.00),
+    "claude-opus-5-6": (15.00, 75.00),
+    "claude-sonnet-5-6": (3.00, 15.00),
     "claude-sonnet-5.5": (3.00, 15.00),
+    "grok-4.7": (3.00, 15.00),
+    "grok-4.6": (2.00, 10.00),
+    "grok-4.5": (1.50, 7.50),
+    "grok-4.3": (0.40, 2.00),
+    "grok-4.20": (0.20, 1.00),
+    "grok-voice-3.0": (2.00, 10.00),
     "deepseek-v4-pro": (0.66, 1.98),
     "deepseek-flash": (0.15, 0.60),
     "deepseek-reasoner": (0.55, 2.19),
@@ -75,6 +83,12 @@ MODEL_TOKEN_RATES_PER_1M: dict[str, tuple[float, float]] = {
 
 # Approximate per-minute audio & per-render image rates (USD)
 TTS_COST_PER_MINUTE_USD: dict[str, float] = {
+    "xai:grok-voice-3.0-session": 0.080,
+    "xai:grok-voice-3.0": 0.080,
+    "xai:ara": 0.080,
+    "xai:eve": 0.080,
+    "xai:rex": 0.080,
+    "xai:sal": 0.080,
     "openai:gpt-realtime-2.1-mini": 0.028,
     "openai:gpt-realtime-2.1": 0.080,
     "openai:gpt-audio-1.5": 0.040,
@@ -107,6 +121,8 @@ TTS_COST_PER_1K_CHARS_USD: dict[str, float] = {
 }
 
 STT_COST_PER_MINUTE_USD: dict[str, float] = {
+    "xai:grok-voice-3.0-session": 0.080,
+    "xai:grok-voice-3.0": 0.080,
     "groq:whisper-large-v3-turbo": 0.00067,
     "deepseek:asr": 0.00097,
     "openai:whisper-1": 0.006,
@@ -317,6 +333,8 @@ def estimate_tts_cost_usd(engine: str, duration_sec: float = 0.0, *, char_count:
             rate_per_min = 0.012
         elif eng_low.startswith("openai:"):
             rate_per_min = 0.015
+        elif eng_low.startswith("xai:") or eng_low.startswith("grok:"):
+            rate_per_min = 0.080
     eff_dur = dur if dur > 0.0 else (chars / 15.0)
     return (eff_dur / 60.0) * rate_per_min
 

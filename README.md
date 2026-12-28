@@ -1,8 +1,8 @@
-# Fairybread v1.0 — Multi-AI Desktop Workstation, 100% Local Shared Memory & Offline Ed25519 Licensing
+# Fairybread v1.0.0.a — Multi-AI Desktop Workstation, 100% Local Shared Memory & Offline Ed25519 Licensing
 
 **Created by Brett Martin Moore (`bm069au@gmail.com`)**
 
-👉 **Download the Windows x64 Installer (Latest — v1.0 Unified Release):** [**Fairybread_v1.0_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
+👉 **Download the Windows x64 Installer (Latest — v1.0.0.a Unified Release):** [**Fairybread_v1.0.0.a_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
 👉 **Website & Release Notes:** [**fairybread.me**](https://fairybread.me) · [**Releases**](https://github.com/bm069au/fairybread/releases)  
 👉 **Live IRC Support Channel:** [**`#Fairybread` on Rizon IRC**](https://qchat.rizon.net/?channels=Fairybread) (`irc.rizon.net:+6697` · channel `#Fairybread`)  
 👉 **Full Operating & Drawing Instructions:** See [USER_GUIDE.md](USER_GUIDE.md) (or press **`F1`** / **`Help → Fairybread Help & Guide…`** inside the app).
@@ -42,7 +42,13 @@ Fairybread is **proprietary source-available software** (you can inspect the Pyt
 
 ---
 
-## What's New & Technical Highlights (`v1.0` Unified Release)
+## What's New & Technical Highlights (`v1.0.0.a` Unified Release)
+
+- **`v1.0.0.a` — Direct 1-Step xAI Grok Voice 3.0 Realtime + Native C++ WASAPI Echo Filter, Natural Human Prosody Across 11 Speech Engines, Agentic Peer-AI Voice Handoff & Always-Active Tool Card:**
+  - **Direct 1-Step Grok Voice 3.0 Realtime (`wss://api.x.ai/v1/realtime`):** Full-duplex 24 kHz speech-to-speech (`Nova` / `Ara` companion default) paired with a compiled native C++ WASAPI Loopback + Residual Echo Barge-In Filter (`fairybread_audio_aec.dll`) for instant mid-sentence interruption and `"Stop"` reflex with zero speaker-bleed self-cutoff and zero chunk-stretching crackle.
+  - **Natural Human Prosody & 11-Engine Vocal Tag Translator:** Select **Natural Human Range** (default), **Subtle / Calm**, or **Off / Neutral** delivery. Fairybread translates expressive vocal cues (`[sigh]`, `[laugh]`, `[chuckle]`, `[pause]`, `[whisper]`) into each speech engine's native syntax (xAI Grok Voice, Cartesia Sonic-3, ElevenLabs, OpenAI `gpt-4o-mini-tts`, Gemini Neural, Deepgram Flux, Mistral Voxtral, Groq Orpheus, DeepSeek, OpenRouter Audio, and offline Windows SAPI 5) so no engine ever speaks raw bracket tags aloud.
+  - **Agentic Peer-AI Voice Handoff & Live Settings Self-Editing:** During live voice chat, ask Nova/Grok to hand off coding or research tasks to Claude 5.6, OpenAI, Gemini, or DeepSeek with full `[FILE_WRITE]`, `[RUN_CMD]`, and `[TOOL: ...]` execution (`🤝 Peer Handoff` cards), paste links/screenshots (`Ctrl+V` / `↑`) directly into active voice sessions, edit voice sensitivity/speed live by voice, and track exact `$0.08/min` Realtime Voice spend live.
+  - **Always-Active Tool Card, SPA/YouTube Web Fetch & Start Menu Disaster Recovery:** Every AI receives the full live tool card + quarantined Python/C++ (`cl.exe` / `g++`) auto-tool builder up front, `web_fetch` extracts JS-rendered SPAs and YouTube pages via metadata + headless Edge/Chrome fallback, and the installer adds dedicated Windows Start Menu rescue shortcuts (`Reset Window Size`, `Safe Mode Theme`, `Disaster Recovery Settings`) alongside persistent `1480×908` default window geometry.
 
 - **`v0.99` Pre-1.0 Release Candidate — Unsupervised Post-Reboot Continuation, Built-In Playbooks, Token Deduplication, Verified Tool Runtime & Decluttered Chat UI:**
   - Unifies post-reboot continuation across Single-AI and Multi-AI Squad modes, adds 2-AI Squad Mutual Cross-Review and Single-AI exact-diff review, and upgrades direct Anthropic integration to live **Claude 5.6** models with `x-api-key` model discovery.

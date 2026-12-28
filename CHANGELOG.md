@@ -5,6 +5,31 @@ Download official signed builds from **[GitHub Releases](https://github.com/bm06
 
 ---
 
+## [v1.0.0.a] — 2026-12-28 (4-Part `v1.0.0.x` Series — Direct Grok Voice 3.0 Realtime, Natural Prosody & Full Agentic Voice Handoff)
+### Added
+- **Direct 1-Step xAI Grok Voice 3.0 Realtime (`wss://api.x.ai/v1/realtime`) + Native C++ WASAPI Echo Cancellation (`xai_realtime_voice.py`, `audio_aec_native/fairybread_audio_aec.cpp`, `fairybread_audio_aec.dll`, `palace_gui.py`)**:
+  - Dedicated 1-step full-duplex WebSocket speech-to-speech engine (`grok-voice-3.0`) with raw 24 kHz PCM hardware playback (`MAX_INFLIGHT = 16` / `1.36s` zero-underrun buffer headroom), native `session.audio.output.speed` control (`xai_speech_speed = 1.0x`), default **`Nova`** (`Ara`) companion identity, and instant spoken `"Stop"` / `"Hold on"` / `"Wait"` reflex (`is_spoken_stop_command()`).
+  - Bundled native C++ WASAPI Loopback + Residual Echo Barge-In Filter (`fairybread_audio_aec.dll`) comparing post-OS-AEC `mic_pct` (`75–4800 Hz` voiced/sibilant band) against `residual_bleed_ema` with a `90ms` confirmation gate and `260ms` pre-roll so you can interrupt mid-sentence without speaker bleed self-triggering.
+- **Natural Human Prosody & 11-Engine Vocal Tag Translator (`voice_service.py`, `voice_companion.py`, `xai_realtime_voice.py`, `palace_gui.py`)**:
+  - Added 3 selectable **Delivery & Prosody** modes (**Natural Human Range** default, **Subtle / Calm**, and **Off / Neutral**) in both `Settings → Audio & Microphone` and the quick `🔊 Engine ▾ → 🎭 Delivery & Prosody` menu, grounded in natural breathing rhythm, anti-breathiness guardrails, and genuine conversational wit.
+  - Built `translate_expressive_cues_for_engine()` and `strip_expressive_vocal_tags()` across all 11 speech paths — passing native vocal cues (`[sigh]`, `[laugh]`, `[chuckle]`, `[pause]`, `[whisper]`, `[inhale]`) directly to xAI Grok Voice & REST TTS, translating to Cartesia Sonic-3 `[laughter]`/`[sigh]`, converting to clean punctuation/ellipses for ElevenLabs, OpenAI `gpt-4o-mini-tts`, Gemini Neural, Mistral Voxtral & Deepgram Flux, and stripping tags cleanly for Groq Orpheus, DeepSeek & Windows SAPI 5 so no engine ever reads `[sigh]` aloud literally.
+- **Full Agentic Peer-AI Voice Handoff, Live Voice Settings Self-Editing & Chat-to-Voice Bridge (`xai_realtime_voice.py`, `palace_gui.py`)**:
+  - Added `ask_other_fairybread_ais` routed through Fairybread's full `PalaceOrchestrator` so Nova/Grok can hand off coding, research, or second-opinion tasks mid-conversation to Claude 5.6, OpenAI, Gemini, or DeepSeek with full `[FILE_WRITE]`, `[RUN_CMD]`, and `[TOOL: ...]` execution and an inline `🤝 Peer Handoff` chat card.
+  - Added `get_fairybread_settings`, `update_fairybread_voice_and_settings`, and `inspect_fairybread_architecture` so voice agents can inspect and adjust sensitivity, speed, voice character, and settings live on request, plus seamless `Ctrl+V` link/image/text paste and submit-arrow (`↑`) injection into active Realtime Voice sessions.
+- **Always-Active Full Tool Card, JS/SPA & YouTube Web Fetch, and Python + Native C++/MinGW/MSVC Auto-Tool Builder (`orchestrator.py`, `tool_registry.py`, `builtin_playbooks.py`)**:
+  - Every live turn across every AI (Claude, Grok, Gemini, OpenAI, DeepSeek, Ollama) now receives the full live `ToolRegistry` card and quarantined GitHub/local Python + native C++ (`cl.exe` / `g++`) tool-builder awareness up front.
+  - Upgraded `web_fetch` with Chromium headers, `1.5 MB` read window, OpenGraph/JSON-LD/`ytInitialData` extraction, and headless Edge/Chrome `--dump-dom` fallback for JavaScript-rendered pages and YouTube channels.
+- **4-Part `v1.0.0.a` (`1.0.0.1`) Version Convention & Start Menu Disaster-Recovery Shortcuts (`palace_config.py`, `palace_release_sync.py`, `fairybread_setup.iss`)**:
+  - Adopted 4-part `1.0.0.a` (`Windows/MSIX 1.0.0.1`) versioning for granular release headroom and added dedicated Windows Start Menu rescue shortcuts (`--reset-window`, `--restore-default-theme`, `--restore-default-settings`) that recover UI geometry or settings while keeping DPAPI API keys and Memory Palace untouched.
+
+### Fixed
+- **Live `$0.08/min` Realtime Voice Spend Ticker & Clean 3D Avatar Stage Pills (`cost_service.py`, `palace_config.py`, `xai_realtime_voice.py`, `palace_gui.py`)**:
+  - Added exact `$0.08/min` (`xai:grok-voice-3.0`) active session metering every 2 seconds without double-counting `output_audio_seconds`, added `grok-4.7`/`4.6`/`4.5`/`4.3` and `claude-sonnet-5-6`/`claude-opus-5-6` pricing tables, and cleaned up duplicate 3D Voice Avatar Stage header pills (`🧠 𝕏 Grok · Voice 3.0 Realtime ▾` & `🔊 Nova (Ara) · Warm & Inquisitive`).
+- **Spacious `1480×908` Default Window Geometry, `WM_CLOSE` Save & User-Folder Atlas Guard (`palace_gui.py`, `workspace_tools.py`)**:
+  - Expanded default first-launch geometry to `1480×908` (clamped cleanly to screen work area), saved maximized/normal geometry reliably across titlebar close, `File → Quit`, tray exit, and hot-reboots, and blocked `ARCHITECTURE_MAP.md` generation inside non-repo user folders (`Desktop`, `Documents`, `Downloads`).
+
+---
+
 ## [v1.0] — 2026-12-26 (Official Version 1.0 Release)
 ### Added
 - **Official `v1.0` Offline Ed25519 Licensing & 14-Day Full Evaluation Trial (`license_service.py`, `palace_gui.py`, `test_license_service.py`)**:

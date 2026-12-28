@@ -110,8 +110,24 @@ def _extract_tool_call_fields(match: re.Match, *, default_span: int = 220) -> tu
     raw_attrs_str = (match.group("attrs") or "").strip()
     attrs = _parse_idle_tag_attrs(raw_attrs_str)
     t_file = (attrs.get("file") or attrs.get("path") or attrs.get("key") or attrs.get("from") or "").strip()
+    # [ISOLATED_LEGACY_TOOL_ATTRS_2026_12]
+    # t_query = (
+    #     attrs.get("query") or attrs.get("pattern") or attrs.get("regex")
+    #     or attrs.get("to") or attrs.get("symbol") or attrs.get("version")
+    #     or attrs.get("notes") or attrs.get("value") or attrs.get("name")
+    #     or attrs.get("flow") or ""
+    # ).strip()
     t_query = (
         attrs.get("query")
+        or attrs.get("url")
+        or attrs.get("uri")
+        or attrs.get("href")
+        or attrs.get("q")
+        or attrs.get("repo")
+        or attrs.get("repository")
+        or attrs.get("capability")
+        or attrs.get("target")
+        or attrs.get("topic")
         or attrs.get("pattern")
         or attrs.get("regex")
         or attrs.get("to")
@@ -123,8 +139,13 @@ def _extract_tool_call_fields(match: re.Match, *, default_span: int = 220) -> tu
         or attrs.get("flow")
         or ""
     ).strip()
-    if not t_query and raw_attrs_str and ("{" in raw_attrs_str or "}" in raw_attrs_str):
-        t_query = raw_attrs_str
+    if not t_query and raw_attrs_str:
+        if "{" in raw_attrs_str or "}" in raw_attrs_str:
+            t_query = raw_attrs_str
+        else:
+            m_bare_url = re.search(r"https?://[^\s\]\"']+", raw_attrs_str, re.IGNORECASE)
+            if m_bare_url:
+                t_query = m_bare_url.group(0).strip()
     try:
         t_start = max(1, int(attrs.get("start") or 1))
     except (TypeError, ValueError):
@@ -965,9 +986,17 @@ def execute_sandbox_tool(
 
 _READONLY_ON_DEMAND_TOOLS = {
     "list_tools",
+    "tool_help",
+    "recall_memory",
     "git_inspect",
     "browser_preview",
     "web_fetch",
+    "web_search",
+    "github_search",
+    "tool_discover",
+    "weather_forecast",
+    "tool_find_and_build",
+    "verified_tool",
     "email_search",
     "syntax_check",
     "web_validate",
@@ -1638,10 +1667,35 @@ def execute_live_autopatches_in_text(
             status_notes.append(f"⚠ **Autopatch Error (`{p_file}`)**: {exc}")
             return f"[⚠ Autopatch Error: `{p_file}` — {exc}]"
 
+    def _is_documentation_patch(filename: str, start: int) -> bool:
+        name = (filename or "").strip()
+        if "<" in name or ">" in name or (name and not name.strip(".")):
+            return True
+        # Inline Markdown examples are prose, not executable patch requests.
+        # Restrict the check to the opening tag's line so fenced real patches
+        # and ordinary malformed patches retain their existing handling.
+        line_end = response_text.find("\n", start)
+        if line_end < 0:
+            line_end = len(response_text)
+        tag_start = response_text.find("[", start, line_end)
+        if tag_start < 0:
+            return False
+        line_start = response_text.rfind("\n", 0, tag_start) + 1
+        prefix = response_text[line_start:tag_start].rstrip(" \t")
+        if not prefix.endswith("`"):
+            return False
+        tag_end = response_text.find("]", tag_start, line_end)
+        return (
+            tag_end >= 0
+            and response_text[tag_end + 1:line_end].lstrip(" \t").startswith("`")
+        )
+
     _patch_blocks = _iter_idle_patch_blocks(response_text)
     if _patch_blocks:
         _repls: list[tuple[int, int, str]] = []
         for _blk in _patch_blocks:
+            if _is_documentation_patch(_blk["file"], _blk["start"]):
+                continue
             _rep_txt = _run_patch_block(
                 _blk["file"],
                 _blk["summary"],
@@ -1656,7 +1710,11 @@ def execute_live_autopatches_in_text(
         cleaned = _buf.strip()
     else:
         cleaned = _IDLE_PATCH_PATTERN.sub(
-            lambda m: _run_patch_block(m.group("file") or "", m.group("summary") or "", m.group("body") or ""),
+            lambda m: (
+                m.group(0)
+                if _is_documentation_patch(m.group("file") or "", m.start())
+                else _run_patch_block(m.group("file") or "", m.group("summary") or "", m.group("body") or "")
+            ),
             response_text,
         ).strip()
 

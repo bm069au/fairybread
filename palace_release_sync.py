@@ -53,9 +53,12 @@ EXCLUDED_FILES = {
 }
 
 
+_VER_RE = r"\d+\.\d+(?:\.\d+)?(?:\.?[a-z])?"
+
+
 def version_to_windows_4part(version_str: str) -> str:
     clean = str(version_str or "").strip().lstrip("vV")
-    m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?([a-z])?$", clean, re.IGNORECASE)
+    m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?\.?([a-z])?$", clean, re.IGNORECASE)
     if not m:
         return "0.95.0.0"
     major = int(m.group(1))
@@ -104,27 +107,28 @@ def update_all_version_references(ver: str) -> str:
     p_readme = ROOT / "README.md"
     if p_readme.is_file():
         rm = p_readme.read_text(encoding="utf-8")
-        rm = re.sub(r"Latest — v\d+\.\d+[a-z]?", f"Latest — v{ver}", rm)
-        rm = re.sub(r"Fairybread_v\d+\.\d+[a-z]?_Win_x64_Setup\.exe", f"Fairybread_v{ver}_Win_x64_Setup.exe", rm)
-        rm = re.sub(r"## Key Technical Highlights \(`v\d+\.\d+[a-z]?`\)", f"## Key Technical Highlights (`v{ver}`)", rm)
-        rm = re.sub(r"## What's New & Technical Highlights \(`v\d+\.\d+[a-z]?`", f"## What's New & Technical Highlights (`v{ver}`", rm)
+        rm = re.sub(rf"# Fairybread v{_VER_RE} —", f"# Fairybread v{ver} —", rm)
+        rm = re.sub(rf"Latest — v{_VER_RE}", f"Latest — v{ver}", rm)
+        rm = re.sub(rf"Fairybread_v{_VER_RE}_Win_x64_Setup\.exe", f"Fairybread_v{ver}_Win_x64_Setup.exe", rm)
+        rm = re.sub(rf"## Key Technical Highlights \(`v{_VER_RE}`\)", f"## Key Technical Highlights (`v{ver}`)", rm)
+        rm = re.sub(rf"## What's New & Technical Highlights \(`v{_VER_RE}`", f"## What's New & Technical Highlights (`v{ver}`", rm)
         p_readme.write_text(rm, encoding="utf-8")
 
     p_ug = ROOT / "USER_GUIDE.md"
     if p_ug.is_file():
         ug = p_ug.read_text(encoding="utf-8")
         ug = re.sub(
-            r"# Fairybread \((?:Beta )?v\d+\.\d+[a-z]?\) — User Guide & Setup Handbook",
+            rf"# Fairybread \((?:Beta )?v{_VER_RE}\) — User Guide & Setup Handbook",
             f"# Fairybread (v{ver}) — User Guide & Setup Handbook",
             ug,
         )
         p_ug.write_text(ug, encoding="utf-8")
 
-    # 4. Website: docs/app.js (update FIRST so SHA-256 hash matches committed bytes), docs/index.html, catalog_feed_template.json & docs/feed/catalog.json
+    # 4. Website: docs/app.js (update FIRST so SHA-256 hash matches committed bytes), docs/index.html, docs/features.html, catalog_feed_template.json & docs/feed/catalog.json
     p_js = ROOT / "docs" / "app.js"
     if p_js.is_file():
         js = p_js.read_text(encoding="utf-8")
-        js = re.sub(r"const currentSiteVersion = 'v\d+\.\d+[a-z]?';", f"const currentSiteVersion = 'v{ver}';", js)
+        js = re.sub(rf"const currentSiteVersion = 'v{_VER_RE}';", f"const currentSiteVersion = 'v{ver}';", js)
         p_js.write_text(js, encoding="utf-8")
 
     p_css = ROOT / "docs" / "styles.css"
@@ -138,27 +142,44 @@ def update_all_version_references(ver: str) -> str:
         js_q = f"app.js?v={ver}-{js_sha8}" if js_sha8 else f"app.js?v={ver}"
         idx = re.sub(r'styles\.css(?:\?v=[^"\'>\s]+)?', css_q, idx)
         idx = re.sub(r'app\.js(?:\?v=[^"\'>\s]+)?', js_q, idx)
-        idx = re.sub(r'"softwareVersion"\s*:\s*"\d+\.\d+[a-z]?"', f'"softwareVersion": "{ver}"', idx)
+        idx = re.sub(rf'"softwareVersion"\s*:\s*"{_VER_RE}"', f'"softwareVersion": "{ver}"', idx)
         idx = re.sub(
-            r'(<span class="brand-tag dynamic-version-tag">)v\d+\.\d+[a-z]?(</span>)',
+            rf'(<span class="brand-tag dynamic-version-tag">)v{_VER_RE}(</span>)',
             rf"\g<1>v{ver}\2",
             idx,
         )
         idx = re.sub(
-            r"Fairybread_v\d+\.\d+[a-z]?_Win_x64_Setup\.exe",
+            rf'(<span class="dynamic-version-text">)v{_VER_RE}(</span>)',
+            rf"\g<1>v{ver}\2",
+            idx,
+        )
+        idx = re.sub(
+            rf"Fairybread_v{_VER_RE}_Win_x64_Setup\.exe",
             f"Fairybread_v{ver}_Win_x64_Setup.exe",
             idx,
         )
-        idx = re.sub(r"⬇ Download v\d+\.\d+[a-z]? \(Win_x64\)", f"⬇ Download v{ver} (Win_x64)", idx)
-        idx = re.sub(r"⬇ Download Fairybread v\d+\.\d+[a-z]?", f"⬇ Download Fairybread v{ver}", idx)
+        idx = re.sub(rf"⬇ Download v{_VER_RE} \(Win_x64\)", f"⬇ Download v{ver} (Win_x64)", idx)
+        idx = re.sub(rf"⬇ Download Fairybread v{_VER_RE}", f"⬇ Download Fairybread v{ver}", idx)
+        idx = re.sub(rf"⬇ Download v{_VER_RE} \(14-Day Trial\)", f"⬇ Download v{ver} (14-Day Trial)", idx)
+        idx = re.sub(rf"Download v{_VER_RE} \(14-Day Trial\)", f"Download v{ver} (14-Day Trial)", idx)
+        idx = re.sub(rf"Download v{_VER_RE} ↓", f"Download v{ver} ↓", idx)
         p_idx.write_text(idx, encoding="utf-8")
+
+    p_feat = ROOT / "docs" / "features.html"
+    if p_feat.is_file():
+        ft = p_feat.read_text(encoding="utf-8")
+        css_q = f"styles.css?v={ver}-{css_sha8}" if css_sha8 else f"styles.css?v={ver}"
+        ft = re.sub(r'styles\.css(?:\?v=[^"\'>\s]+)?', css_q, ft)
+        ft = re.sub(rf"Fairybread v{_VER_RE}", f"Fairybread v{ver}", ft)
+        ft = re.sub(rf"View Complete v{_VER_RE} Feature List", f"View Complete v{ver} Feature List", ft)
+        p_feat.write_text(ft, encoding="utf-8")
 
     for cat_p in (ROOT / "catalog_feed_template.json", ROOT / "docs" / "feed" / "catalog.json"):
         if cat_p.is_file():
             cat_txt = cat_p.read_text(encoding="utf-8")
-            cat_txt = re.sub(r'"latest_app_version"\s*:\s*"\d+\.\d+[a-z]?"', f'"latest_app_version": "{ver}"', cat_txt)
+            cat_txt = re.sub(rf'"latest_app_version"\s*:\s*"{_VER_RE}"', f'"latest_app_version": "{ver}"', cat_txt)
             cat_txt = re.sub(
-                r'releases/download/v\d+\.\d+[a-z]?/Fairybread_v\d+\.\d+[a-z]?_Win_x64_Setup\.exe',
+                rf'releases/download/v{_VER_RE}/Fairybread_v{_VER_RE}_Win_x64_Setup\.exe',
                 f'releases/download/v{ver}/Fairybread_v{ver}_Win_x64_Setup.exe',
                 cat_txt,
             )
@@ -168,7 +189,7 @@ def update_all_version_references(ver: str) -> str:
     p_tg = ROOT / "test_palace_gui.py"
     if p_tg.is_file():
         tg = p_tg.read_text(encoding="utf-8")
-        tg = re.sub(r"self\.assertEqual\(FAIRYBREAD_VERSION,\s*'\d+\.\d+[a-z]?'\)", f"self.assertEqual(FAIRYBREAD_VERSION, '{ver}')", tg)
+        tg = re.sub(rf"self\.assertEqual\(FAIRYBREAD_VERSION,\s*'{_VER_RE}'\)", f"self.assertEqual(FAIRYBREAD_VERSION, '{ver}')", tg)
         p_tg.write_text(tg, encoding="utf-8")
 
     p_tp = ROOT / "test_pipeline_and_autopatch.py"
@@ -179,7 +200,7 @@ def update_all_version_references(ver: str) -> str:
             f'self.assertEqual(FAIRYBREAD_WINDOWS_VERSION, "{win_ver}")',
             tp,
         )
-        tp = re.sub(r'self\.assertIn\(\'AppDispVer "\d+\.\d+[a-z]?"\', iss\)', f'self.assertIn(\'AppDispVer "{ver}"\', iss)', tp)
+        tp = re.sub(rf'self\.assertIn\(\'AppDispVer "{_VER_RE}"\', iss\)', f'self.assertIn(\'AppDispVer "{ver}"\', iss)', tp)
         tp = re.sub(r'self\.assertIn\(\'AppWinVer "\d+\.\d+\.\d+\.\d+"\'', f'self.assertIn(\'AppWinVer "{win_ver}"\'', tp)
         p_tp.write_text(tp, encoding="utf-8")
 
@@ -193,19 +214,19 @@ def sync_local_directories() -> None:
             continue
         if src_f.suffix == ".py":
             compile(src_f.read_text(encoding="utf-8", errors="replace"), str(src_f), "exec")
-        if src_f.suffix in (".py", ".md", ".iss", ".txt", ".ico", ".png", ".json"):
+        if src_f.suffix in (".py", ".md", ".iss", ".txt", ".ico", ".png", ".json", ".dll"):
             for dst_root in (LIVE_DIR, MIRROR_DIR, STAGING_DIR, LKG_DIR):
                 if dst_root.exists():
                     shutil.copy2(src_f, dst_root / src_f.name)
 
-    for subdir in ("streaming", "assets/avatars", "theme_assets", "docs"):
+    for subdir in ("streaming", "audio_aec_native", "assets/avatars", "theme_assets", "docs"):
         s_sub = ROOT / subdir
         if s_sub.is_dir():
-            dst_roots = (LIVE_DIR, MIRROR_DIR, STAGING_DIR, LKG_DIR) if subdir == "streaming" else (LIVE_DIR, MIRROR_DIR, STAGING_DIR)
+            dst_roots = (LIVE_DIR, MIRROR_DIR, STAGING_DIR, LKG_DIR) if subdir in ("streaming", "audio_aec_native") else (LIVE_DIR, MIRROR_DIR, STAGING_DIR)
             for dst_root in dst_roots:
                 if dst_root.exists():
                     for f in s_sub.rglob("*"):
-                        if not f.is_file() or "__pycache__" in f.parts or ".fairybread" in f.parts or f.suffix == ".pyc":
+                        if not f.is_file() or "__pycache__" in f.parts or ".fairybread" in f.parts or f.suffix in (".pyc", ".obj", ".exp", ".lib", ".pdb"):
                             continue
                         if f.suffix == ".py":
                             compile(f.read_text(encoding="utf-8", errors="replace"), str(f), "exec")
@@ -271,6 +292,8 @@ def commit_and_push_git(ver: str, notes: str) -> None:
     ]
     extra_paths = [
         "streaming/",
+        "audio_aec_native/fairybread_audio_aec.cpp",
+        "fairybread_audio_aec.dll",
         "docs/",
         ":(exclude)docs/.fairybread",
         ":(exclude)docs/ARCHITECTURE_MAP.md",

@@ -239,6 +239,28 @@ def _refresh_workspace_map_safe(
         return ""
 
     map_file = root / "ARCHITECTURE_MAP.md"
+    # Only auto-write ARCHITECTURE_MAP.md inside real project repositories (or folders that already have one),
+    # never cluttering the user's Desktop, Documents, Downloads, or Home directory!
+    try:
+        home_dir = Path.home().resolve(strict=False)
+        non_repo_user_dirs = {
+            home_dir,
+            (home_dir / "Desktop").resolve(strict=False),
+            (home_dir / "Documents").resolve(strict=False),
+            (home_dir / "Downloads").resolve(strict=False),
+        }
+        root_res = root.resolve(strict=False)
+        has_project_marker = (
+            map_file.exists()
+            or (root / ".git").exists()
+            or (root / ".fairybread").exists()
+            or (root / "pyproject.toml").exists()
+            or (root / "package.json").exists()
+        )
+        if root_res in non_repo_user_dirs and not has_project_marker:
+            return ""
+    except Exception:
+        pass
     try:
         decision = evaluate_path_access(
             map_file,

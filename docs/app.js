@@ -21,6 +21,19 @@ const LEGACY_KEYS_TO_CLEAR = [
 
 const DEFAULT_NEWS = [
   {
+    id: 'news-v100a-release',
+    title: 'Fairybread v1.0.0.a: 1-Step Grok Voice 3.0 Realtime + Native C++ Echo Filter, Natural Human Prosody Across 11 Speech Engines, Peer-AI Voice Handoff & Always-Active Tool Card',
+    tag: 'Official Release v1.0.0.a',
+    date: '2026-12-28',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Fairybread v1.0.0.a (Windows Build 1.0.0.1) adopts our new 4-part v1.0.0.x release numbering and delivers a major leap in natural human voice conversation, multi-AI voice handoffs, and reliable desktop tooling:
+
+• Direct 1-Step xAI Grok Voice 3.0 Realtime + Native C++ WASAPI Echo Cancellation: Connects directly over wss://api.x.ai/v1/realtime for pure 24 kHz speech-to-speech (with Nova / Ara companion defaults, zero chunk-stretching crackle, and instant spoken "Stop" / "Hold on" interruption) paired with a compiled native C++ WASAPI Loopback + Residual Echo Barge-In Filter (fairybread_audio_aec.dll) so you can interrupt mid-sentence without speaker bleed cutting the AI off.
+• Natural Human Prosody & 11-Engine Vocal Tag Translator: Choose Natural Human Range (default), Subtle / Calm, or Off / Neutral delivery right from Settings or the Engine menu. Fairybread translates expressive vocal cues ([sigh], [laugh], [chuckle], [pause], [whisper]) into each engine's native syntax across xAI Grok Voice, Cartesia Sonic-3, ElevenLabs, OpenAI gpt-4o-mini-tts, Gemini Neural, Deepgram Flux, Mistral Voxtral, Groq Orpheus, DeepSeek, OpenRouter Audio, and offline Windows SAPI 5 — so no engine ever reads bracket tags aloud.
+• Full Agentic Peer-AI Voice Handoff, Live Settings Self-Editing & Chat-to-Voice Paste: Ask Nova during a live voice call to hand off coding, file edits, or second opinions to Claude 5.6, OpenAI, Gemini, or DeepSeek with full tool/command execution (rendered as inline Peer Handoff cards), adjust voice sensitivity or speed live by voice, paste links/screenshots (Ctrl+V / ↑) straight into active voice sessions, and watch exact $0.08/min Realtime Voice spend live.
+• Always-Active Full Tool Card, YouTube/SPA Web Fetch & Start Menu Rescue Shortcuts: Every connected AI now receives Fairybread's full live tool card + quarantined Python & C++ (MSVC/MinGW) auto-tool builder on every turn, web_fetch extracts JS-rendered pages and YouTube metadata cleanly, and the installer adds dedicated Windows Start Menu rescue shortcuts (Reset Window Size, Safe Mode Theme, Disaster Recovery Settings) alongside roomy 1480x908 persistent window geometry.`,
+  },
+  {
     id: 'news-v10-official',
     title: 'Fairybread v1.0 Official Release: Automatic Verified Tool Builder, 1200-DPI Picture Studio, Offline Licensing & Full Desktop Polish',
     tag: 'Official Release v1.0',
@@ -1047,7 +1060,7 @@ function escapeHtml(str) {
 
 function compareVersionTags(a, b) {
   function _parse(v) {
-    const m = String(v || '').trim().match(/^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?([a-z]*)$/i);
+    const m = String(v || '').trim().match(/^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?\.?([a-z]*)$/i);
     if (!m) return [0, 0, 0, String(v || '').toLowerCase()];
     return [
       parseInt(m[1] || '0', 10),
@@ -1077,7 +1090,7 @@ async function autoUpdateLatestRelease() {
     const cleanTag = rawTag.replace(/-beta$/i, '');
 
     // Never downgrade if fetched release tag is older than the currently published baseline
-    const currentSiteVersion = 'v1.0';
+    const currentSiteVersion = 'v1.0.0.a';
     if (compareVersionTags(cleanTag, currentSiteVersion) < 0) {
       return;
     }

@@ -99,6 +99,28 @@ _PLAYBOOKS: tuple[tuple[str, str, str], ...] = (
         ),
     ),
     (
+        "workspace_and_voice_actions",
+        "Inspect or edit workspace files, save or recall memories and notebooks, tune voice or model tier, and delegate tasks.",
+        _doc(
+            "List or read workspace files:",
+            _tag("FILE_LIST", 'path="..."'),
+            _tag("FILE_READ", 'path="..." start="1" end="80"'),
+            "Write, patch, or run a workspace command (subject to permission checks):",
+            _tag("FILE_WRITE", 'path="..."'),
+            _tag("FILE_PATCH", 'path="..."'),
+            _tag("RUN_CMD", 'cmd="..." cwd="..."'),
+            "Save a durable fact or recall a Memory Palace topic notebook or memory:",
+            _tag("SAVE_MEMORY", 'summary="..." memory_type="standing"'),
+            _tag("TOOL", 'recall_memory query="room:..."'),
+            "Adjust voice sound, model tier, or AI given name, or delegate background work:",
+            _tag("SET_VOICE_SOUND", 'voice="..."'),
+            _tag("SET_MODEL_TIER", 'tier="..."'),
+            _tag("SET_AGENT_NAME", 'provider="..." name="..."'),
+            _tag("DELEGATE_TASK", '"..."'),
+            "Mutating file edits and shell commands remain governed by user permission settings.",
+        ),
+    ),
+    (
         "media_generation",
         "Generate an image or a short video clip from a text prompt.",
         _doc(

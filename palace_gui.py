@@ -100,6 +100,7 @@ from palace_config import (
     get_app_install_dir,
     get_appdata_root,
     get_experimental_data_root,
+    get_palace_data_root,
     get_provider_attribution,
     get_provider_given_name,
     get_resource_path,
@@ -1610,6 +1611,7 @@ class VoiceCompanionWorker(QThread):
     """Transcribes microphone speech and runs the conversational Voice Companion off the UI thread."""
     transcript_ready = Signal(str, str)
     noise_skipped = Signal(str)
+    tool_progress = Signal(str)
     completed = Signal(object, str)
     failed = Signal(str)
 
@@ -1631,6 +1633,7 @@ class VoiceCompanionWorker(QThread):
         memory_db_path: Path | None = None,
         include_palace_code: bool = False,
         recent_skipped_words: list[str] | None = None,
+        thread_id: str = "",
         parent=None,
     ):
         super().__init__(parent)
@@ -1649,6 +1652,7 @@ class VoiceCompanionWorker(QThread):
         self.memory_db_path = memory_db_path
         self.include_palace_code = bool(include_palace_code)
         self.recent_skipped_words = [str(w).strip() for w in (recent_skipped_words or []) if str(w or "").strip()]
+        self.thread_id = str(thread_id or "")
 
     def run(self):
         try:
@@ -1696,7 +1700,16 @@ class VoiceCompanionWorker(QThread):
                 self.completed.emit(None, "")
                 return
             from voice_service import process_spoken_input_with_visual_haptics, record_recent_skipped_voice_words
-            display_transcript, clean_transcript, _flagged_fillers = process_spoken_input_with_visual_haptics(transcript)
+            try:
+                display_transcript, clean_transcript, _flagged_fillers = process_spoken_input_with_visual_haptics(
+                    transcript,
+                    preserve_conversational_cues=bool(self.companion_enabled),
+                )
+            except TypeError as exc:
+                # Support legacy processors and mocks without masking unrelated failures.
+                if "unexpected keyword argument 'preserve_conversational_cues'" not in str(exc):
+                    raise
+                display_transcript, clean_transcript, _flagged_fillers = process_spoken_input_with_visual_haptics(transcript)
             if _flagged_fillers:
                 record_recent_skipped_voice_words(_flagged_fillers)
             if not clean_transcript:
@@ -1777,6 +1790,29 @@ class VoiceCompanionWorker(QThread):
                     pass
                 if not _t_first_sent_ms:
                     _t_first_sent_ms.append((time.perf_counter() - _t_llm0) * 1000.0)
+                if _stream_tts_disabled[0]:
+                    return
+                # Never start or continue speaking over a newer turn or a human who is talking now
+                _floor_taken = False
+                try:
+                    _floor_win = self.parent()
+                    if _floor_win is not None:
+                        worker_seq = int(getattr(self, 'turn_seq', 0) or 0)
+                        _latest_seq = int(getattr(_floor_win, '_voice_turn_seq', 0) or 0)
+                        _floor_sess = getattr(_floor_win, '_active_voice_session', None)
+                        _floor_taken = bool(worker_seq and worker_seq != _latest_seq) or bool(
+                            getattr(_floor_sess, '_speech_detected', False)
+                        )
+                except Exception:
+                    _floor_taken = False
+                if _floor_taken:
+                    _stream_tts_disabled[0] = True
+                    if _stream_tts_box[0] is not None:
+                        try:
+                            _stream_tts_box[0].cancel()
+                        except Exception:
+                            pass
+                    return
                 sq = _stream_tts_box[0]
                 if sq is None:
                     try:
@@ -1794,10 +1830,47 @@ class VoiceCompanionWorker(QThread):
                             _stream_tts_disabled[0] = True
                             return
                         _stream_tts_box[0] = sq
+                        try:
+                            _p_win = self.parent()
+                            if _p_win is not None:
+                                _p_win._active_streaming_speech_owner = self
+                                _p_win._active_streaming_speech_queue = sq
+                        except Exception:
+                            pass
                     except Exception:
                         _stream_tts_disabled[0] = True
                         return
                 sq.push(sentence)
+
+            _played_progress_cue = [False]
+
+            def _handle_tool_progress(msg: str):
+                self.tool_progress.emit(str(msg or ""))
+                if (
+                    _enable_streaming_tts
+                    and not _stream_tts_disabled[0]
+                    and not _t_first_sent_ms
+                    and not _played_progress_cue[0]
+                    and "Checking live news" in str(msg or "")
+                ):
+                    _played_progress_cue[0] = True
+                    _on_sentence_ready_cb("Let me check today's headlines.")
+
+            def _add_voice_context_kwargs(kwargs, params):
+                """Forward thread identity and tool progress only when supported."""
+                import inspect as _inspect_ctx
+                _param = _inspect_ctx.Parameter
+                accepts_extra = any(p.kind == _param.VAR_KEYWORD for p in params.values())
+                for key, value in (
+                    ("thread_id", self.thread_id),
+                    ("on_tool_progress", _handle_tool_progress),
+                ):
+                    param = params.get(key)
+                    if accepts_extra or (
+                        param is not None
+                        and param.kind in (_param.POSITIONAL_OR_KEYWORD, _param.KEYWORD_ONLY)
+                    ):
+                        kwargs[key] = value
 
             if hasattr(self.companion, "respond_quorum"):
                 import inspect as _inspect_q
@@ -1820,6 +1893,7 @@ class VoiceCompanionWorker(QThread):
                         q_kwargs["on_sentence_ready"] = _on_sentence_ready_cb
                     if "memory_db_path" in _qp or any(p.kind == _inspect_q.Parameter.VAR_KEYWORD for p in _qp.values()):
                         q_kwargs["memory_db_path"] = self.memory_db_path
+                    _add_voice_context_kwargs(q_kwargs, _qp)
                 except (TypeError, ValueError):
                     pass
                 decision = self.companion.respond_quorum(clean_transcript, **q_kwargs)
@@ -1844,6 +1918,7 @@ class VoiceCompanionWorker(QThread):
                             r_kwargs["on_sentence_ready"] = _on_sentence_ready_cb
                         if "memory_db_path" in _rp or any(p.kind == _inspect_r.Parameter.VAR_KEYWORD for p in _rp.values()):
                             r_kwargs["memory_db_path"] = self.memory_db_path
+                        _add_voice_context_kwargs(r_kwargs, _rp)
                     except (TypeError, ValueError):
                         pass
                     decision = self.companion.respond(clean_transcript, **r_kwargs)
@@ -1893,6 +1968,7 @@ class VoiceCompanionWorker(QThread):
                     if _beats_mark and _beats_mark[0] is not None:
                         try:
                             setattr(_beats_mark[0], "_stream_tts_handled", True)
+                            setattr(_beats_mark[0], "_stream_tts_queue", _sq_final)
                         except Exception:
                             pass
             try:
@@ -2357,9 +2433,9 @@ class Composer(QTextEdit):
     def canInsertFromMimeData(self, source):
         if source is None:
             return False
-        has_local_urls = source.hasUrls() and any(url.isLocalFile() for url in source.urls())
+        has_any_urls = source.hasUrls() and any(bool(url.toString().strip()) for url in source.urls())
         has_raw_img = self._mime_has_image_payload(source)
-        return has_local_urls or has_raw_img or super().canInsertFromMimeData(source)
+        return has_any_urls or has_raw_img or source.hasText() or super().canInsertFromMimeData(source)
 
     def insertFromMimeData(self, source):
         if source is None:
@@ -2375,8 +2451,23 @@ class Composer(QTextEdit):
             if source.hasText()
             else ''
         )
-        if plain_text.strip() and not self._mime_has_direct_binary_image(source):
+        remote_urls = []
+        if source.hasUrls():
+            remote_urls = [
+                url.toString().strip()
+                for url in source.urls()
+                if (not url.isLocalFile()) and url.toString().strip()
+            ]
+        # [ISOLATED_LEGACY_PASTE_GUARD_2026_12]:
+        # Previously skipped plain_text whenever _mime_has_direct_binary_image(source) was True,
+        # which broke pasting URLs/text copied from browsers that attach a bitmap/icon alongside text!
+        has_binary_img = self._mime_has_direct_binary_image(source)
+        is_browser_text_or_url = bool(remote_urls) or bool(source.hasHtml() and plain_text.strip() and 'data:image/' not in (source.html() or '').lower())
+        if plain_text.strip() and (not has_binary_img or is_browser_text_or_url):
             self.insertPlainText(plain_text)
+            return
+        if remote_urls and not has_binary_img:
+            self.insertPlainText('\n'.join(remote_urls))
             return
         qimg = self._extract_qimage_from_mime(source)
         if not qimg.isNull():
@@ -2388,6 +2479,12 @@ class Composer(QTextEdit):
             if raw_bytes:
                 self.image_pasted.emit(raw_bytes)
                 return
+        if plain_text.strip():
+            self.insertPlainText(plain_text)
+            return
+        if remote_urls:
+            self.insertPlainText('\n'.join(remote_urls))
+            return
         if source.hasImage():
             self.unsupported_paste.emit()
         else:
@@ -5990,6 +6087,20 @@ class ManageAIsDialog(QDialog):
             self.voice_style_combo.setCurrentIndex(st_idx)
         s_form.addRow('Accent & Style:', self.voice_style_combo)
 
+        from voice_service import VOICE_PROSODY_MODES
+        self.voice_prosody_combo = QComboBox()
+        self.voice_prosody_combo.setToolTip(
+            'Control natural human vocal prosody (thinking micro-pauses, chuckles on jokes, natural emphasis) '
+            'across Grok Voice and neural TTS engines — zero fake breathiness.'
+        )
+        for p_slug, p_lbl in VOICE_PROSODY_MODES.items():
+            self.voice_prosody_combo.addItem(p_lbl, p_slug)
+        cur_pros = str(v_cfg.get('voice_prosody_mode', 'natural') or 'natural').strip().lower()
+        pr_idx = self.voice_prosody_combo.findData(cur_pros)
+        if pr_idx >= 0:
+            self.voice_prosody_combo.setCurrentIndex(pr_idx)
+        s_form.addRow('Natural Prosody:', self.voice_prosody_combo)
+
         self.voice_custom_style_edit = QLineEdit(str(v_cfg.get('custom_style_prompt', '') or ''))
         self.voice_custom_style_edit.setPlaceholderText('Optional extra tone/accent hint (e.g., "Calm, slightly upbeat conversational tone")')
         self.voice_custom_style_edit.setToolTip('Optional fine-tuning instructions passed to OpenAI and Gemini neural voices')
@@ -5997,16 +6108,53 @@ class ManageAIsDialog(QDialog):
 
         speed_row = QHBoxLayout()
         self.voice_speed_slider = QSlider(Qt.Orientation.Horizontal)
-        self.voice_speed_slider.setRange(80, 130)
-        cur_speed_pct = max(80, min(130, int(round(float(v_cfg.get('speech_speed', 1.0)) * 100))))
+        self.voice_speed_slider.setRange(0, 100)
+        cur_speed_pct = max(0, min(100, int(round((float(v_cfg.get('speech_speed', 1.0)) - 0.50) / 2.00 * 100.0))))
         self.voice_speed_slider.setValue(cur_speed_pct)
-        self.voice_speed_slider.setToolTip('Adjust how fast Fairybread speaks (0.80x relaxed – 1.30x brisk)')
-        self.voice_speed_label = QLabel(f'{cur_speed_pct / 100.0:.2f}x')
-        self.voice_speed_label.setFixedWidth(48)
-        self.voice_speed_slider.valueChanged.connect(lambda val: self.voice_speed_label.setText(f'{val / 100.0:.2f}x'))
+        self.voice_speed_slider.setToolTip('Adjust speaking speed across full 0%–100% range (0.50x slow – 1.00x normal at 25% – 2.50x rapid) — updates live on the next spoken sentence')
+        cur_speed = round(0.50 + (cur_speed_pct / 100.0) * 2.00, 2)
+        self.voice_speed_label = QLabel(f'{cur_speed_pct}% ({cur_speed:.2f}x)')
+        self.voice_speed_label.setFixedWidth(96)
+        speed_reset_btn = QPushButton('1.0x')
+        speed_reset_btn.setFixedWidth(44)
+        speed_reset_btn.setToolTip('Reset speaking speed to 1.00x (25%)')
+        speed_reset_btn.clicked.connect(
+            lambda _checked=False: self.voice_speed_slider.setValue(25)
+        )
+        self._spd_save_timer = QTimer(self)
+        self._spd_save_timer.setSingleShot(True)
+        self._spd_save_timer.setInterval(180)
+
+        def _commit_live_speed():
+            try:
+                spd = round(0.50 + (int(self.voice_speed_slider.value()) / 100.0) * 2.00, 2)
+                save_voice_settings({'speech_speed': spd, 'xai_speech_speed': min(2.0, spd)}, config_path=self.config_path)
+                p_win = self.parent()
+                active_v = getattr(p_win, '_active_voice_session', None) if p_win is not None else None
+                if active_v is not None and hasattr(active_v, 'apply_live_setting_mutation'):
+                    active_v.apply_live_setting_mutation({'xai_speech_speed': min(2.0, spd)})
+            except Exception:
+                pass
+
+        self._spd_save_timer.timeout.connect(_commit_live_speed)
+
+        def _on_live_speed_changed(val: int):
+            pct = int(self.voice_speed_slider.value())
+            spd = round(0.50 + (pct / 100.0) * 2.00, 2)
+            self.voice_speed_label.setText(f'{pct}% ({spd:.2f}x)')
+            try:
+                from voice_service import set_live_speed
+                set_live_speed(spd, config_path=self.config_path)
+            except ImportError:
+                pass
+            finally:
+                self._spd_save_timer.start()
+
+        self.voice_speed_slider.valueChanged.connect(_on_live_speed_changed)
         speed_row.addWidget(self.voice_speed_slider, 1)
         speed_row.addWidget(self.voice_speed_label)
-        s_form.addRow('Speaking Speed:', speed_row)
+        speed_row.addWidget(speed_reset_btn)
+        s_form.addRow('Speaking Speed (Live):', speed_row)
 
         self.deepgram_expressivity_combo = QComboBox(spk_card)
         for expr_val, expr_lbl in (
@@ -6603,8 +6751,13 @@ class ManageAIsDialog(QDialog):
                 ),
                 'system_voice_name': sys_voice,
                 'voice_style': str(self.voice_style_combo.currentData() or 'warm_american'),
+                'voice_prosody_mode': (
+                    str(self.voice_prosody_combo.currentData() or 'natural')
+                    if hasattr(self, 'voice_prosody_combo')
+                    else 'natural'
+                ),
                 'custom_style_prompt': self.voice_custom_style_edit.text().strip(),
-                'speech_speed': round(int(self.voice_speed_slider.value()) / 100.0, 2),
+                'speech_speed': round(0.50 + (int(self.voice_speed_slider.value()) / 100.0) * 2.00, 2),
                 'microphone_device': self.mic_device_combo.currentText(),
                 'mic_gain_percent': int(self.mic_gain_slider.value()),
                 'silence_timeout_ms': int(self.silence_timeout_slider.value()),
@@ -13264,16 +13417,21 @@ class PalaceWindow(QMainWindow):
             pass
         QTimer.singleShot(150, self._apply_win32_taskbar_icon)
         QTimer.singleShot(150, self._refresh_top_dock_geometry)
-        self.resize(1120, 740)
+        # [ISOLATED_LEGACY_WIN_SIZE_2026_12]
+        # self.resize(1120, 740)
+        def_w, def_h = self._compute_default_window_size()
+        self.resize(def_w, def_h)
         self.setMinimumSize(860, 600)
         self.setAcceptDrops(True)
         self._window_geometry_restored = False
+        self._restored_maximized = False
         self._geom_save_timer = QTimer(self)
         self._geom_save_timer.setSingleShot(True)
         self._geom_save_timer.setInterval(350)
         self._geom_save_timer.timeout.connect(self._save_window_geometry)
-        self._restore_window_geometry()
-        self._window_geometry_restored = True
+        did_restore_geom = self._restore_window_geometry()
+        if not did_restore_geom and not self.demo and os.environ.get('QT_QPA_PLATFORM') != 'offscreen':
+            self._center_window_on_primary_screen(def_w, def_h)
 
         self.idle_timer = QTimer(self)
         self.idle_timer.setInterval(1000)
@@ -15008,25 +15166,52 @@ class PalaceWindow(QMainWindow):
         if callable(fn):
             fn()
 
+    @staticmethod
+    def _compute_default_window_size(screen=None) -> tuple[int, int]:
+        """Compute a spacious, monitor-aware default window size (~1480x900 on 1080p+, scaled cleanly on smaller screens)."""
+        if screen is None and QGuiApplication is not None:
+            screen = QGuiApplication.primaryScreen()
+            if screen is None:
+                screens = QGuiApplication.screens()
+                screen = screens[0] if screens else None
+        if screen is not None:
+            avail = screen.availableGeometry()
+            target_w = min(1480, max(960, int(avail.width() * 0.86)))
+            target_h = min(920, max(680, int(avail.height() * 0.88)))
+            target_w = min(target_w, max(640, avail.width() - 16))
+            target_h = min(target_h, max(480, avail.height() - 24))
+            return target_w, target_h
+        return 1480, 900
+
+    def _center_window_on_primary_screen(self, target_w: int, target_h: int) -> None:
+        screen = QGuiApplication.primaryScreen() if QGuiApplication is not None else None
+        if screen is None and QGuiApplication is not None:
+            screens = QGuiApplication.screens()
+            screen = screens[0] if screens else None
+        if screen is not None:
+            avail = screen.availableGeometry()
+            x = avail.left() + max(0, (avail.width() - target_w) // 2)
+            y = avail.top() + max(0, (avail.height() - target_h) // 2)
+            self.move(x, y)
+
     def reset_window_geometry_to_default(self) -> None:
-        """Reset saved window geometry and center Fairybread (1120x740) on the primary screen."""
+        """Reset saved window geometry and center Fairybread at a roomy default size on the primary screen."""
         try:
             geom_path = self._window_geometry_path()
             if geom_path is not None:
                 Path(geom_path).unlink(missing_ok=True)
         except Exception:
             pass
+        self._restored_maximized = False
         self.setWindowState(Qt.WindowState.WindowNoState)
         self.showNormal()
         screen = QGuiApplication.primaryScreen()
         if screen is None:
             screens = QGuiApplication.screens()
             screen = screens[0] if screens else None
-        target_w, target_h = 1120, 740
+        target_w, target_h = self._compute_default_window_size(screen)
         if screen is not None:
             avail = screen.availableGeometry()
-            target_w = min(target_w, max(640, avail.width()))
-            target_h = min(target_h, max(480, avail.height()))
             self.resize(target_w, target_h)
             x = avail.left() + max(0, (avail.width() - target_w) // 2)
             y = avail.top() + max(0, (avail.height() - target_h) // 2)
@@ -15041,10 +15226,10 @@ class PalaceWindow(QMainWindow):
         except Exception:
             pass
         try:
-            self._save_window_geometry()
+            self._save_window_geometry(force=True)
         except Exception:
             pass
-        self.show_notice('✓ Window size and position reset to default (1120×740, centered).')
+        self.show_notice(f'✓ Window size and position reset to default ({target_w}×{target_h}, centered).')
 
     def _ensure_system_tray(self):
         try:
@@ -15060,7 +15245,7 @@ class PalaceWindow(QMainWindow):
             expand_act.triggered.connect(self.restore_from_tray)
             tray_menu.addAction(expand_act)
             reset_win_act = QAction('↺ Reset Window Size & Position', tray_menu)
-            reset_win_act.setToolTip('Reset Fairybread to 1120×740 and center on the primary monitor')
+            reset_win_act.setToolTip('Reset Fairybread to its roomy default size and center on the primary monitor')
             reset_win_act.triggered.connect(self.reset_window_geometry_to_default)
             tray_menu.addAction(reset_win_act)
             tray_menu.addSeparator()
@@ -15546,6 +15731,13 @@ class PalaceWindow(QMainWindow):
         view_studio_act.setToolTip('Open the floating Picture Studio workspace (Create & Edit modes)')
         view_studio_act.triggered.connect(lambda: self.open_picture_studio())
         view_menu.addAction(view_studio_act)
+        view_menu.addSeparator()
+        reset_geom_act = QAction('↺ Reset Window Size && Position\tCtrl+Shift+0', self)
+        reset_geom_act.setShortcut(QKeySequence('Ctrl+Shift+0'))
+        reset_geom_act.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
+        reset_geom_act.setToolTip('Reset Fairybread window size and center it on the primary monitor (Ctrl+Shift+0)')
+        reset_geom_act.triggered.connect(self.reset_window_geometry_to_default)
+        view_menu.addAction(reset_geom_act)
 
         # 4. Voice Modes menu
         self.audio_menu = menubar.addMenu('Voice Modes')
@@ -15853,7 +16045,7 @@ class PalaceWindow(QMainWindow):
         box.setText('<b>Need to rescue your Fairybread interface or settings?</b>')
         box.setInformativeText(
             'Your encrypted API keys (Windows DPAPI) and Memory Palace conversations are ALWAYS kept 100% safe.\n\n'
-            '• Reset Window Size & Center: Resets window size to 1120×740 and centers it on your primary monitor.\n'
+            '• Reset Window Size & Center: Resets window size to its roomy default and centers it on your primary monitor.\n'
             '• Restore Default Theme Only: Resets only the color theme & background artwork to Midnight Dark.\n'
             '• Restore All Default Settings (Full): Saves a backup snapshot of palace_config.json and resets all app settings & window geometry to factory defaults.'
         )
@@ -15885,140 +16077,227 @@ class PalaceWindow(QMainWindow):
             bak_p = res.get('backup_path') or ''
             self.show_notice(f'✓ Restored all factory default settings (API keys & Memory kept). Backup: {bak_p}')
 
-    def _rebuild_audio_menu(self):
-        if not hasattr(self, 'audio_menu'):
-            return
-        self.audio_menu.setToolTipsVisible(True)
-        self.audio_menu.clear()
+    def _populate_voice_modes_menu(self, menu: QMenu):
+        """Populate both voice menus with the same ordered modes and delivery preferences."""
+        from PySide6.QtGui import QActionGroup
+        from palace_config import _coerce_safe_bool as _sb_vm, load_voice_squads
+        from voice_service import load_voice_settings, save_voice_settings
+
+        v_cfg = load_voice_settings(self.config_path)
+        v_squads = load_voice_squads(self.config_path) or {}
+        cur_v_squad = str(v_cfg.get('active_voice_squad') or '').strip()
+        if cur_v_squad not in v_squads:
+            cur_v_squad = next(iter(v_squads), 'openrouter_demo')
+
         talk_active = bool(getattr(self, '_talk_only_mode', False))
         live_active = bool(hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())
         cur_vmode = str(getattr(self, 'active_voice_mode', '') or 'full_conversation').strip().lower()
-        input_only_active = live_active and (cur_vmode == 'input_only')
-        full_voice_active = (not input_only_active) and (talk_active or live_active)
-        toggle_label = (
-            '⏹  Stop Voice Mode (Currently ON)'
-            if full_voice_active
-            else '▶  Start Voice Mode (Current Profile)'
-        )
-        talk_toggle_act = QAction(toggle_label, self.audio_menu)
-        talk_toggle_act.setCheckable(True)
-        talk_toggle_act.setChecked(full_voice_active)
-        talk_toggle_act.setText(
-            '⏹  Stop Full Conversation (Currently ON)'
-            if full_voice_active
-            else '🎙️  Full Conversation (Speak && Voice Reply)'
-        )
-        talk_toggle_act.setToolTip('Auto-sends on pause and speaks the AI reply out loud using your current profile')
-        talk_toggle_act.triggered.connect(
-            lambda checked=False, _was_on=full_voice_active: self.stop_all_voice_modes(
-                notice='Voice Mode stopped.'
-            )
-            if (_was_on or not checked)
-            else self._activate_talk_only_mode(auto_start_live_voice=True)
-        )
-        self.audio_menu.addAction(talk_toggle_act)
-
-        auto_silent_active = live_active and (str(getattr(self, 'active_voice_mode', '') or '').strip().lower() == 'auto_send_silent')
-        auto_silent_act = QAction(
-            '⏹  Stop Speak && Auto-Send (Currently ON)'
-            if auto_silent_active
-            else '💬  Speak && Auto-Send (No Voice Reply)',
-            self.audio_menu,
-        )
-        auto_silent_act.setCheckable(True)
-        auto_silent_act.setChecked(auto_silent_active)
-        auto_silent_act.setToolTip('Sends your spoken words automatically on pause — silent screen reply only, zero spoken audio')
-        auto_silent_act.triggered.connect(
-            lambda checked=False, _was_on=auto_silent_active: (
-                self.stop_all_voice_modes(exit_talk_only=True, notice='Speak & Auto-Send stopped.')
-                if (_was_on or not checked)
-                else self._start_speech_mode_direct('auto_send_silent')
-            )
-        )
-        self.audio_menu.addAction(auto_silent_act)
-
-        input_only_label = (
-            '⏹  Stop Dictate to Box (Currently ON)'
-            if input_only_active
-            else '🎤  Dictate to Box (Manual Send)'
-        )
-        input_only_act = QAction(input_only_label, self.audio_menu)
-        input_only_act.setCheckable(True)
-        input_only_act.setChecked(input_only_active)
-        input_only_act.setToolTip(
-            'Stream spoken words live into the input box using your current profile without switching profiles '
-            '(press Enter or say a 2+ word vocal command like "Submit Query" to send)'
-        )
-        input_only_act.triggered.connect(
-            lambda checked=False, _was_on=input_only_active: self.stop_all_voice_modes(
-                exit_talk_only=True,
-                notice='Dictate to Box stopped.',
-            )
-            if (_was_on or not checked)
-            else self._activate_voice_input_only_mode(auto_start_live_voice=True)
-        )
-        self.audio_menu.addAction(input_only_act)
-
-        open_win_act = QAction('◫  Open Visual Voice Window (Windowed)', self.audio_menu)
-        open_win_act.setToolTip('Open the Visual Voice Window (Windowed by default) with Profile selector, On-the-Fly Agent switcher, and ⚙ Settings shortcut')
-        open_win_act.triggered.connect(lambda: self._set_voice_avatar_mode('windowed', persist=True))
-        self.audio_menu.addAction(open_win_act)
-        self.audio_menu.addSeparator()
-
-        from palace_config import load_voice_profiles, load_voice_squads
-        from voice_service import load_voice_settings, stop_speaking as stop_active_speech
-
-        v_cfg = load_voice_settings(self.config_path)
-        v_profiles = load_voice_profiles(self.config_path)
-        v_squads = load_voice_squads(self.config_path)
-        from palace_config import _coerce_safe_bool as _sb_vm
-        cur_v_prof = str(v_cfg.get('active_voice_profile') or 'single_standard_gemini')
-        cur_v_squad = str(v_cfg.get('active_voice_squad') or 'openrouter_demo')
         multi_on = _sb_vm(v_cfg.get('multi_ai_voice_enabled', False), False)
 
-        sq_menu = self.audio_menu.addMenu('👥 Multi-Agent Voice Squads (Optional)')
-        sq_menu.setToolTipsVisible(True)
-        solo_only_act = QAction('✓ Single-AI Profile Only (Multi-Agent OFF — Default)', sq_menu)
-        solo_only_act.setCheckable(True)
-        solo_only_act.setChecked(not multi_on)
-        solo_only_act.setToolTip('Talk to one Single-AI Profile at a time for <2–3s replies (default)')
-        solo_only_act.triggered.connect(lambda: self._activate_voice_profile(cur_v_prof, auto_start_live_voice=talk_active or live_active))
-        sq_menu.addAction(solo_only_act)
-        sq_menu.addSeparator()
-        for sq_id, sq_meta in v_squads.items():
-            sq_lbl = str(sq_meta.get('label') or sq_id).replace('&', '&&')
-            sq_desc = str(sq_meta.get('description') or '')
-            s_act = QAction(sq_lbl, sq_menu)
-            s_act.setCheckable(True)
-            s_act.setChecked(multi_on and (sq_id == cur_v_squad))
-            if sq_desc:
-                s_act.setToolTip(sq_desc)
-            s_act.triggered.connect(lambda _c=False, sid=sq_id: self._activate_voice_squad(sid, auto_start_live_voice=True))
-            sq_menu.addAction(s_act)
-        sq_menu.addSeparator()
-        cfg_sq_act = QAction('⚙ Configure Multi-Agent Squads in Settings…', sq_menu)
-        cfg_sq_act.triggered.connect(lambda: self.open_manage_ais('Audio & Microphone'))
-        sq_menu.addAction(cfg_sq_act)
+        # Dictation takes precedence over stale talk-only or multi-voice flags.
+        voice_input_active = live_active and cur_vmode in {'input_only', 'auto_send_silent'}
+        multi_voice_active = (talk_active or live_active) and not voice_input_active and multi_on
+        cur_sess = getattr(self, '_active_voice_session', None)
+        grok_direct_active = (
+            (talk_active or live_active)
+            and not voice_input_active
+            and not multi_voice_active
+            and (
+                bool(getattr(cur_sess, 'is_direct_realtime', False))
+                or bool(v_cfg.get('grok_direct_voice_mode', False))
+            )
+        )
+        two_way_active = (
+            (talk_active or live_active)
+            and not voice_input_active
+            and not multi_voice_active
+            and not grok_direct_active
+        )
+        input_submode = (
+            'auto_send_silent'
+            if v_cfg.get('voice_input_submode') == 'auto_send_silent'
+            else 'input_only'
+        )
 
-        self.audio_menu.addMenu(self.voice_avatar_menu)
-        show_skipped_act = QAction('Show Skipped Words (Plain Text)\tCtrl+Alt+F', self.audio_menu)
-        show_skipped_act.setCheckable(True)
-        show_skipped_act.setChecked(bool(v_cfg.get('show_skipped_fillers', True)))
-        show_skipped_act.setToolTip('Show skipped fillers & noises as plain text (always stripped from AI prompt)')
-        show_skipped_act.triggered.connect(lambda checked=False: self._toggle_show_skipped_fillers(bool(checked)))
-        self.audio_menu.addAction(show_skipped_act)
-        self.audio_menu.addSeparator()
+        def _start_voice_input(mode_slug):
+            if mode_slug == 'auto_send_silent':
+                self._start_speech_mode_direct('auto_send_silent')
+            else:
+                self._activate_voice_input_only_mode(auto_start_live_voice=True)
 
-        mute_act = QAction('🔇 Stop Speaking / Silence Audio', self.audio_menu)
-        mute_act.setToolTip('Immediately stop any currently playing TTS voice output')
-        mute_act.triggered.connect(stop_active_speech)
-        self.audio_menu.addAction(mute_act)
-        self.audio_menu.addSeparator()
+        def _toggle_grok_direct(checked=False):
+            if grok_direct_active:
+                self.stop_all_voice_modes(notice='Grok Direct Voice Chat stopped.')
+                return
+            xai_k = (
+                CredentialStore().get_api_key('xai')
+                or CredentialStore().get_api_key('grok')
+                or ''
+            ).strip()
+            if not xai_k:
+                self.show_notice('🔑 Add your xAI (Grok) API key first to unlock Grok Direct Voice Chat.')
+                self.open_manage_ais('AI Providers')
+                return
+            save_voice_settings(
+                {
+                    'multi_ai_voice_enabled': False,
+                    'grok_direct_voice_mode': True,
+                    'voice_llm_provider': 'xai',
+                    'tts_engine': 'xai',
+                },
+                config_path=self.config_path,
+            )
+            self._last_voice_brain_provider = 'xai'
+            self._last_voice_brain_model = 'grok-voice-3.0'
+            if live_active:
+                self.stop_all_voice_modes(exit_talk_only=False)
+            self._activate_talk_only_mode(auto_start_live_voice=True)
+            self._maybe_open_voice_avatar_for_live_voice()
 
-        audio_opts_act = QAction('⚙ Audio && Microphone Settings…', self.audio_menu)
-        audio_opts_act.setToolTip('Open Settings directly on Voice Mode → Audio & Microphone (speaking engine, voice character, speed, volume & microphone).')
-        audio_opts_act.triggered.connect(lambda: self.open_manage_ais('Audio & Microphone'))
-        self.audio_menu.addAction(audio_opts_act)
+        def _toggle_two_way(checked=False):
+            if two_way_active:
+                self.stop_all_voice_modes(notice='Voice Chat stopped.')
+                return
+            updates = {'multi_ai_voice_enabled': False, 'grok_direct_voice_mode': False}
+            if str(v_cfg.get('voice_llm_provider') or '').strip().lower() in {'xai', 'grok'}:
+                updates['voice_llm_provider'] = 'auto'
+            save_voice_settings(
+                updates,
+                config_path=self.config_path,
+            )
+            if live_active and grok_direct_active:
+                self.stop_all_voice_modes(exit_talk_only=False)
+            self._activate_talk_only_mode(auto_start_live_voice=True)
+            self._maybe_open_voice_avatar_for_live_voice()
+
+        def _toggle_voice_input(checked=False):
+            if voice_input_active:
+                self.stop_all_voice_modes(
+                    exit_talk_only=True,
+                    notice='Voice Input stopped.',
+                )
+                return
+            _start_voice_input(input_submode)
+
+        def _toggle_multi_voice(checked=False):
+            if multi_voice_active:
+                self.stop_all_voice_modes(
+                    exit_talk_only=True,
+                    notice='Multi-Voice Group Chat stopped.',
+                )
+                return
+            self._activate_voice_squad(cur_v_squad, auto_start_live_voice=True)
+            self._maybe_open_voice_avatar_for_live_voice()
+
+        def _set_input_delivery(mode_slug):
+            save_voice_settings(
+                {'voice_input_submode': mode_slug},
+                config_path=self.config_path,
+            )
+            if voice_input_active and cur_vmode != mode_slug:
+                _start_voice_input(mode_slug)
+
+        # Primary Voice Modes: dedicated Grok Direct 1-Step Voice option first, followed by standard Two-Way, Voice Input, and Multi-Voice.
+        grok_act = QAction('𝕏 Grok Direct Voice Chat (Best Natural Voice)', menu)
+        grok_act.setCheckable(True)
+        grok_act.setChecked(grok_direct_active)
+        grok_act.setToolTip(
+            'Recommended — Direct 1-step Grok voice (Ara / Eve) for the fastest, warmest natural conversation '
+            'with C++ speaker-echo cancellation and full Internet, GitHub, Weather, Memory Palace & Desktop tools.'
+        )
+        grok_act.triggered.connect(_toggle_grok_direct)
+        menu.addAction(grok_act)
+
+        two_way_act = QAction('🎧 Two-Way Voice Chat', menu)
+        two_way_act.setCheckable(True)
+        two_way_act.setChecked(two_way_active)
+        two_way_act.setToolTip(
+            'Talk with any configured AI (OpenAI, Gemini, DeepSeek, Claude, Ollama, etc.) using spoken replies and the Voice Control Screen.'
+        )
+        two_way_act.triggered.connect(_toggle_two_way)
+        menu.addAction(two_way_act)
+
+        input_act = QAction('🎤 Voice Input on Current Profile', menu)
+        input_act.setCheckable(True)
+        input_act.setChecked(voice_input_active)
+        input_act.setToolTip(
+            'Dictate without changing your current profile. Choose manual or automatic '
+            'sending in Voice Input Delivery.'
+        )
+        input_act.triggered.connect(_toggle_voice_input)
+        menu.addAction(input_act)
+
+        multi_act = QAction('👥 Multi-Voice Group Chat (Experimental)', menu)
+        multi_act.setCheckable(True)
+        multi_act.setChecked(multi_voice_active)
+        multi_act.setToolTip(
+            'Start the active voice squad and open the Voice Control Screen.'
+        )
+        multi_act.triggered.connect(_toggle_multi_voice)
+        menu.addAction(multi_act)
+
+        # Keep the four modes mutually exclusive while allowing the active
+        # mode to be clicked again to stop voice and microphone capture.
+        mode_group = QActionGroup(grok_act)
+        mode_group.setExclusionPolicy(QActionGroup.ExclusionPolicy.ExclusiveOptional)
+        for mode_act in (grok_act, two_way_act, input_act, multi_act):
+            mode_group.addAction(mode_act)
+
+        menu.addSeparator()
+        delivery_menu = menu.addMenu('Voice Input Delivery ▸')
+        delivery_menu.setToolTipsVisible(True)
+        delivery_group = QActionGroup(delivery_menu)
+        delivery_group.setExclusive(True)
+
+        manual_act = QAction('Review in Box (Manual Send — Default)', delivery_menu)
+        manual_act.setCheckable(True)
+        manual_act.setChecked(input_submode == 'input_only')
+        manual_act.setToolTip(
+            'Review and edit dictated words in the input box before sending.'
+        )
+        delivery_group.addAction(manual_act)
+        manual_act.triggered.connect(
+            lambda checked=False: _set_input_delivery('input_only')
+        )
+        delivery_menu.addAction(manual_act)
+
+        auto_act = QAction('Auto-Send on Pause (Silent Reply)', delivery_menu)
+        auto_act.setCheckable(True)
+        auto_act.setChecked(input_submode == 'auto_send_silent')
+        auto_act.setToolTip(
+            'Send automatically after a pause and receive a silent text reply.'
+        )
+        delivery_group.addAction(auto_act)
+        auto_act.triggered.connect(
+            lambda checked=False: _set_input_delivery('auto_send_silent')
+        )
+        delivery_menu.addAction(auto_act)
+
+        if talk_active or live_active:
+            stop_act = QAction('⏹ Stop Voice / Microphone', menu)
+            stop_act.setToolTip('Stop all active voice modes and microphone capture.')
+            stop_act.triggered.connect(
+                lambda checked=False: self.stop_all_voice_modes(
+                    exit_talk_only=True,
+                    notice='Voice / Microphone stopped.',
+                )
+            )
+            menu.addAction(stop_act)
+
+        menu.addSeparator()
+        settings_act = QAction('⚙ Voice && Audio Settings…', menu)
+        settings_act.setToolTip('Configure voice, audio, microphone, and voice squads.')
+        settings_act.triggered.connect(
+            lambda checked=False: self.open_manage_ais('Audio & Microphone')
+        )
+        menu.addAction(settings_act)
+
+    def _rebuild_audio_menu(self):
+        if not hasattr(self, 'audio_menu'):
+            return
+        self.audio_menu.clear()
+        self.audio_menu.setToolTipsVisible(True)
+        self._populate_voice_modes_menu(self.audio_menu)
 
     def _rebuild_mode_menu(self):
         if not hasattr(self, 'mode_menu'):
@@ -23271,18 +23550,22 @@ class PalaceWindow(QMainWindow):
             self._in_composer_toolbar_relayout = False
 
     def _window_geometry_path(self) -> Path:
-        return get_palace_data_root(self.config_path) / 'window_geometry.json'
+        from palace_config import get_palace_data_root as _gpdr
+        return _gpdr(self.config_path) / 'window_geometry.json'
 
-    def _restore_window_geometry(self) -> None:
+    def _arm_window_geometry_autosave(self) -> None:
+        self._window_geometry_restored = True
+
+    def _restore_window_geometry(self) -> bool:
         if getattr(self, 'demo', False) or os.environ.get('QT_QPA_PLATFORM') == 'offscreen':
-            return
+            return False
         try:
             gpath = self._window_geometry_path()
             if not gpath.exists():
-                return
+                return False
             data = json.loads(gpath.read_text(encoding='utf-8'))
             if not isinstance(data, dict):
-                return
+                return False
             restored = False
             b64 = str(data.get('geometry_b64') or '').strip()
             if b64:
@@ -23290,15 +23573,18 @@ class PalaceWindow(QMainWindow):
                 raw = QByteArray.fromBase64(b64.encode('ascii'))
                 if not raw.isEmpty():
                     restored = bool(self.restoreGeometry(raw))
-            if not restored:
-                w = int(data.get('width') or 0)
-                h = int(data.get('height') or 0)
-                if w >= 860 and h >= 600:
-                    self.resize(w, h)
-                    x = data.get('x')
-                    y = data.get('y')
-                    if isinstance(x, int) and isinstance(y, int):
-                        self.move(x, y)
+            w = int(data.get('width') or 0)
+            h = int(data.get('height') or 0)
+            if not restored and w >= 860 and h >= 600:
+                self.resize(w, h)
+                x = data.get('x')
+                y = data.get('y')
+                if isinstance(x, int) and isinstance(y, int):
+                    self.move(x, y)
+                restored = True
+            elif restored and not bool(data.get('maximized', False)) and w >= 860 and h >= 600:
+                # Ensure exact pixel client dimensions match what the user dragged
+                self.resize(w, h)
             if self.windowState() & Qt.WindowState.WindowMinimized:
                 self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
             screens = QGuiApplication.screens() if QGuiApplication is not None else []
@@ -23341,26 +23627,40 @@ class PalaceWindow(QMainWindow):
                     clamped_y = max(avail.top(), min(fg.y(), max_y))
                 if clamped_x != fg.x() or clamped_y != fg.y():
                     self.move(clamped_x, clamped_y)
-            if bool(data.get('maximized', False)):
+            self._restored_maximized = bool(data.get('maximized', False))
+            if self._restored_maximized:
                 self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
+            sp_sizes = data.get('splitter_sizes')
+            if isinstance(sp_sizes, list) and len(sp_sizes) == 2 and hasattr(self, 'main_splitter'):
+                try:
+                    s0, s1 = int(sp_sizes[0]), int(sp_sizes[1])
+                    if 200 <= s0 <= 520 and s1 >= 400:
+                        self.main_splitter.setSizes([s0, s1])
+                except Exception:
+                    pass
+            return True
         except Exception:
-            pass
+            return False
 
-    def _save_window_geometry(self) -> None:
+    def _save_window_geometry(self, *, force: bool = False) -> None:
         if (
-            not getattr(self, '_window_geometry_restored', False)
+            (not force and not getattr(self, '_window_geometry_restored', False))
             or getattr(self, 'demo', False)
             or os.environ.get('QT_QPA_PLATFORM') == 'offscreen'
             or self.isMinimized()
-            or self.isHidden()
+            or (not force and self.isHidden())
         ):
             return
         try:
+            if hasattr(self, '_geom_save_timer') and self._geom_save_timer.isActive():
+                self._geom_save_timer.stop()
             gpath = self._window_geometry_path()
             gpath.parent.mkdir(parents=True, exist_ok=True)
             is_max = bool(self.isMaximized())
             norm_g = self.normalGeometry() if is_max else self.geometry()
-            payload = {
+            if norm_g.width() < 640 or norm_g.height() < 480:
+                norm_g = self.geometry()
+            payload: dict[str, Any] = {
                 'geometry_b64': bytes(self.saveGeometry().toBase64()).decode('ascii'),
                 'maximized': is_max,
                 'x': int(norm_g.x()),
@@ -23368,6 +23668,13 @@ class PalaceWindow(QMainWindow):
                 'width': int(norm_g.width()),
                 'height': int(norm_g.height()),
             }
+            if hasattr(self, 'main_splitter') and self.main_splitter is not None:
+                try:
+                    szs = self.main_splitter.sizes()
+                    if len(szs) == 2 and szs[0] >= 200:
+                        payload['splitter_sizes'] = [int(szs[0]), int(szs[1])]
+                except Exception:
+                    pass
             tmp = gpath.with_suffix('.json.tmp')
             tmp.write_text(json.dumps(payload, indent=2) + '\n', encoding='utf-8')
             os.replace(tmp, gpath)
@@ -23389,6 +23696,8 @@ class PalaceWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if not getattr(self, '_window_geometry_restored', False):
+            QTimer.singleShot(140, self._arm_window_geometry_autosave)
         if hasattr(self, 'chat') and self.chat is not None:
             vp = self.chat.viewport()
             doc = self.chat.document()
@@ -24749,6 +25058,36 @@ class PalaceWindow(QMainWindow):
         self.append_status_message(f'Status: Microphone capture error — {err_msg}', severity='error', icon_prefix='✕ 🎤', force=True, render=True)
 
     def _on_voice_barge_in(self):
+        sq = getattr(self, '_active_streaming_speech_queue', None)
+        self._active_streaming_speech_queue = None
+
+        # Stop local playback immediately, including non-streaming speech.
+        try:
+            from voice_service import stop_speaking
+            stop_speaking()
+        except Exception:
+            pass
+
+        if sq is not None:
+            # Discard pending speech before collecting the spoken transcript.
+            try:
+                sq.cancel()
+            except Exception:
+                pass
+
+            # Preserve only what the user actually heard, including silence.
+            try:
+                if hasattr(sq, 'spoken_transcript'):
+                    spoken_so_far, was_cut = sq.spoken_transcript()
+                    if (
+                        hasattr(self, '_voice_companion')
+                        and self._voice_companion is not None
+                        and hasattr(self._voice_companion, 'truncate_last_reply_on_barge_in')
+                    ):
+                        self._voice_companion.truncate_last_reply_on_barge_in(spoken_so_far)
+            except Exception:
+                pass
+
         self._voice_session_gen = int(getattr(self, '_voice_session_gen', 0)) + 1
         if hasattr(self, '_pending_quorum_beats'):
             self._pending_quorum_beats.clear()
@@ -24778,13 +25117,16 @@ class PalaceWindow(QMainWindow):
         p_cfgs = load_provider_configs(self.config_path)
         talk_only = bool(getattr(self, '_talk_only_mode', False))
         live_on = bool(hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())
+        active_v_sess = getattr(self, '_active_voice_session', None)
+        if active_v_sess is not None and getattr(active_v_sess, 'active', False) and getattr(active_v_sess, 'is_direct_realtime', False):
+            return 'xai', 'grok-voice-3.0', '𝕏 Grok · Voice 3.0 Realtime ▾'
         if talk_only or live_on:
             temp_ov = str(getattr(self, '_temp_voice_agent_override', '') or '').strip().lower()
             shown_p = str(getattr(self, '_last_voice_brain_provider', '') or '').strip().lower()
             cfg_p = str(v_cfg.get('voice_llm_provider') or 'auto').strip().lower()
             eff_p = temp_ov or (shown_p if (shown_p and shown_p not in {'local', 'fallback', 'injected'}) else cfg_p)
             if not eff_p or eff_p == 'auto':
-                eff_p = next((p for p in ('gemini', 'openai', 'deepseek', 'groq', 'mistral', 'qwen', 'cohere', 'cerebras') if self.provider_states.get(p) is True), 'gemini')
+                eff_p = next((p for p in ('xai', 'gemini', 'openai', 'deepseek', 'anthropic', 'groq', 'mistral', 'qwen', 'cohere', 'cerebras') if self.provider_states.get(p) is True), 'gemini')
             raw_v_ov = str(v_cfg.get('voice_model_override') or '').strip() if not temp_ov else ''
             # Only apply voice_model_override when it belongs to the effective provider (prevents "Groq · GPT-6.2 Sol")
             if raw_v_ov and (eff_p == cfg_p or (cfg_p in {'', 'auto'} and eff_p in raw_v_ov.lower())):
@@ -24877,7 +25219,9 @@ class PalaceWindow(QMainWindow):
                     _gn_pill = str(get_provider_attribution(_sum_p, config_path=self.config_path).get('given_name') or '').strip()
                 except Exception:
                     _gn_pill = ''
-                _brain_txt = f'{_gn_pill} · {model_pill_txt}' if (_gn_pill and not model_pill_txt.lower().startswith(_gn_pill.lower())) else model_pill_txt
+                _pill_no_icon = model_pill_txt.lstrip('𝕏✦⚡🧠🌐 ').strip()
+                _dup_gn = bool(_gn_pill) and (_gn_pill.lower() in _pill_no_icon.split('·')[0].lower())
+                _brain_txt = f'{_gn_pill} · {model_pill_txt}' if (_gn_pill and not _dup_gn) else model_pill_txt
                 self.voice_brain_btn.setText(f'🧠 {_brain_txt}')
                 self.voice_brain_btn.setToolTip('Reasoning Agent (🧠): switch AI/model or edit this AI\'s personality live.')
                 self.voice_brain_btn.setStyleSheet(
@@ -24889,16 +25233,32 @@ class PalaceWindow(QMainWindow):
             if win_av is not None and hasattr(win_av, 'top_profile_pill_btn'):
                 # Left pill = single active AI model (+ given name if set)
                 _av_ai = model_pill_txt
-                if '→' in _av_ai and '·' in _av_ai:
+                actual_m = ''
+                if (
+                    str(getattr(self, '_last_voice_brain_provider', '') or '').strip().lower() == _sum_p
+                    and str(getattr(self, '_last_voice_brain_model_pill', '') or '') == model_pill_txt
+                ):
+                    # Pill text match invalidates the stored model after a manual AI/tier switch
+                    actual_m = str(getattr(self, '_last_voice_brain_model', '') or '').strip()
+                if actual_m:
+                    actual_short = format_short_model_version(_sum_p, actual_m)
+                    _av_auto = ' (Auto)' if ('→' in model_pill_txt or bool(v_cfg.get('auto_model_tiering', False))) else ''
+                    _av_dn = provider_display_name(_sum_p, config_path=self.config_path).split('(')[0].strip()
+                    _av_ai = f'{provider_icon(_sum_p)} {_av_dn} · {actual_short}{_av_auto} ▾'
+                elif '→' in _av_ai and '·' in _av_ai:
                     _p_left, _m_right = _av_ai.split('·', 1)
-                    _m_single = _m_right.split('→')[-1].strip()
+                    # [ISOLATED_LEGACY_AUDIO_2026_12]
+                    # _m_single = _m_right.split('→')[-1].strip()
+                    _m_single = _m_right.split('→')[0].strip() + ' (Auto) ▾'
                     _av_ai = f'{_p_left.strip()} · {_m_single}'
                 _av_gn = ''
                 try:
                     _av_gn = str(get_provider_attribution(_sum_p, config_path=self.config_path).get('given_name') or '').strip()
                 except Exception:
                     _av_gn = ''
-                _av_lbl = f'{_av_gn} · {_av_ai}' if (_av_gn and not _av_ai.lower().startswith(_av_gn.lower())) else _av_ai
+                _av_no_icon = _av_ai.lstrip('𝕏✦⚡🧠🌐 ').strip()
+                _av_dup_gn = bool(_av_gn) and (_av_gn.lower() in _av_no_icon.split('·')[0].lower())
+                _av_lbl = f'{_av_gn} · {_av_ai}' if (_av_gn and not _av_dup_gn) else _av_ai
                 win_av.top_profile_pill_btn.setText(f'🧠 {_av_lbl}')
                 win_av.top_profile_pill_btn.setToolTip('Reasoning Agent (🧠): switch AI or edit its personality live.')
                 win_av.top_profile_pill_btn.adjustSize()
@@ -25263,12 +25623,13 @@ class PalaceWindow(QMainWindow):
         def _apply_changes():
             p_sel = state['provider']
             t_sel = 'auto' if state['auto'] else state['tier']
-            m_sel = state['model_override'] or resolve_model_for_tier(p_sel, t_sel)
+            explicit_pin = '' if state['auto'] else str(state['model_override'] or '').strip()
+            preview_m = explicit_pin or resolve_model_for_tier(p_sel, t_sel)
             save_voice_settings(
                 {
                     'voice_llm_provider': p_sel,
                     'voice_model_tier': t_sel,
-                    'voice_model_override': m_sel,
+                    'voice_model_override': explicit_pin,
                     'auto_model_tiering': bool(state['auto']),
                 },
                 config_path=self.config_path,
@@ -25276,34 +25637,26 @@ class PalaceWindow(QMainWindow):
             self._last_voice_brain_provider = p_sel
             self._last_voice_brain_fell_back = False
             self._last_voice_brain_requested = p_sel
-            if not hasattr(self, 'active_model_overrides') or self.active_model_overrides is None:
-                self.active_model_overrides = {}
-            self.active_model_overrides[p_sel] = m_sel
-            try:
-                old_p_cfg = p_cfgs.get(p_sel) or {}
-                save_provider_config(
-                    p_sel,
-                    enabled=True,
-                    model=m_sel,
-                    base_url=old_p_cfg.get('base_url'),
-                    use_openrouter=old_p_cfg.get('use_openrouter'),
-                    config_path=self.config_path,
-                )
-            except Exception:
-                pass
-            if not (getattr(self, '_talk_only_mode', False) or (hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())):
+            in_voice_mode = (
+                getattr(self, '_talk_only_mode', False)
+                or (hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())
+            )
+            if not in_voice_mode:
                 active_cnt = sum(1 for v in self.provider_states.values() if v is True)
                 if active_cnt <= 1:
                     self._select_single_provider(p_sel)
-                    self.active_model_overrides[p_sel] = m_sel
                 else:
                     self.provider_states[p_sel] = True
                     self.set_provider_status(p_sel, 'Enabled', provider_color(p_sel))
+                if explicit_pin:
+                    if not hasattr(self, 'active_model_overrides') or self.active_model_overrides is None:
+                        self.active_model_overrides = {}
+                    self.active_model_overrides[p_sel] = explicit_pin
             self._refresh_voice_bar_pills()
             self._update_ai_pill_text()
             self._sync_voice_footer_state()
             self._apply_voice_avatar_settings()
-            short_v = format_short_model_version(p_sel, m_sel)
+            short_v = format_short_model_version(p_sel, preview_m)
             mode_note = ' (Auto Tiering ON)' if state['auto'] else f' ({state["tier"].title()} Tier)'
             self.show_notice(f'✓ Switched active model to {provider_icon(p_sel)} {provider_display_name(p_sel)} · {short_v}{mode_note}')
             dlg.accept()
@@ -25546,6 +25899,7 @@ class PalaceWindow(QMainWindow):
                     config_path=self.config_path,
                 )
             key_map = {
+                'xai': 'xai_voice_name',
                 'openai': 'voice_name',
                 'gemini': 'gemini_voice_name',
                 'deepseek': 'deepseek_voice_name',
@@ -25659,6 +26013,7 @@ class PalaceWindow(QMainWindow):
                 )
             # Keep legacy global engine voice key synced too so direct single-engine calls match
             key_map = {
+                'xai': 'xai_voice_name',
                 'openai': 'voice_name',
                 'gemini': 'gemini_voice_name',
                 'deepseek': 'deepseek_voice_name',
@@ -25728,34 +26083,66 @@ class PalaceWindow(QMainWindow):
             _add_voice_group('Available Voices', [vid for vid, _ in eng_voices], neutral_icon, max_items=16)
 
         # Live Speed Quick-Picker (1 click, never closes session)
-        cur_spd = float(v_cfg.get('speech_speed', 1.0) or 1.0)
-        spd_menu = menu.addMenu(f'⚡ Speed: {cur_spd:.2g}x')
+        is_grok_rt = bool(getattr(getattr(self, '_active_voice_session', None), 'is_direct_realtime', False))
+        cur_spd = float((v_cfg.get('xai_speech_speed', 1.0) if is_grok_rt else v_cfg.get('speech_speed', 1.0)) or 1.0)
+        spd_menu = menu.addMenu(f'⚡ Speed: {cur_spd:.2f}x')
         spd_menu.setToolTipsVisible(True)
         spd_menu.setStyleSheet(menu.styleSheet())
+
+        def _apply_live_speed_preset(sv: float):
+            try:
+                from voice_service import set_live_speed
+                set_live_speed(sv, config_path=self.config_path)
+            except ImportError:
+                save_voice_settings({'speech_speed': sv, 'xai_speech_speed': min(2.0, sv)}, config_path=self.config_path)
+                self.show_notice(f'⚡ Speech speed saved at {sv:.2f}x (live update unavailable)')
+                return
+            save_voice_settings({'speech_speed': sv, 'xai_speech_speed': min(2.0, sv)}, config_path=self.config_path)
+            active_v = getattr(self, '_active_voice_session', None)
+            if active_v is not None and hasattr(active_v, 'apply_live_setting_mutation'):
+                active_v.apply_live_setting_mutation({'xai_speech_speed': min(2.0, sv)})
+            self.show_notice(f'⚡ Speech speed set to {sv:.2f}x (applies on the next spoken sentence)')
+
         for spd_val, spd_lbl in (
-            (0.85, '0.85x — Slower, relaxed'),
-            (0.95, '0.95x — Slightly calm'),
-            (1.0, '1.0x — Normal (Default)'),
-            (1.10, '1.10x — Brisk, snappy'),
-            (1.20, '1.20x — Fast'),
-            (1.30, '1.30x — Very fast'),
+            (0.65, '0.65x — Slow (8%)'),
+            (0.85, '0.85x — Relaxed (18%)'),
+            (1.00, '1.00x — Normal (25%)'),
+            (1.20, '1.20x — Brisk (35%)'),
+            (1.45, '1.45x — Fast (48%)'),
+            (1.75, '1.75x — Very Fast (63%)'),
+            (2.10, '2.10x — Rapid (80%)'),
+            (2.50, '2.50x — Max Rapid (100%)'),
         ):
             sa = QAction(spd_lbl, spd_menu)
             sa.setCheckable(True)
-            sa.setChecked(abs(cur_spd - spd_val) < 0.03)
+            sa.setChecked(abs(cur_spd - spd_val) < 0.005)
             sa.triggered.connect(
-                lambda _c=False, sv=spd_val: (
-                    save_voice_settings({'speech_speed': sv}, config_path=self.config_path),
-                    self.show_notice(f'⚡ Speech speed set to {sv:.2g}x (applies immediately)'),
-                )
+                lambda _c=False, sv=spd_val: _apply_live_speed_preset(sv)
             )
             spd_menu.addAction(sa)
 
-        # Engine-Aware Delivery / Mood Submenu
-        mood_menu = menu.addMenu('🎭 Delivery / Mood')
+        # Engine-Aware Delivery / Mood + Natural Prosody Submenu
+        mood_menu = menu.addMenu('🎭 Delivery & Prosody')
         mood_menu.setToolTipsVisible(True)
         mood_menu.setStyleSheet(menu.styleSheet())
-        if eff_eng_for_voices in {'openai', 'gemini'}:
+        from voice_service import VOICE_PROSODY_MODES
+        cur_pros_m = str(v_cfg.get('voice_prosody_mode') or 'natural').strip().lower()
+
+        def _set_live_prosody(pm_slug: str, pm_lbl: str):
+            save_voice_settings({'voice_prosody_mode': pm_slug}, config_path=self.config_path)
+            active_v = getattr(self, '_active_voice_session', None)
+            if active_v is not None and hasattr(active_v, 'apply_live_setting_mutation'):
+                active_v.apply_live_setting_mutation({'voice_prosody_mode': pm_slug})
+            self.show_notice(f'🫁 Natural Prosody set to: {pm_lbl}')
+
+        for pm_slug, pm_lbl in VOICE_PROSODY_MODES.items():
+            pa = QAction(f'🫁 {pm_lbl}', mood_menu)
+            pa.setCheckable(True)
+            pa.setChecked(cur_pros_m == pm_slug)
+            pa.triggered.connect(lambda _c=False, s=pm_slug, l=pm_lbl: _set_live_prosody(s, l))
+            mood_menu.addAction(pa)
+        mood_menu.addSeparator()
+        if eff_eng_for_voices in {'xai', 'openai', 'gemini'}:
             cur_style = str(v_cfg.get('voice_style') or 'warm_american').strip().lower()
             for skey, (s_title, s_desc) in VOICE_STYLE_PRESETS.items():
                 ma = QAction(s_title, mood_menu)
@@ -26110,6 +26497,12 @@ class PalaceWindow(QMainWindow):
                             slots[0]['avatar_palette'] = str(clean_upd['voice_avatar_palette'])
                         clean_upd['voice_cast_slots'] = slots
                 save_voice_settings(clean_upd, config_path=self.config_path)
+                if (
+                    'conversation_pace' in clean_upd
+                    and getattr(self, '_active_voice_session', None) is not None
+                    and hasattr(self._active_voice_session, 'set_conversation_pace')
+                ):
+                    self._active_voice_session.set_conversation_pace(str(clean_upd['conversation_pace']))
                 self._apply_voice_avatar_settings()
             except Exception:
                 pass
@@ -26212,11 +26605,32 @@ class PalaceWindow(QMainWindow):
                 always_on_top=bool(v_cfg.get('voice_avatar_always_on_top', False)),
                 show_activity=bool(v_cfg.get('voice_avatar_show_activity', True)),
                 cartoon_config=v_cfg.get('cartoon_avatar_config'),
+                conversation_pace=str(v_cfg.get('conversation_pace') or 'natural'),
                 model_pill_text=f'🔊 Speech: {_av_tts_short} ▾',
                 profile_pill_text=f'🧠 {_av_ai_disp}',
             )
             raw_slots = list(v_cfg.get('voice_cast_slots') or [])
             cast_avatars: list[dict[str, Any]] = []
+            _is_grok_rt = bool(
+                getattr(self, '_active_voice_session', None) is not None
+                and getattr(getattr(self, '_active_voice_session', None), 'is_direct_realtime', False)
+            ) or bool(v_cfg.get('grok_direct_voice_mode', False) and not multi_on)
+            if _is_grok_rt and not multi_on:
+                _x_raw_gn = str(get_provider_attribution('xai', config_path=self.config_path).get('given_name') or '').strip()
+                _x_voice = str(v_cfg.get('xai_voice_name') or 'Ara').strip() or 'Ara'
+                _x_disp_name = _x_raw_gn if (_x_raw_gn and _x_raw_gn.lower() != 'grok') else 'Nova'
+                _x_pid = str(v_cfg.get('active_voice_persona') or 'normal_female').strip() or 'normal_female'
+                _x_pmeta = personas.get(_x_pid) or {}
+                _x_plbl = str(_x_pmeta.get('label') or 'Warm & Conversational').split('—')[0].strip()
+                cast_avatars.append({
+                    'slot_index': 0,
+                    'speaker_name': f'{_x_disp_name} ({_x_voice})' if _x_disp_name.lower() != _x_voice.lower() else _x_voice,
+                    'persona_label': _x_plbl,
+                    'avatar_shape': str(v_cfg.get('voice_avatar_shape') or 'neural_core'),
+                    'avatar_palette': str(v_cfg.get('voice_avatar_palette') or 'tulsa_cyan'),
+                    'provider_color': PROVIDER_CATALOG.get('xai', {}).get('color', '#e2e8f0'),
+                })
+                raw_slots = []
             _placeholders = {'', 'maya', 'liam', 'chloe', 'ethan', 'elena', 'jack', 'marcus', 'seat 1', 'seat 2', 'seat 3', 'seat 4'}
             for idx, sl in enumerate(raw_slots[:4]):
                 if not isinstance(sl, dict):
@@ -26297,15 +26711,11 @@ class PalaceWindow(QMainWindow):
         )
 
     def _maybe_open_voice_avatar_for_live_voice(self):
-        try:
-            from voice_service import load_voice_settings
-            v_cfg = load_voice_settings(self.config_path)
-            raw_mode = v_cfg.get('voice_avatar_mode')
-            mode = str(raw_mode or 'windowed').strip().lower()
-        except Exception:
-            mode = 'windowed'
-        if mode in {'windowed', 'fullscreen'}:
-            self._set_voice_avatar_mode(mode, persist=False)
+        import os
+        if os.environ.get('QT_QPA_PLATFORM') == 'offscreen':
+            return
+        # Start with persistent controls visible; fullscreen remains user-selectable.
+        self._set_voice_avatar_mode('windowed', persist=False)
 
     def _close_voice_avatar_window(self):
         win = getattr(self, '_voice_avatar_window', None)
@@ -26465,17 +26875,6 @@ class PalaceWindow(QMainWindow):
 
     @Slot()
     def _show_speech_mode_menu(self):
-        from voice_service import get_voice_command_phrases_map, load_voice_settings, save_voice_settings
-
-        v_cfg = load_voice_settings(self.config_path)
-        cur_mode = str(getattr(self, 'active_voice_mode', '') or v_cfg.get('speech_button_mode') or 'full_conversation').strip().lower()
-        if cur_mode not in {'full_conversation', 'auto_send_silent', 'input_only'}:
-            cur_mode = 'full_conversation'
-        show_skipped_on = bool(v_cfg.get('highlight_spoken_fillers', True))
-        live_on = bool(hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked())
-        cmd_map = get_voice_command_phrases_map(self.config_path)
-        submit_examples = ', '.join(f'"{p}"' for p in (cmd_map.get('submit') or [])[:3]) or '"submit query", "send this now"'
-
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
         menu.setStyleSheet(
@@ -26483,106 +26882,16 @@ class PalaceWindow(QMainWindow):
             'QMenu::item { padding: 6px 14px; border-radius: 5px; font-size: 12.5px; } '
             'QMenu::item:selected { background: #232938; }'
         )
-        prof_lbl = (self.current_squad_label or 'Active Profile').replace('&', '&&')
-        hdr = menu.addAction(f'🎙️ Speech Mode ({prof_lbl} — Never Changes Your Profile)')
-        hdr.setEnabled(False)
-        menu.addSeparator()
+        try:
+            self._populate_voice_modes_menu(menu)
 
-        def _pick_speech_mode(mode_slug: str, start_now: bool = True):
-            prev_mode = str(getattr(self, 'active_voice_mode', '') or '').strip().lower()
-            self.active_voice_mode = mode_slug
-            if mode_slug in {'input_only', 'auto_send_silent'}:
-                self._talk_only_mode = False
-            if prev_mode != mode_slug:
-                self._voice_input_clause_stack = []
-                self._voice_input_heard_clauses = []
-                if hasattr(self, 'voice_heard_strip') and mode_slug != 'input_only':
-                    self.voice_heard_strip.clear()
-                    self.voice_heard_strip.hide()
-            save_voice_settings({'speech_button_mode': mode_slug}, config_path=self.config_path)
-            active_sess = getattr(self, '_active_voice_session', None)
-            if active_sess is not None and hasattr(active_sess, '_progressive_chunk_sec'):
-                active_sess._progressive_chunk_sec = (3.5 if mode_slug == 'input_only' else 0.0)
-            self._update_ai_pill_text()
-            if start_now:
-                if hasattr(self, 'live_voice_button'):
-                    if not self.live_voice_button.isChecked():
-                        self.live_voice_button.setChecked(True)
-                    else:
-                        self._refresh_voice_bar_pills()
-                        is_silent = mode_slug in {'input_only', 'auto_send_silent'}
-                        if hasattr(self, 'voice_brain_btn'):
-                            self.voice_brain_btn.setVisible(not is_silent)
-                        for btn_attr in ('voice_tts_btn', 'voice_character_btn', 'voice_avatar_btn'):
-                            if hasattr(self, btn_attr):
-                                getattr(self, btn_attr).setVisible(not is_silent)
-                        self._sync_composer_live_bar_visibility()
-                        self._sync_voice_footer_state()
-                        if mode_slug == 'input_only':
-                            self.status_label.setTextFormat(Qt.TextFormat.PlainText)
-                            self.status_label.setText('🎤 Dictate to Box (Manual Send) · Active Profile preserved')
-                            mode_banner = (
-                                f'🎤 Dictate to Box active — words stream into input box (no auto-send, no voice reply); press Enter or say {submit_examples}.'
-                            )
-                        elif mode_slug == 'auto_send_silent':
-                            self.status_label.setTextFormat(Qt.TextFormat.PlainText)
-                            self.status_label.setText('💬 Speak & Auto-Send (No Voice Reply) · Active Profile preserved')
-                            mode_banner = (
-                                '💬 Speak & Auto-Send active — pause to send straight to AI with silent screen reply (no spoken audio).'
-                            )
-                        else:
-                            mode_banner = '🎙️ Full Conversation active — two-way spoken audio.'
-                        self.show_notice(mode_banner)
-
-        act_full = QAction('🎙️ Full Conversation (Speak && Voice Reply)', menu)
-        act_full.setCheckable(True)
-        act_full.setChecked(cur_mode == 'full_conversation')
-        act_full.setToolTip('Auto-sends on pause and speaks the AI reply out loud')
-        act_full.triggered.connect(lambda: _pick_speech_mode('full_conversation', start_now=True))
-        menu.addAction(act_full)
-
-        act_auto_silent = QAction('💬 Speak && Auto-Send (No Voice Reply)', menu)
-        act_auto_silent.setCheckable(True)
-        act_auto_silent.setChecked(cur_mode == 'auto_send_silent')
-        act_auto_silent.setToolTip('Shows your words in chat and sends automatically after a pause — silent screen reply only, zero spoken audio')
-        act_auto_silent.triggered.connect(lambda: _pick_speech_mode('auto_send_silent', start_now=True))
-        menu.addAction(act_auto_silent)
-
-        act_input = QAction('🎤 Dictate to Box (Manual Send)', menu)
-        act_input.setCheckable(True)
-        act_input.setChecked(cur_mode == 'input_only')
-        act_input.setToolTip(
-            f'Streams your spoken words into the input box with zero spoken reply — edit, press Enter/Send, or say {submit_examples} to submit!'
-        )
-        act_input.triggered.connect(lambda: _pick_speech_mode('input_only', start_now=True))
-        menu.addAction(act_input)
-
-        menu.addSeparator()
-        act_show_skipped = QAction('Show Skipped Words (Plain Text)\tCtrl+Alt+F', menu)
-        act_show_skipped.setCheckable(True)
-        act_show_skipped.setChecked(show_skipped_on)
-        act_show_skipped.setToolTip(
-            'Show skipped fillers & noises ("ummm", "cough", etc.) as plain text above the box and in chat bubbles (always stripped from AI prompt)'
-        )
-        act_show_skipped.triggered.connect(lambda checked=False: self._toggle_show_skipped_fillers(bool(checked)))
-        menu.addAction(act_show_skipped)
-
-        if live_on:
-            menu.addSeparator()
-            stop_act = QAction('⏹ Stop Speech Microphone', menu)
-            stop_act.triggered.connect(lambda: self.stop_all_voice_modes(exit_talk_only=False, notice='Speech microphone turned OFF.'))
-            menu.addAction(stop_act)
-
-        menu.addSeparator()
-        cfg_cmd_act = QAction('⚙ Voice Settings && Vocal Commands…', menu)
-        cfg_cmd_act.triggered.connect(lambda: self.open_manage_ais('Voice & Audio'))
-        menu.addAction(cfg_cmd_act)
-
-        anchor_w = getattr(self, 'speech_mode_expand_btn', None) or self.live_voice_button
-        pos = anchor_w.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 4))
-        if pos.y() < 40:
-            pos = anchor_w.mapToGlobal(QPoint(0, anchor_w.height() + 4))
-        menu.exec(pos)
+            anchor_w = getattr(self, 'speech_mode_expand_btn', None) or self.live_voice_button
+            pos = anchor_w.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 4))
+            if pos.y() < 40:
+                pos = anchor_w.mapToGlobal(QPoint(0, anchor_w.height() + 4))
+            menu.exec(pos)
+        finally:
+            menu.deleteLater()
 
     def _toggle_live_voice_mode(self, active: bool):
         from voice_service import LiveAudioSession, get_voice_command_phrases_map, is_loopback_audio_device, stop_speaking
@@ -26607,18 +26916,56 @@ class PalaceWindow(QMainWindow):
             if cur_vmode not in {'full_conversation', 'auto_send_silent', 'input_only'}:
                 cur_vmode = 'full_conversation'
             self.active_voice_mode = cur_vmode
+            if cur_vmode == 'full_conversation':
+                self._talk_only_mode = True
             self._voice_input_clause_stack = []
             self._voice_input_heard_clauses = []
             self._voice_session_gen = int(getattr(self, '_voice_session_gen', 0)) + 1
-            sess = LiveAudioSession(
-                config_path=self.config_path,
-                live_mode=True,
-                progressive_chunk_sec=(3.5 if cur_vmode == 'input_only' else 0.0),
-                on_level=self._on_voice_level_update,
-                on_utterance_ready=self._on_live_voice_utterance,
-                on_error=self._on_voice_capture_error,
-                on_barge_in=self._on_voice_barge_in,
+
+            from voice_service import load_voice_settings as _lvs_live
+            _v_cfg_now = _lvs_live(self.config_path)
+            _multi_now = bool(_v_cfg_now.get('multi_ai_voice_enabled', False))
+            _brain_p, _, _ = self._active_brain_and_model_summary()
+            _xai_key_now = (
+                CredentialStore().get_api_key('xai')
+                or CredentialStore().get_api_key('grok')
+                or ''
+            ).strip()
+            _use_grok_direct = (
+                cur_vmode == 'full_conversation'
+                and (not _multi_now)
+                and (bool(_v_cfg_now.get('grok_direct_voice_mode', False)) or _brain_p in {'xai', 'grok'})
+                and bool(_xai_key_now)
+                and os.environ.get('QT_QPA_PLATFORM') != 'offscreen'
             )
+            if _use_grok_direct:
+                from xai_realtime_voice import GrokRealtimeVoiceSession
+                self._last_voice_brain_provider = 'xai'
+                self._last_voice_brain_model = 'grok-voice-3.0'
+                sess = GrokRealtimeVoiceSession(
+                    config_path=self.config_path,
+                    on_level=self._on_voice_level_update,
+                    on_turn_completed=self._on_grok_realtime_turn_completed,
+                    on_status=self.show_notice,
+                    on_avatar_state=lambda st: self._sync_voice_avatar_status(state=st),
+                    on_error=self._on_voice_capture_error,
+                    on_barge_in=self._on_voice_barge_in,
+                    on_settings_changed=self._on_grok_live_settings_mutated,
+                    on_peer_handoff=self._on_grok_peer_handoff_completed,
+                    recent_context_getter=self._recent_voice_context_snippet,
+                    memory_context_getter=lambda: self._search_voice_memory_context()[0],
+                    save_memory_cb=lambda items: self._save_voice_memories(items, author='xai'),
+                )
+            else:
+                sess = LiveAudioSession(
+                    config_path=self.config_path,
+                    live_mode=True,
+                    progressive_chunk_sec=(3.5 if cur_vmode == 'input_only' else 0.0),
+                    on_level=self._on_voice_level_update,
+                    on_utterance_ready=self._on_live_voice_utterance,
+                    on_error=self._on_voice_capture_error,
+                    on_barge_in=self._on_voice_barge_in,
+                )
             ok, dev_desc = sess.start(self)
             if not ok:
                 self.live_voice_button.blockSignals(True)
@@ -26663,6 +27010,12 @@ class PalaceWindow(QMainWindow):
             self._sync_voice_footer_state()
             if not is_silent_mode:
                 self._maybe_open_voice_avatar_for_live_voice()
+                # Prewarm Realtime TTS while the user speaks their first sentence.
+                try:
+                    from voice_service import prewarm_openai_realtime_tts
+                    prewarm_openai_realtime_tts(config_path=self.config_path)
+                except Exception:
+                    pass
                 self._sync_voice_avatar_status(state='listening', muted=False)
             if is_loopback_audio_device(dev_desc):
                 self.show_notice(
@@ -26678,12 +27031,89 @@ class PalaceWindow(QMainWindow):
                 self.show_notice(
                     f'💬 Speak & Auto-Send ON ({dev_desc}) — Pause to send straight to AI with silent screen reply (no spoken audio).'
                 )
+            elif getattr(sess, 'is_direct_realtime', False):
+                self.show_notice(
+                    f'𝕏 Grok Direct 1-Step Voice ON ({dev_desc}) — Full Internet, GitHub, Weather, Memory & Desktop Tools active.'
+                )
             else:
                 self.show_notice(
                     f'🟢 Full Conversation Voice ON ({dev_desc}) — Switch 🧠 Thinking AI or 🔊 Voice anytime · Click ▾ to switch Speech Modes.'
                 )
         else:
             self.stop_all_voice_modes(exit_talk_only=True, notice='Speech Mode turned OFF.')
+
+    def _on_grok_peer_handoff_completed(self, md_text: str, provider_used: str = 'palace') -> None:
+        """Render a handed-off peer AI reply & executed workspace action result directly in the active chat view."""
+        clean_md = (md_text or '').strip()
+        if not clean_md:
+            return
+        prov_id = (provider_used or 'palace').strip() or 'palace'
+        self.append_message(
+            'assistant',
+            clean_md,
+            speaker=prov_id,
+            contributors=[prov_id],
+            render=True,
+            force_bottom=True,
+        )
+        self._refresh_bottom_cost_label()
+
+    def _on_grok_live_settings_mutated(self) -> None:
+        """Refresh UI pills, avatar stage, and theme immediately when Grok live-edits Fairybread settings."""
+        try:
+            from palace_config import load_ui_settings
+            new_th = str(load_ui_settings(config_path=self.config_path).get('theme') or '').strip()
+            if new_th and new_th != getattr(self, 'active_theme', ''):
+                self.apply_theme(new_th)
+        except Exception:
+            pass
+        self._refresh_voice_bar_pills()
+        self._apply_voice_avatar_settings()
+        self._sync_voice_footer_state()
+
+    def _on_grok_realtime_turn_completed(self, user_text: str, reply_text: str, voice_used: str = 'Ara') -> None:
+        """Render and persist a completed 1-step Grok Realtime voice turn cleanly in the active chat & Memory Palace."""
+        raw_u = (user_text or '').strip() or '(Spoken turn)'
+        already_appended_user = raw_u.startswith('[TYPED_SENT]')
+        u_clean = raw_u[len('[TYPED_SENT]'):].strip() if already_appended_user else raw_u
+        r_clean = (reply_text or '').strip()
+        if not r_clean:
+            return
+        self._last_voice_brain_provider = 'xai'
+        self._last_voice_brain_model = 'grok-voice-3.0'
+        if already_appended_user:
+            u_disp = u_clean
+        else:
+            u_disp = f'🎙 {u_clean}' if not u_clean.startswith('🎙') else u_clean
+            self.append_message('user', u_disp, render=False)
+        self.append_message(
+            'assistant',
+            f'**{voice_used}:** {r_clean}',
+            speaker='xai',
+            contributors=['xai'],
+            model_id='grok-voice-3.0',
+            tts_label=f'Grok Realtime ({voice_used})',
+            render=True,
+            force_bottom=True,
+        )
+        self.last_answer = r_clean
+        self.copy_button.setEnabled(True)
+        self.status_label.setText(f'𝕏 Grok {voice_used} · Live Voice Active')
+        self._persist_voice_exchange(u_disp, r_clean, provider_used='xai')
+        try:
+            mem_svc = MemoryService(db_path=self._memory_db_path())
+            if hasattr(mem_svc, 'update_shared_room_state'):
+                mem_svc.update_shared_room_state(
+                    user_text=u_clean,
+                    assistant_text=r_clean,
+                    channel='voice',
+                    speaker=voice_used,
+                )
+        except Exception:
+            pass
+        self._refresh_voice_bar_pills()
+        self._refresh_bottom_cost_label()
+        self._sync_voice_avatar_status(state='listening')
 
     def _get_voice_companion(self):
         if getattr(self, '_voice_companion', None) is None:
@@ -26837,6 +27267,14 @@ class PalaceWindow(QMainWindow):
         self._last_voice_brain_requested = req_p or ''
         if valid_prov:
             self._last_voice_brain_provider = valid_prov
+            if model_used:
+                self._last_voice_brain_model = model_used
+            elif prev_p.lower() != valid_prov.lower():
+                self._last_voice_brain_model = ''
+            try:
+                self._last_voice_brain_model_pill = self._active_brain_and_model_summary()[2]
+            except Exception:
+                self._last_voice_brain_model_pill = ''
             self._refresh_voice_bar_pills()
             self._sync_voice_footer_state()
         updated_attrs = list(getattr(decision, 'updated_attributions', None) or [])
@@ -26910,11 +27348,14 @@ class PalaceWindow(QMainWindow):
                     )
             except Exception:
                 pass
+        from voice_service import strip_expressive_vocal_tags
+        clean_disp_reply = strip_expressive_vocal_tags(disp_reply) or disp_reply
+        clean_caption_reply = strip_expressive_vocal_tags(spoken_reply) or spoken_reply
         self._apply_voice_avatar_settings()
         self._avatar_speaking_lock = bool(speak_aloud and os.environ.get('QT_QPA_PLATFORM') != 'offscreen')
         self._sync_voice_avatar_status(
             state='speaking' if speak_aloud else 'listening',
-            caption=f'{speaker_name}: {spoken_reply[:120]}' if speaker_name else spoken_reply[:135],
+            caption=f'{speaker_name}: {clean_caption_reply[:120]}' if speaker_name else clean_caption_reply[:135],
             has_visual_reply=False,
         )
 
@@ -26937,9 +27378,9 @@ class PalaceWindow(QMainWindow):
             self.show_notice(f'⇄ 🧠 Thinking AI: {provider_display_name(prev_p, config_path=self.config_path)} → {provider_display_name(valid_prov, config_path=self.config_path)}')
 
         shown_reply = (
-            f'🗣️ **{speaker_name}:** {disp_reply}'
-            if speaker_name and not disp_reply.lstrip().startswith('🗣️')
-            else disp_reply
+            f'🗣️ **{speaker_name}:** {clean_disp_reply}'
+            if speaker_name and not clean_disp_reply.lstrip().startswith('🗣️')
+            else clean_disp_reply
         )
         asst_idx = self.append_message(
             'assistant',
@@ -27296,11 +27737,44 @@ class PalaceWindow(QMainWindow):
                 else ('⏳ Transcribing & sending…' if is_auto_send_silent else ('⏳ Talk Mode listening…' if talk_only else ('⏳ Listening & thinking…' if companion_on else '⏳ Transcribing spoken prompt…')))
             )
         if (not is_input_only) and (not is_auto_send_silent) and not is_barge_candidate:
+            live_sess = getattr(self, '_active_voice_session', None)
+            if live_sess is not None:
+                live_sess.turn_thinking = True
             self._sync_voice_avatar_status(state='thinking', caption='Thinking…')
 
-        recent_snip = self._recent_voice_context_snippet()
+        # [ISOLATED_LEGACY_AUDIO_2026_12]
+        # recent_snip = self._recent_voice_context_snippet()
+        recent_snip = str(self._recent_voice_context_snippet() or '')
+        if companion_on and not bool(self.palace_code_btn.isChecked()) and self.worker is None:
+            _patch_marks = (
+                '[idle_patch',
+                'post-reboot verification',
+                'autopatch',
+                'verified source evidence',
+                '<<<target',
+            )
+            if any(mark in recent_snip.lower() for mark in _patch_marks):
+                # Self-patch tab: keep only spoken chat lines, otherwise pass no context
+                recent_snip = '\n'.join(
+                    ln for ln in recent_snip.splitlines()
+                    if '🎙' in ln and not any(mark in ln.lower() for mark in _patch_marks)
+                )
         is_no_history = self.no_history_btn.isChecked() or (not self.history_toggle.isChecked())
         allow_mem_write = not is_no_history
+
+        import inspect
+        worker_thread_kwargs = {}
+        try:
+            worker_params = inspect.signature(VoiceCompanionWorker.__init__).parameters
+            if 'thread_id' in worker_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in worker_params.values()
+            ):
+                worker_thread_kwargs['thread_id'] = str(
+                    getattr(self, 'session_id', '') or 'voice_companion_default'
+                )
+        except (TypeError, ValueError):
+            pass
 
         worker = VoiceCompanionWorker(
             wav_path,
@@ -27318,11 +27792,25 @@ class PalaceWindow(QMainWindow):
             include_palace_code=bool(self.palace_code_btn.isChecked()),
             recent_skipped_words=list(getattr(self, '_last_skipped_voice_words', []) or []),
             parent=self,
+            **worker_thread_kwargs,
         )
         self._voice_threads.append(worker)
         user_bubble_posted = [False]
         heard_disp_box = ['']
         clean_disp_box = ['']
+
+        def _on_vw_tool_progress(msg: str, gen=req_gen):
+            if gen != int(getattr(self, '_voice_session_gen', 0)):
+                return
+            msg = str(msg or '').strip()
+            if not msg:
+                return
+            if hasattr(self, 'voice_level_badge'):
+                self.voice_level_badge.setText(msg)
+            self._sync_voice_avatar_status(state='thinking', caption=msg)
+
+        if hasattr(worker, 'tool_progress'):
+            worker.tool_progress.connect(_on_vw_tool_progress)
 
         def _cleanup_vw():
             try:
@@ -27330,6 +27818,23 @@ class PalaceWindow(QMainWindow):
                     self._voice_threads.remove(worker)
             except Exception:
                 pass
+            try:
+                live_sess = getattr(self, '_active_voice_session', None)
+                if live_sess is not None and not self._voice_threads:
+                    live_sess.turn_thinking = False
+            except Exception:
+                pass
+            try:
+                if wav_path.stem.startswith((
+                    'fairybread_live_utterance_',
+                    'fairybread_live_chunk_',
+                    'fairybread_barge_candidate_',
+                )):
+                    wav_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            if getattr(self, '_active_streaming_speech_owner', None) is worker:
+                self._active_streaming_speech_owner = None
             worker.deleteLater()
 
         def _on_vw_noise_skipped(raw_noise: str, gen=req_gen):
@@ -27353,6 +27858,24 @@ class PalaceWindow(QMainWindow):
             # (prevents a trailing background noise/filler clip from silently killing a real turn)
             self._voice_turn_seq = int(getattr(self, '_voice_turn_seq', 0)) + 1
             turn_seq_box[0] = self._voice_turn_seq
+            worker.turn_seq = self._voice_turn_seq
+            # Stop older speech immediately, but never this turn's own streaming reply
+            if getattr(self, '_active_streaming_speech_owner', None) is not worker:
+                sq_prev = getattr(self, '_active_streaming_speech_queue', None)
+                if sq_prev is not None:
+                    try:
+                        sq_prev.cancel()
+                    except Exception:
+                        pass
+                    self._active_streaming_speech_queue = None
+                try:
+                    if sq_prev is not None or is_speaking(cooldown_sec=0.0):
+                        stop_speaking()
+                        self._avatar_speaking_lock = False
+                        if hasattr(self, '_pending_quorum_beats'):
+                            self._pending_quorum_beats.clear()
+                except Exception:
+                    pass
             heard_disp_box[0] = disp_clean
             clean_disp_box[0] = clean_txt
             skipped_now = [s.strip().lower() for s in re.findall(r'~~([^~\n]{1,45})~~', disp_clean) if s.strip()]
@@ -31839,6 +32362,30 @@ class PalaceWindow(QMainWindow):
             self.composer.clear()
             self.run_idle_exchange_step(operator_message=question)
             return
+        # Direct chat-box / submit-arrow (↑) bridge into active 1-Step Grok Realtime Voice call
+        active_v_sess = getattr(self, '_active_voice_session', None)
+        if (
+            active_v_sess is not None
+            and getattr(active_v_sess, 'active', False)
+            and getattr(active_v_sess, 'is_direct_realtime', False)
+            and not any(getattr(a, 'kind', '') == 'image' for a in (self.attachments or []))
+        ):
+            payload_for_grok = question
+            if self.attachments:
+                try:
+                    payload_for_grok = compose_question(question, self.attachments, allow_unlimited=True)
+                except Exception:
+                    payload_for_grok = question
+            sent_live = active_v_sess.send_text_message(payload_for_grok, display_text=question)
+            if sent_live:
+                self.last_question = question
+                self.composer.clear()
+                if self.attachments:
+                    self.attachments = []
+                    self.refresh_attachments()
+                self.append_message('user', question, render=True, force_bottom=True)
+                self.status_label.setText('𝕏 Sent to Grok Live Voice — replying…')
+                return
         if bool(getattr(self, '_talk_only_mode', False)) and not self.attachments:
             recent_snip = self._recent_voice_context_snippet()
             is_no_history = self.no_history_btn.isChecked() or (not self.history_toggle.isChecked())
@@ -34221,7 +34768,7 @@ class PalaceWindow(QMainWindow):
                 pass
 
     def closeEvent(self, event: QCloseEvent):
-        self._save_window_geometry()
+        self._save_window_geometry(force=True)
         force_quit = bool(getattr(self, '_force_quit', False))
         if (
             not force_quit
@@ -34636,9 +35183,13 @@ def main(argv=None):
             window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
     except Exception:
         pass
-    window.show()
     if args.reset_window:
+        window.show()
         window.reset_window_geometry_to_default()
+    elif getattr(window, '_restored_maximized', False):
+        window.showMaximized()
+    else:
+        window.show()
     if cli_fbskin_path:
         QTimer.singleShot(150, lambda p=cli_fbskin_path: window.install_and_activate_fbskin(p))
     if single_server is not None:

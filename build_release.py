@@ -46,6 +46,7 @@ DOC_AND_ASSET_FILES = (
     "README.md",
     "fairybread_icon.ico",
     "fairybread_icon.png",
+    "fairybread_audio_aec.dll",
 )
 
 
@@ -254,6 +255,17 @@ def write_pyinstaller_spec(
         "access_policy",
         "workspace_tools",
         "tool_registry",
+        "builtin_playbooks",
+        "xai_realtime_voice",
+        "voice_companion",
+        "voice_service",
+        "external_tool_discovery",
+        "github_tool_source",
+        "quarantined_tool_builder",
+        "verified_tool_service",
+        "verified_tool_runtime",
+        "prompt_deduplication",
+        "patch_review_policy",
         "preview_feature_catalogue",
         "cerebras.cloud.sdk",
         "PIL.Image",

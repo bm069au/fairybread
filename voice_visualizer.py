@@ -3508,6 +3508,21 @@ class VoiceAvatarStageWindow(QWidget):
         )
         self.top_voice_pill_btn.clicked.connect(self.voice_character_menu_requested.emit)
 
+        # Conversation pace: controls how long to wait after a speaking pause.
+        self._conversation_pace = "natural"
+        self.top_pace_pill_btn = QPushButton("⏱ Pace: Natural ▾", self)
+        self.top_pace_pill_btn.setObjectName("avatarTopPacePill")
+        self.top_pace_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.top_pace_pill_btn.setToolTip(
+            "Conversation Pace: Choose how much thinking room you have before the AI responds."
+        )
+        self.top_pace_pill_btn.setStyleSheet(
+            self.top_voice_pill_btn.styleSheet().replace(
+                "avatarTopVoicePill", "avatarTopPacePill"
+            )
+        )
+        self.top_pace_pill_btn.clicked.connect(self._open_conversation_pace_menu)
+
         # Top-Left 3: Tiny Cog Shortcut Button (Opens Settings directly into the Voice section while keeping this Voice window open)
         self.top_cog_btn = QPushButton("⚙", self)
         self.top_cog_btn.setObjectName("avatarTopCogBtn")
@@ -3702,6 +3717,7 @@ class VoiceAvatarStageWindow(QWidget):
         model_pill_text: str | None = None,
         profile_pill_text: str | None = None,
         voice_pill_text: str | None = None,
+        conversation_pace: str | None = None,
         theme_dict: dict[str, Any] | None = None,
         provider_color_hex: str | None = None,
         always_on_top: bool | None = None,
@@ -3722,6 +3738,8 @@ class VoiceAvatarStageWindow(QWidget):
         if voice_pill_text is not None and hasattr(self, "top_voice_pill_btn"):
             self.top_voice_pill_btn.setText(str(voice_pill_text))
             self.top_voice_pill_btn.adjustSize()
+        if conversation_pace is not None and hasattr(self, "top_pace_pill_btn"):
+            self._set_conversation_pace(conversation_pace, emit_setting=False)
         if palette_id is not None or theme_dict is not None or provider_color_hex is not None:
             if palette_id is not None:
                 self._palette_id = palette_id
@@ -3745,6 +3763,68 @@ class VoiceAvatarStageWindow(QWidget):
             self.top_customize_btn.setVisible(self._shape_id == "cartoon_character")
         self._sync_dock_compact_buttons()
         self._layout_overlays()
+
+    def _set_conversation_pace(self, slug: str, *, emit_setting: bool = True) -> None:
+        """Update the pace pill without echoing externally synchronized settings."""
+        slug = str(slug).strip().lower()
+        if slug not in {"snappy", "natural", "relaxed"}:
+            slug = "natural"
+        self._conversation_pace = slug
+        self.top_pace_pill_btn.setText(f"⏱ Pace: {slug.capitalize()} ▾")
+        self.top_pace_pill_btn.adjustSize()
+        if emit_setting:
+            self._layout_overlays()
+            self.settings_changed.emit({"conversation_pace": slug})
+
+    def _open_conversation_pace_menu(self) -> None:
+        """Show the three conversation pause presets beneath the pace pill."""
+        if QPushButton.__module__.startswith("PyQt6"):
+            from PyQt6.QtWidgets import QMenu
+        else:
+            from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(self)
+        menu.setObjectName("avatarConversationPaceMenu")
+        menu.setStyleSheet(
+            "QMenu#avatarConversationPaceMenu { "
+            "background: #111724; color: #f0f6fc; "
+            "border: 1px solid #365463; border-radius: 9px; "
+            "padding: 5px; font-size: 12px; font-weight: 600; } "
+            "QMenu#avatarConversationPaceMenu::item { "
+            "padding: 9px 18px 9px 30px; border-radius: 5px; } "
+            "QMenu#avatarConversationPaceMenu::item:selected { "
+            "background: #203c49; color: #ffffff; } "
+            "QMenu#avatarConversationPaceMenu::item:checked { "
+            "color: #5eead4; }"
+        )
+        for slug, label in (
+            ("snappy", "⚡ Snappy (~0.9s pause)"),
+            ("natural", "💬 Natural (~1.3s pause — Default)"),
+            ("relaxed", "☕ Relaxed (~1.75s thinking room)"),
+        ):
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(slug == self._conversation_pace)
+            action.setData(slug)
+
+        previous_menu_open = self._menu_open
+        self._menu_open = True
+        try:
+            anchor = self.top_pace_pill_btn.mapToGlobal(
+                QPoint(0, self.top_pace_pill_btn.height() + 5)
+            )
+            selected = menu.exec(anchor)
+            if selected is not None:
+                self._set_conversation_pace(str(selected.data()))
+        finally:
+            self._menu_open = previous_menu_open
+            menu.deleteLater()
+            if (
+                not self._menu_open
+                and self._stage_mode == "fullscreen"
+                and self._dock_revealed
+            ):
+                self._hide_dock_timer.start()
 
     def open_cartoon_customizer(self) -> None:
         if self._shape_id != "cartoon_character":
@@ -3904,9 +3984,9 @@ class VoiceAvatarStageWindow(QWidget):
         self.dock_chat_btn.setText("← Chat (Esc)" if is_full else "← Chat")
         for widget in (self.dock_avatar_btn, self.dock_mute_btn, self.dock_screen_btn, self.dock_end_btn):
             widget.setVisible(True)
-        for widget in (self.dock_activity_btn, self.dock_cost_label, self.dock_settings_btn):
+        for widget in (self.dock_activity_btn, self.dock_cost_label):
             widget.setVisible(full_set)
-        for widget in (self.dock_stop_btn, self.dock_chat_btn):
+        for widget in (self.dock_stop_btn, self.dock_chat_btn, self.dock_settings_btn):
             widget.setVisible(med_set)
 
     def _dock_shown_pos(self) -> QPoint:
@@ -4008,35 +4088,45 @@ class VoiceAvatarStageWindow(QWidget):
         dock_top = h - self._dock_frame.height() - 22
         self._activity_bar.setGeometry((w - act_w) // 2, max(12, dock_top - act_h - 8), act_w, act_h)
         self._activity_bar.setVisible(self._show_activity and h >= 320)
+        # Keep the top-right Customize area clear, including at 620px.
+        # Flow profile, model, voice, pace, cog and pin in that order.
         cur_x = 12
-        if hasattr(self, "top_profile_pill_btn"):
-            self.top_profile_pill_btn.adjustSize()
-            self.top_profile_pill_btn.move(cur_x, 10)
-            self.top_profile_pill_btn.raise_()
-            cur_x += self.top_profile_pill_btn.width() + 6
-        if hasattr(self, "top_model_pill_btn"):
-            self.top_model_pill_btn.adjustSize()
-            self.top_model_pill_btn.move(cur_x, 10)
-            self.top_model_pill_btn.raise_()
-            cur_x += self.top_model_pill_btn.width() + 6
-        if hasattr(self, "top_voice_pill_btn"):
-            self.top_voice_pill_btn.adjustSize()
-            self.top_voice_pill_btn.move(cur_x, 10)
-            self.top_voice_pill_btn.raise_()
-            cur_x += self.top_voice_pill_btn.width() + 6
-        if hasattr(self, "top_cog_btn"):
-            self.top_cog_btn.move(cur_x, 10)
-            self.top_cog_btn.raise_()
-            cur_x += self.top_cog_btn.width() + 6
-        if hasattr(self, "top_pin_btn"):
-            self.top_pin_btn.move(cur_x, 10)
-            self.top_pin_btn.raise_()
-            cur_x += self.top_pin_btn.width() + 6
+        cur_y = 10
+        first_row_limit = w - 110
         if hasattr(self, "top_customize_btn"):
             self.top_customize_btn.adjustSize()
-            cust_x = max(cur_x + 4, w - self.top_customize_btn.width() - 12)
+            cust_x = max(12, w - self.top_customize_btn.width() - 12)
+            if self._shape_id == "cartoon_character":
+                first_row_limit = min(first_row_limit, cust_x - 6)
+
+        for attr in (
+            "top_profile_pill_btn",
+            "top_model_pill_btn",
+            "top_voice_pill_btn",
+            "top_pace_pill_btn",
+            "top_cog_btn",
+            "top_pin_btn",
+        ):
+            pill = getattr(self, attr, None)
+            if pill is None:
+                continue
+            if attr.endswith("_pill_btn"):
+                pill.adjustSize()
+            pill_w = pill.width()
+            row_limit = first_row_limit if cur_y == 10 else w - 12
+            if cur_x + pill_w > row_limit and (cur_x > 12 or cur_y == 10):
+                cur_x = 12
+                cur_y += 34
+            pill.move(cur_x, cur_y)
+            pill.raise_()
+            cur_x += pill_w + 6
+
+        if hasattr(self, "top_customize_btn"):
             self.top_customize_btn.move(cust_x, 10)
-            self.top_customize_btn.setVisible(self._shape_id == "cartoon_character" and (w - cur_x) >= (self.top_customize_btn.width() + 14))
+            self.top_customize_btn.setVisible(
+                self._shape_id == "cartoon_character"
+                and w >= self.top_customize_btn.width() + 24
+            )
             self.top_customize_btn.raise_()
         self._dock_frame.raise_()
         self._activity_bar.raise_()

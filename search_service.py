@@ -9,6 +9,7 @@ import html
 import io
 import json
 import math
+import os
 import re
 import time
 from pathlib import Path
@@ -2831,6 +2832,62 @@ def _search_bing_rss(query: str, max_results: int = 8, angle: str = "general") -
         pass
     return hits
 
+def _search_google_news_rss(query: str, max_results: int = 5, angle: str = "live_news") -> list[WebSearchHit]:
+    """Fetch dated Australian Google News RSS headlines without a paid API."""
+    try:
+        url = "https://news.google.com/rss/search?" + urllib_parse.urlencode(
+            {"q": query, "hl": "en-AU", "gl": "AU", "ceid": "AU:en"}
+        )
+    except Exception:
+        return []
+    return _fetch_google_news_feed(url, max_results, angle, "google_news")
+
+def _fetch_google_news_top_headlines(max_results: int = 5, angle: str = "top_headlines") -> list[WebSearchHit]:
+    """Fetch Australian Google News editorial Top Stories without a search query."""
+    return _fetch_google_news_feed(
+        "https://news.google.com/rss?hl=en-AU&gl=AU&ceid=AU:en",
+        max_results,
+        angle,
+        "google_news_top",
+    )
+
+def _fetch_google_news_feed(
+    url: str,
+    max_results: int,
+    angle: str,
+    source: str,
+) -> list[WebSearchHit]:
+    """Fetch and parse Google News RSS items using consistent dated snippets."""
+    hits: list[WebSearchHit] = []
+    try:
+        req = urllib_request.Request(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) FairybreadResearch/1.0"},
+        )
+        with urllib_request.urlopen(req, timeout=4.0) as resp:
+            xml_bytes = resp.read(2_000_000)
+        root = ET.fromstring(xml_bytes)
+        for item in root.findall("./channel/item")[:max_results]:
+            title = _clean_html_to_text(item.findtext("title") or "", 180)
+            link = (item.findtext("link") or "").strip()
+            pub_date = (item.findtext("pubDate") or "").strip()
+            desc = _clean_html_to_text(item.findtext("description") or "", 260)
+            snip = f"Published: {pub_date} — {desc}" if pub_date else desc
+            if not link.startswith(("http://", "https://")):
+                continue
+            hits.append(
+                WebSearchHit(
+                    title=title or link,
+                    url=link,
+                    snippet=snip,
+                    source=source,
+                    angle=angle,
+                )
+            )
+    except Exception:
+        pass
+    return hits
+
 
 def _search_duckduckgo_html(query: str, max_results: int = 8, angle: str = "general") -> list[WebSearchHit]:
     hits: list[WebSearchHit] = []
@@ -2956,9 +3013,14 @@ def run_multi_tier_search(
     question: str,
     depth: str = "light",
     active_providers: list[str] | None = None,
+    *,
+    mode: str = "general",
 ) -> ShardedSearchBundle:
     """Execute a 3-tier web search ('light', 'moderate', or 'deep') with URL deduplication,
     optional full-page extraction, and non-overlapping per-agent shard assignment.
+
+    Explicit mode="headlines" prioritizes editorial Top Stories and recent news.
+    The caller selects the mode; no query-based intent guessing is performed.
     """
     norm_depth = (depth or "light").strip().lower()
     if norm_depth not in {"light", "moderate", "deep"}:
@@ -2970,6 +3032,13 @@ def run_multi_tier_search(
 
     with ThreadPoolExecutor(max_workers=8) as ex:
         futs = []
+        # Intent is supplied explicitly by the caller, never inferred from text.
+        news_query = angles[0][1] if angles else question
+        news_futs = []
+        if mode == "headlines":
+            news_futs.append(ex.submit(_fetch_google_news_top_headlines, 5, "top_headlines"))
+            news_query = f"{news_query} when:2d"
+        news_futs.append(ex.submit(_search_google_news_rss, news_query, 5, "live_news"))
         if ds_search_key and angles:
             futs.append(ex.submit(_search_deepseek_api, angles[0][1], 8, "primary", api_key=ds_search_key))
         if angles:
@@ -2980,11 +3049,26 @@ def run_multi_tier_search(
         futs.append(ex.submit(_search_wikipedia_api, question[:100], 3 if norm_depth == "light" else 5, "reference"))
         if norm_depth in {"moderate", "deep"}:
             futs.append(ex.submit(_search_hn_algolia, question[:100], 4 if norm_depth == "moderate" else 6, "community"))
-        for f in as_completed(futs):
+
+        # All providers run concurrently. Collect editorial headlines before
+        # recent query news, independently of network completion timing.
+        news_hits: list[WebSearchHit] = []
+        for news_future in news_futs:
+            try:
+                news_hits.extend(news_future.result() or [])
+            except Exception:
+                pass
+
+        # Headlines mode puts both news feeds ahead of web hits before URL
+        # deduplication. General mode retains its original four leading slots.
+        leading_news = len(news_hits) if mode == "headlines" else 4
+        raw_hits.extend(news_hits[:leading_news])
+        for f in futs:
             try:
                 raw_hits.extend(f.result() or [])
             except Exception:
                 pass
+        raw_hits.extend(news_hits[leading_news:])
 
     # Deduplicate by normalized URL
     deduped: list[WebSearchHit] = []
@@ -2996,7 +3080,7 @@ def run_multi_tier_search(
         seen_urls.add(u_key)
         deduped.append(h)
 
-    max_total = 8 if norm_depth == "light" else (16 if norm_depth == "moderate" else 28)
+    max_total = 10 if norm_depth == "light" else (16 if norm_depth == "moderate" else 28)
     deduped = deduped[:max_total]
 
     # Full-page extraction for Moderate (top 6 pages) and Deep (top 16 pages)

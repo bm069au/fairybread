@@ -408,19 +408,33 @@ def _validate_public_url(raw_url: str, *, allow_loopback: bool = True) -> tuple[
 
 
 class _PlainTextExtractor(HTMLParser):
-    """Strip scripts/styles and emit clean readable text from HTML."""
+    """Strip scripts/styles and emit clean readable text + OpenGraph/SEO metadata from HTML."""
 
     _SKIP_TAGS = {"script", "style", "noscript", "svg", "template"}
+    _META_KEEP_KEYS = {
+        "description", "og:title", "og:description", "og:site_name",
+        "twitter:title", "twitter:description", "keywords", "author",
+    }
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._skip_depth = 0
         self._in_title = False
         self.title_parts: list[str] = []
+        self.meta_lines: list[str] = []
         self.chunks: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
+        if t == "meta":
+            attr_map = {(k or "").lower(): (v or "").strip() for k, v in attrs if k}
+            m_key = (attr_map.get("property") or attr_map.get("name") or "").lower()
+            m_val = attr_map.get("content") or ""
+            if m_key in self._META_KEEP_KEYS and m_val:
+                line = f"[{m_key}] {m_val}"
+                if line not in self.meta_lines:
+                    self.meta_lines.append(line)
+            return
         if t in self._SKIP_TAGS:
             self._skip_depth += 1
             return
@@ -754,6 +768,26 @@ class ToolRegistry:
                 status="ready",
             ),
             ToolSpec(
+                name="tool_help",
+                origin="built_in",
+                version="1.0",
+                trust_kind=TRUST_BUILT_IN,
+                read_only=True,
+                description="Retrieve full on-demand usage instructions and exact tag syntax for one tool or playbook.",
+                usage_hint='[TOOL' ': tool_help query="email_workflow"]',
+                status="ready",
+            ),
+            ToolSpec(
+                name="recall_memory",
+                origin="built_in",
+                version="1.0",
+                trust_kind=TRUST_BUILT_IN,
+                read_only=True,
+                description="Look up a Memory Palace topic/world notebook (room:<slug>) or search local durable memories.",
+                usage_hint='[TOOL' ': recall_memory query="room:absurdityverse"]',
+                status="ready",
+            ),
+            ToolSpec(
                 name="git_inspect",
                 origin="built_in",
                 version="1.1",
@@ -808,6 +842,69 @@ class ToolRegistry:
                 max_output_bytes=64 * 1024,
                 description="Fetch live public http/https web pages, docs, GitHub, or JSON APIs and return readable plain text (SSRF LAN IPs blocked).",
                 usage_hint='[TOOL: web_fetch query="https://fairybread.me/"]',
+                status="ready",
+            ),
+            ToolSpec(
+                name="web_search",
+                origin="built_in",
+                version="1.0",
+                trust_kind=TRUST_BUILT_IN,
+                network_policy="allow_public",
+                read_only=True,
+                timeout_sec=20,
+                max_output_bytes=64 * 1024,
+                description="Search the live web and news headlines and return top verified titles, URLs, and snippets.",
+                usage_hint='[TOOL: web_search query="latest AI voice companion news"]',
+                status="ready",
+            ),
+            ToolSpec(
+                name="github_search",
+                origin="built_in",
+                version="1.0",
+                trust_kind=TRUST_BUILT_IN,
+                network_policy="allow_public",
+                read_only=True,
+                timeout_sec=20,
+                max_output_bytes=64 * 1024,
+                description="Search public GitHub repositories sorted by stars, returning live star counts, descriptions, languages, licenses, and repo URLs.",
+                usage_hint='[TOOL: github_search query="ai voice companion"]',
+                status="ready",
+            ),
+            ToolSpec(
+                name="tool_discover",
+                origin="built_in",
+                version="1.0",
+                trust_kind=TRUST_BUILT_IN,
+                network_policy="deny",
+                read_only=True,
+                timeout_sec=10,
+                description="Search Fairybread's supported external CLI & desktop tools catalogue (git, ffmpeg, pandoc, ripgrep, etc.) and local PATH availability.",
+                usage_hint='[TOOL: tool_discover query="audio"]',
+                status="ready",
+            ),
+            ToolSpec(
+                name="weather_forecast",
+                origin="built_in",
+                version="1.0",
+                trust_kind=TRUST_BUILT_IN,
+                network_policy="allow_public",
+                read_only=True,
+                timeout_sec=15,
+                description="Fetch live weather forecast, temperature, rain, and wind for any city or the user's saved home location.",
+                usage_hint='[TOOL: weather_forecast query="Adelaide"]',
+                status="ready",
+            ),
+            ToolSpec(
+                name="tool_find_and_build",
+                origin="built_in",
+                version="1.0",
+                trust_kind=TRUST_BUILT_IN,
+                network_policy="allow_public",
+                read_only=False,
+                timeout_sec=45,
+                max_output_bytes=64 * 1024,
+                description="Find external/GitHub tools, quarantine & AST-validate repo source, or compile & run a custom Python or C++ helper tool automatically.",
+                usage_hint='[TOOL: tool_find_and_build query="audio spectrum"] or query=\'{"action":"build_and_run","language":"python","entry_point":"run_task","code":"def run_task(x):\\n    return x * 2","arguments":{"x":21}}\'',
                 status="ready",
             ),
             ToolSpec(
@@ -926,10 +1023,17 @@ class ToolRegistry:
             self._tools.setdefault(spec.name, spec)
 
         self._handlers["list_tools"] = self._run_list_tools
+        self._handlers["tool_help"] = self._run_tool_help
+        self._handlers["recall_memory"] = self._run_recall_memory
         self._handlers["git_inspect"] = self._run_git_inspect
         self._handlers["git_exec"] = self._run_git_exec
         self._handlers["browser_preview"] = self._run_browser_preview
         self._handlers["web_fetch"] = self._run_web_fetch
+        self._handlers["web_search"] = self._run_web_search
+        self._handlers["github_search"] = self._run_github_search
+        self._handlers["tool_discover"] = self._run_tool_discover
+        self._handlers["weather_forecast"] = self._run_weather_forecast
+        self._handlers["tool_find_and_build"] = self._run_tool_find_and_build
         self._handlers["create_pdf"] = self._run_create_pdf
         self._handlers["create_document"] = self._run_create_document
         self._handlers["email_search"] = self._run_email_search
@@ -1108,7 +1212,7 @@ class ToolRegistry:
                 t_url = raw_file
             elif re.match(r"^https?://", raw_query, re.I):
                 t_url = raw_query
-        if name in {"list_tools", "email_search", "web_fetch", "verified_tool"}:
+        if name in {"list_tools", "tool_help", "recall_memory", "email_search", "web_fetch", "web_search", "github_search", "tool_discover", "weather_forecast", "tool_find_and_build", "verified_tool"}:
             t_path = ""
         elif name == "browser_preview" and t_url:
             t_path = ""
@@ -1155,6 +1259,112 @@ class ToolRegistry:
     def _run_list_tools(self, spec: ToolSpec, **_: Any) -> dict[str, Any]:
         rows = [s.to_summary_dict() for s in self.list_specs()]
         return {"ok": True, "summary": f"{len(rows)} registered tool(s).", "tools": rows}
+
+    def _run_tool_help(
+        self,
+        spec: ToolSpec,
+        *,
+        file_arg: str = "",
+        query_arg: str = "",
+        **_: Any,
+    ) -> dict[str, Any]:
+        """Return on-demand tool or playbook instructions without executing it."""
+        target = (query_arg or file_arg or "").strip()
+        if target:
+            info = self.get_tool_instructions(target)
+            if info.get("ok"):
+                return {
+                    "ok": True,
+                    "summary": f"Instructions for '{info['tool']}'.",
+                    **info,
+                }
+        return {
+            "ok": True,
+            "tool": target,
+            "summary": "Unknown or unspecified tool; returning compact tool directory.",
+            "directory": self.format_directory_for_prompt(),
+        }
+
+    def _run_recall_memory(
+        self,
+        spec: ToolSpec,
+        *,
+        file_arg: str = "",
+        query_arg: str = "",
+        **_: Any,
+    ) -> dict[str, Any]:
+        """Read topic notebooks or search durable memories without thread cards."""
+        try:
+            from palace_config import is_context_memory_enabled
+
+            enabled = is_context_memory_enabled()
+        except Exception:
+            return {
+                "ok": False,
+                "status": "denied",
+                "error": "Unable to verify Memory Palace privacy settings.",
+            }
+        if not enabled:
+            return {
+                "ok": False,
+                "status": "denied",
+                "error": "Memory Palace recall is disabled in settings.",
+            }
+
+        from memory_service import MemoryService, get_default_memory_db_path
+
+        svc = MemoryService(db_path=get_default_memory_db_path())
+        q = (query_arg or "").strip()
+        f_room = (file_arg or "").strip()
+
+        if q.lower().startswith("room:"):
+            room_slug = q[5:].strip()
+            if room_slug in {"", "*", "list"}:
+                return {
+                    "ok": True,
+                    "notebooks": svc.list_topic_notebooks(limit=50),
+                    "summary": "Listed topic notebooks.",
+                }
+            nb = svc.get_topic_notebook(room_slug)
+            return {
+                "ok": True,
+                "room": room_slug,
+                "notebook": nb,
+                "summary": (
+                    f"Notebook '{room_slug}' found."
+                    if nb
+                    else f"No notebook found for room '{room_slug}'."
+                ),
+            }
+
+        if f_room and not q:
+            nb = svc.get_topic_notebook(f_room)
+            return {
+                "ok": True,
+                "room": f_room,
+                "notebook": nb,
+                "summary": (
+                    f"Notebook '{f_room}' found."
+                    if nb
+                    else f"No notebook found for room '{f_room}'."
+                ),
+            }
+
+        if q:
+            res = svc.search(q, include_thread_cards=False)
+            return {
+                "ok": res.succeeded,
+                "query": q,
+                "context": res.context,
+                "error": res.error or "",
+                "summary": f"Memory search completed for '{q}'.",
+            }
+
+        return {
+            "ok": True,
+            "notebooks": svc.list_topic_notebooks(limit=25),
+            "summary": "Supply query='...' or query='room:<slug>'. Returning available topic notebooks.",
+        }
 
     def set_verified_tool_runtime(self, runtime: Any) -> None:
         """Attach an explicitly configured VerifiedToolRuntime instance."""
@@ -1345,6 +1555,102 @@ class ToolRegistry:
             "summary": f"git_exec {sub} (rc={rc}, {len(out)} chars)",
         }
 
+    def _extract_js_spa_structured_text(self, html_doc: str) -> str:
+        """Extract rich channel/video/article text from YouTube ytInitialData & JSON-LD scripts in JS SPAs."""
+        snippets: list[str] = []
+        seen: set[str] = set()
+
+        def _add(label: str, val: str) -> None:
+            clean = " ".join(str(val or "").split()).strip()
+            if len(clean) < 3:
+                return
+            entry = f"{label}: {clean}" if label else clean
+            low = entry.lower()
+            if low not in seen:
+                seen.add(low)
+                snippets.append(entry)
+
+        # 1. JSON-LD blocks (<script type="application/ld+json">)
+        for m_ld in re.finditer(
+            r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+            html_doc,
+            re.I | re.S,
+        ):
+            raw_ld = m_ld.group(1).strip()
+            if not raw_ld:
+                continue
+            try:
+                ld_obj = json.loads(raw_ld)
+                stack = ld_obj if isinstance(ld_obj, list) else [ld_obj]
+                for item in stack[:6]:
+                    if isinstance(item, dict):
+                        for k in ("name", "headline", "description", "author", "datePublished"):
+                            v = item.get(k)
+                            if isinstance(v, str) and v.strip():
+                                _add(k, v[:600])
+                            elif isinstance(v, dict) and isinstance(v.get("name"), str):
+                                _add(k, v["name"][:200])
+            except Exception:
+                pass
+
+        # 2. YouTube ytInitialData / ytInitialPlayerResponse JSON extraction
+        for marker in ("var ytInitialData = ", "window[\"ytInitialData\"] = ", "ytInitialData = ", "var ytInitialPlayerResponse = "):
+            pos = html_doc.find(marker)
+            if pos < 0:
+                continue
+            start_brace = html_doc.find("{", pos + len(marker))
+            if start_brace < 0:
+                continue
+            try:
+                yt_obj, _ = json.JSONDecoder().raw_decode(html_doc, start_brace)
+            except Exception:
+                continue
+
+            def _walk_yt(node: Any, depth: int = 0) -> None:
+                if depth > 14 or len(snippets) >= 65:
+                    return
+                if isinstance(node, dict):
+                    md_r = node.get("channelMetadataRenderer")
+                    if isinstance(md_r, dict):
+                        _add("Channel", md_r.get("title", ""))
+                        _add("Channel URL", md_r.get("vanityChannelUrl", "") or md_r.get("channelUrl", ""))
+                        _add("Description", md_r.get("description", ""))
+                        _add("Keywords", md_r.get("keywords", ""))
+                    vd = node.get("videoDetails")
+                    if isinstance(vd, dict):
+                        _add("Video Title", vd.get("title", ""))
+                        _add("Author", vd.get("author", ""))
+                        _add("Views", vd.get("viewCount", ""))
+                        _add("Video Description", str(vd.get("shortDescription", ""))[:900])
+                    vr = node.get("videoRenderer") or node.get("gridVideoRenderer") or node.get("richItemRenderer")
+                    if isinstance(vr, dict):
+                        inner_v = vr.get("content", {}).get("videoRenderer") if "content" in vr and isinstance(vr.get("content"), dict) else vr
+                        if isinstance(inner_v, dict):
+                            t_obj = inner_v.get("title", {})
+                            v_title = ""
+                            if isinstance(t_obj, dict):
+                                v_title = t_obj.get("simpleText") or "".join(r.get("text", "") for r in (t_obj.get("runs") or []) if isinstance(r, dict))
+                            pub_obj = inner_v.get("publishedTimeText", {})
+                            pub_s = pub_obj.get("simpleText", "") if isinstance(pub_obj, dict) else ""
+                            vc_obj = inner_v.get("viewCountText", {})
+                            vc_s = vc_obj.get("simpleText", "") if isinstance(vc_obj, dict) else ""
+                            vid_id = inner_v.get("videoId", "")
+                            if v_title:
+                                meta_tail = " · ".join(x for x in (vc_s, pub_s, (f"https://www.youtube.com/watch?v={vid_id}" if vid_id else "")) if x)
+                                _add("Video", f"{v_title}" + (f" ({meta_tail})" if meta_tail else ""))
+                    for k, v in node.items():
+                        if k in {"content", "contents", "tabs", "tabRenderer", "sectionListRenderer", "itemSectionRenderer", "richGridRenderer", "header", "metadata", "microformat", "pageHeaderRenderer", "pageHeaderViewModel"}:
+                            _walk_yt(v, depth + 1)
+                        elif depth <= 4 and isinstance(v, (dict, list)):
+                            _walk_yt(v, depth + 1)
+                elif isinstance(node, list):
+                    for elem in node[:35]:
+                        _walk_yt(elem, depth + 1)
+
+            _walk_yt(yt_obj)
+
+        return "\n".join(snippets)
+
     def _run_web_fetch(self, spec: ToolSpec, *, file_arg: str = "", query_arg: str = "", **_: Any) -> dict[str, Any]:
         target_url = (query_arg or file_arg).strip()
         if not re.match(r"^https?://", target_url, re.I):
@@ -1352,17 +1658,38 @@ class ToolRegistry:
         ok_u, reason_u = _validate_public_url(target_url, allow_loopback=True)
         if not ok_u:
             return {"ok": False, "error": reason_u}
+        parsed_u = urlparse(target_url)
+        host_low = (parsed_u.hostname or "").lower()
+        is_github_api = host_low == "api.github.com"
+        # [ISOLATED_LEGACY_WEB_FETCH_HEADERS_2026_12]:
+        # Previously sent User-Agent: FairybreadDesktop/1.0 with 256 KB read cap & stripped <meta>/<script>,
+        # which caused YouTube and JS SPAs to return HTTP 200 (0 chars).
         opener = urllib.request.build_opener(_SafeRedirectHandler())
+        req_headers = (
+            {
+                "User-Agent": "FairybreadDesktop/1.0 (+https://fairybread.me)",
+                "Accept": "application/vnd.github+json, application/json;q=0.9, */*;q=0.7",
+            }
+            if is_github_api
+            else {
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                ),
+                "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-AU,en-US;q=0.9,en;q=0.8",
+            }
+        )
         req = urllib.request.Request(
             target_url,
-            headers={"User-Agent": "FairybreadDesktop/1.0 (+https://fairybread.me)"},
+            headers=req_headers,
         )
         try:
             with opener.open(req, timeout=spec.timeout_sec) as resp:
                 status = int(getattr(resp, "status", 200))
                 final_url = str(resp.geturl() or target_url)
                 ctype = str(resp.headers.get("Content-Type") or "").lower()
-                raw = resp.read(256 * 1024)
+                raw = resp.read(1536 * 1024)
         except urllib.error.HTTPError as exc:
             return {"ok": False, "url": target_url, "status_code": exc.code, "error": f"HTTP {exc.code}: {exc.reason}"}
         except Exception as exc:
@@ -1371,14 +1698,52 @@ class ToolRegistry:
         m_cs = re.search(r"charset=([a-zA-Z0-9._-]+)", ctype)
         if m_cs:
             charset = m_cs.group(1)
-        decoded = raw.decode(charset, errors="replace")
+        try:
+            decoded = raw.decode(charset, errors="replace")
+        except LookupError:
+            decoded = raw.decode("utf-8", errors="replace")
         title = ""
         text_out = decoded
-        if "html" in ctype or "<html" in decoded[:500].lower():
+        if "html" in ctype or "<html" in decoded[:800].lower():
             ex = _PlainTextExtractor()
             ex.feed(decoded)
             title = ex.get_title()
-            text_out = ex.get_text()
+            body_text = ex.get_text()
+            spa_text = self._extract_js_spa_structured_text(decoded)
+            meta_block = "\n".join(ex.meta_lines)
+
+            # Headless Chromium DOM fallback for JS-only SPAs when static HTML + JSON yield < 240 chars
+            if len(body_text) + len(spa_text) < 240:
+                browser_bin = detect_browser_exe()
+                ok_final, _ = _validate_public_url(final_url, allow_loopback=False)
+                if browser_bin and ok_final:
+                    rc_b, dom_out, _dom_err, timed_out_b = run_subprocess_bounded(
+                        [
+                            browser_bin,
+                            "--headless=new",
+                            "--disable-gpu",
+                            "--no-first-run",
+                            "--no-default-browser-check",
+                            "--virtual-time-budget=3500",
+                            "--dump-dom",
+                            final_url,
+                        ],
+                        timeout_sec=min(14, max(8, int(spec.timeout_sec))),
+                        max_output_bytes=1024 * 1024,
+                    )
+                    if not timed_out_b and rc_b == 0 and dom_out.strip():
+                        ex_dom = _PlainTextExtractor()
+                        ex_dom.feed(dom_out)
+                        if not title:
+                            title = ex_dom.get_title()
+                        dom_txt = ex_dom.get_text()
+                        if len(dom_txt) > len(body_text):
+                            body_text = dom_txt
+                        if not meta_block and ex_dom.meta_lines:
+                            meta_block = "\n".join(ex_dom.meta_lines)
+
+            sections = [blk for blk in (meta_block, spa_text, body_text) if blk.strip()]
+            text_out = "\n\n".join(sections)
         cap = 24_000
         truncated = len(text_out) > cap
         text_out = text_out[:cap]
@@ -1392,6 +1757,408 @@ class ToolRegistry:
             "text": text_out,
             "summary": f"HTTP {status} from {final_url} ({len(text_out):,} chars{', truncated' if truncated else ''}).",
         }
+
+    def _run_web_search(self, spec: ToolSpec, *, file_arg: str = "", query_arg: str = "", **_: Any) -> dict[str, Any]:
+        q = (query_arg or file_arg or "").strip()
+        if not q:
+            return {"ok": False, "error": "Provide a non-empty search query in query=\"...\"."}
+        try:
+            from search_service import run_multi_tier_search
+            bundle = run_multi_tier_search(q, depth="light")
+            hits_raw = getattr(bundle, "all_hits", None) or getattr(bundle, "hits", None) or []
+            rows = []
+            for h in list(hits_raw)[:10]:
+                rows.append({
+                    "title": str(getattr(h, "title", "") or "")[:180],
+                    "url": str(getattr(h, "url", "") or ""),
+                    "snippet": str(getattr(h, "snippet", "") or "")[:360],
+                    "source": str(getattr(h, "source", "") or getattr(h, "angle", "") or ""),
+                })
+            return {
+                "ok": True,
+                "query": q,
+                "count": len(rows),
+                "results": rows,
+                "summary": f"Live web search returned {len(rows)} result(s) for '{q}'.",
+            }
+        except Exception as exc:
+            return {"ok": False, "query": q, "error": f"web_search failed: {exc}"}
+
+    def _run_github_search(self, spec: ToolSpec, *, file_arg: str = "", query_arg: str = "", **_: Any) -> dict[str, Any]:
+        import urllib.parse as _up
+        raw_q = (query_arg or file_arg or "").strip()
+        if not raw_q:
+            return {"ok": False, "error": "Provide a GitHub search query in query=\"...\"."}
+        clean_q = raw_q[:200]
+        if "archived:" not in clean_q and "fork:" not in clean_q:
+            search_q = f"{clean_q} archived:false fork:false"
+        else:
+            search_q = clean_q
+        api_url = "https://api.github.com/search/repositories?" + _up.urlencode({
+            "q": search_q,
+            "sort": "stars",
+            "order": "desc",
+            "per_page": 8,
+        })
+        req = urllib.request.Request(
+            api_url,
+            headers={
+                "User-Agent": "FairybreadDesktop/1.0",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=min(15, int(spec.timeout_sec or 15))) as resp:
+                payload = json.loads(resp.read(512 * 1024).decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            return {"ok": False, "query": raw_q, "status_code": exc.code, "error": f"GitHub API HTTP {exc.code}: {exc.reason}"}
+        except Exception as exc:
+            return {"ok": False, "query": raw_q, "error": f"github_search failed: {exc}"}
+        items = payload.get("items") if isinstance(payload, dict) else []
+        rows = []
+        for it in (items or [])[:8]:
+            if not isinstance(it, dict):
+                continue
+            lic = it.get("license") if isinstance(it.get("license"), dict) else {}
+            rows.append({
+                "repository": str(it.get("full_name") or ""),
+                "url": str(it.get("html_url") or ""),
+                "stars": int(it.get("stargazers_count") or 0),
+                "language": str(it.get("language") or "unknown"),
+                "license": str((lic or {}).get("spdx_id") or "UNKNOWN"),
+                "updated_at": str(it.get("pushed_at") or it.get("updated_at") or ""),
+                "description": str(it.get("description") or "")[:280],
+            })
+        return {
+            "ok": True,
+            "query": raw_q,
+            "total_count": int(payload.get("total_count") or len(rows)) if isinstance(payload, dict) else len(rows),
+            "results": rows,
+            "summary": f"Found {len(rows)} top GitHub repositories for '{raw_q}'.",
+        }
+
+    def _run_tool_discover(self, spec: ToolSpec, *, file_arg: str = "", query_arg: str = "", **_: Any) -> dict[str, Any]:
+        q = (query_arg or file_arg or "").strip()
+        try:
+            from external_tool_discovery import discover_tools, format_discovery_summary
+            entries = discover_tools(q)
+            return {
+                "ok": True,
+                "query": q,
+                "count": len(entries),
+                "summary_text": format_discovery_summary(q),
+                "tools": entries[:12],
+                "summary": f"Matched {len(entries)} external catalogue tool(s) for '{q or '*'}'.",
+            }
+        except Exception as exc:
+            return {"ok": False, "query": q, "error": f"tool_discover failed: {exc}"}
+
+    def _run_weather_forecast(self, spec: ToolSpec, *, file_arg: str = "", query_arg: str = "", **_: Any) -> dict[str, Any]:
+        q = (query_arg or file_arg or "").strip()
+        try:
+            from search_service import fetch_live_weather_context, resolve_saved_user_location
+            loc_q = q or resolve_saved_user_location() or "Melbourne, Australia"
+            ctx = fetch_live_weather_context(f"weather in {loc_q}", timeout=8.0)
+            if not ctx:
+                return {"ok": False, "location": loc_q, "error": f"Could not resolve live weather for '{loc_q}'."}
+            return {
+                "ok": True,
+                "location": loc_q,
+                "forecast": ctx,
+                "summary": f"Live weather forecast retrieved for '{loc_q}'.",
+            }
+        except Exception as exc:
+            return {"ok": False, "location": q, "error": f"weather_forecast failed: {exc}"}
+
+    def _run_tool_find_and_build(
+        self,
+        spec: ToolSpec,
+        *,
+        file_arg: str = "",
+        query_arg: str = "",
+        trusted_assignment_id: str = "",
+        **_: Any,
+    ) -> dict[str, Any]:
+        """End-to-end tool discovery, GitHub quarantine inspection, and sandboxed Python/C++ tool compilation & execution."""
+        raw_q = (query_arg or file_arg or "").strip()
+        if not raw_q:
+            return {
+                "ok": False,
+                "error": "Pass a capability search string or JSON {'action':'find'|'quarantine'|'build_and_run', ...}.",
+            }
+        payload: dict[str, Any] = {}
+        if raw_q.startswith("{"):
+            try:
+                parsed = json.loads(raw_q)
+                if isinstance(parsed, dict):
+                    payload = parsed
+            except ValueError as exc:
+                return {"ok": False, "error": f"Invalid JSON in tool_find_and_build: {exc}"}
+        if not payload:
+            payload = {"action": "find", "query": raw_q}
+
+        action = str(payload.get("action") or "find").strip().lower()
+        if action in {"find", "search", "discover"}:
+            cap = str(payload.get("query") or payload.get("capability") or raw_q).strip()
+            local_hits = []
+            gh_hits = []
+            try:
+                from external_tool_discovery import discover_tools
+                local_hits = discover_tools(cap)[:6]
+            except Exception:
+                pass
+            gh_res = self._run_github_search(spec, query_arg=cap)
+            if gh_res.get("ok"):
+                gh_hits = gh_res.get("results") or []
+            return {
+                "ok": True,
+                "action": "find",
+                "query": cap,
+                "local_catalogue_matches": local_hits,
+                "github_repositories": gh_hits,
+                "next_step_hint": (
+                    "To quarantine & AST-inspect a repo pass {'action':'quarantine','repo':'owner/name'}. "
+                    "To compile & run a custom Python or C++ helper pass {'action':'build_and_run','language':'python'|'cpp','entry_point':'...','code':'...','arguments':{...}}."
+                ),
+                "summary": f"Found {len(local_hits)} local tool(s) and {len(gh_hits)} GitHub repo(s) for '{cap}'.",
+            }
+
+        if action in {"quarantine", "quarantine_and_compile", "inspect_repo"}:
+            repo_id = str(payload.get("repo") or payload.get("repository") or file_arg or "").strip()
+            if "/" not in repo_id:
+                return {"ok": False, "error": "Provide 'repo':'owner/name' for quarantine inspection."}
+            try:
+                import github_tool_source as _gts
+                import quarantined_tool_builder as _qtb
+                owner_repo = _gts._repository(repo_id)
+                info = _gts._api_json(f"/repos/{owner_repo}")
+                branch = str(info.get("default_branch") or "main")
+                commit = _gts._api_json(f"/repos/{owner_repo}/commits/{urllib.parse.quote(branch, safe='')}")
+                sha = _gts._revision(str(commit.get("sha") or ""))
+                lic = info.get("license") if isinstance(info.get("license"), dict) else {}
+                cand = _gts.SourceCandidate(
+                    repository=owner_repo,
+                    revision=sha,
+                    language=str(info.get("language") or "unknown"),
+                    license_id=str((lic or {}).get("spdx_id") or "UNKNOWN"),
+                    stars=max(0, int(info.get("stargazers_count") or 0)),
+                )
+                q_pkg = _gts.quarantine_source(cand)
+                pkg_path = self._data_root / "source_quarantine" / f"{q_pkg['package_sha256']}.json"
+                candidates = []
+                if pkg_path.is_file():
+                    try:
+                        rep = _qtb.construct_candidates(pkg_path.read_bytes(), q_pkg["package_sha256"])
+                        candidates = _qtb.compact_candidate_index(rep)
+                    except Exception:
+                        candidates = []
+                return {
+                    "ok": True,
+                    "action": "quarantine",
+                    "quarantine": q_pkg,
+                    "callable_candidates": candidates[:16],
+                    "summary": f"Quarantined {owner_repo}@{sha[:8]} ({q_pkg['file_count']} files, {len(candidates)} AST-validated Python entry point(s)).",
+                }
+            except Exception as exc:
+                return {"ok": False, "repo": repo_id, "error": f"Quarantine inspection failed: {exc}"}
+
+        if action in {"build_and_run", "compile_and_run", "run"}:
+            lang = str(payload.get("language") or "python").strip().lower()
+            code = str(payload.get("code") or "").strip()
+            if not code:
+                return {"ok": False, "error": "Provide non-empty 'code' to compile and run."}
+            if re.search(r"(?<![A-Za-z0-9_])[mM]:", code):
+                return {"ok": False, "error": "Access to private backup drive M: is strictly prohibited."}
+
+            sandbox_dir = self._data_root / "auto_built_tools"
+            sandbox_dir.mkdir(parents=True, exist_ok=True)
+
+            if lang in {"python", "py"}:
+                import base64 as _b64
+                import quarantined_tool_builder as _qtb
+                from verified_tool_runtime import VerifiedToolRuntime
+
+                entry_pt = str(payload.get("entry_point") or "").strip()
+                args_dict = payload.get("arguments") if isinstance(payload.get("arguments"), dict) else {}
+                pkg_bytes = json.dumps(
+                    {
+                        "security_review": "pending",
+                        "sources": [
+                            {"source_base64": _b64.b64encode(code.encode("utf-8")).decode("ascii")}
+                        ],
+                    },
+                    sort_keys=True,
+                ).encode("utf-8")
+                pkg_sha = hashlib.sha256(pkg_bytes).hexdigest()
+                try:
+                    report = _qtb.construct_candidates(pkg_bytes, pkg_sha)
+                    cands = report.get("candidates") or []
+                    if not cands:
+                        return {"ok": False, "error": "No valid top-level function found in Python tool code."}
+                    chosen = next((c for c in cands if c["entry_point"] == entry_pt), cands[0])
+                    eff_assign = (trusted_assignment_id or "").strip() or f"autobuild-{os.getpid()}-{int(time.time()*1000)}"
+                    vt_dir = sandbox_dir / f"vt_{pkg_sha[:12]}"
+                    rt = VerifiedToolRuntime(
+                        vt_dir,
+                        authorize=lambda op, cid, aid: (
+                            (aid == eff_assign) if op == "execute" else (op in {"register", "inspect"})
+                        ),
+                    )
+                    try:
+                        rt.inspect_capability(chosen["candidate_id"])
+                    except Exception:
+                        rt.register_capability(
+                            pkg_bytes,
+                            pkg_sha,
+                            candidate_id=chosen["candidate_id"],
+                            expected_entry_point=chosen["entry_point"],
+                            expected_parameters=chosen["parameters"],
+                            test_cases=[],
+                        )
+                    out_val = rt.run_capability(
+                        chosen["candidate_id"],
+                        args_dict,
+                        trusted_assignment_id=eff_assign,
+                    )
+                    return {
+                        "ok": True,
+                        "action": "build_and_run",
+                        "language": "python",
+                        "entry_point": chosen["entry_point"],
+                        "candidate_id": chosen["candidate_id"],
+                        "result": out_val,
+                        "summary": f"Compiled, verified, and executed Python tool '{chosen['entry_point']}'.",
+                    }
+                except Exception as _vt_exc:
+                    # General multi-statement Python tool fallback in isolated -I bounded subprocess
+                    try:
+                        tree = ast.parse(code, filename="<auto_built_python_tool>", mode="exec")
+                        fn_names = [n.name for n in tree.body if isinstance(n, ast.FunctionDef)]
+                        chosen_fn = entry_pt if (entry_pt and entry_pt in fn_names) else (fn_names[0] if fn_names else "")
+                        py_dir = sandbox_dir / f"py_{pkg_sha[:12]}"
+                        py_dir.mkdir(parents=True, exist_ok=True)
+                        mod_file = py_dir / "tool_impl.py"
+                        run_file = py_dir / "tool_runner.py"
+                        mod_file.write_text(code, encoding="utf-8")
+                        runner_src = (
+                            "import json, os, sys\n"
+                            "def _fb_audit(ev, args):\n"
+                            "    if ev in ('open', 'os.listdir', 'os.scandir', 'os.remove', 'os.unlink', 'os.rmdir', 'os.rename', 'os.replace', 'os.mkdir'):\n"
+                            "        p = str(args[0] if args else '')\n"
+                            "        rp = os.path.realpath(p) if p and not isinstance(args[0], int) else p\n"
+                            "        if p[:2].upper() == 'M:' or rp[:2].upper() == 'M:':\n"
+                            "            raise PermissionError('M: drive is strictly prohibited.')\n"
+                            "        if ev != 'open' or (len(args) > 1 and any(c in str(args[1]) for c in 'wax+')):\n"
+                            "            if rp.lower().startswith(r'e:\\visual_studio\\palace'):\n"
+                            "                raise PermissionError('Master repo write blocked.')\n"
+                            "sys.addaudithook(_fb_audit)\n"
+                            f"sys.path.insert(0, {str(py_dir)!r})\n"
+                            "import tool_impl\n"
+                            f"args = json.loads({json.dumps(args_dict)!r})\n"
+                            + (
+                                f"res = getattr(tool_impl, {chosen_fn!r})(**args)\n"
+                                "print('__FB_JSON_RESULT__:' + json.dumps(res, default=str))\n"
+                                if chosen_fn
+                                else "print('__FB_JSON_RESULT__:null')\n"
+                            )
+                        )
+                        run_file.write_text(runner_src, encoding="utf-8")
+                        py_exe = sys.executable
+                        if py_exe.lower().endswith("pythonw.exe"):
+                            cand_py = Path(py_exe).with_name("python.exe")
+                            if cand_py.is_file():
+                                py_exe = str(cand_py)
+                        rc_p, out_p, err_p, to_p = run_subprocess_bounded(
+                            [py_exe, "-I", str(run_file)],
+                            cwd=py_dir,
+                            timeout_sec=15,
+                            max_output_bytes=32768,
+                        )
+                        if to_p:
+                            return {"ok": False, "language": "python", "error": "Python tool timed out after 15s."}
+                        if rc_p != 0:
+                            return {"ok": False, "language": "python", "error": f"Python tool failed (rc={rc_p}): {err_p[:600]}"}
+                        marker = "__FB_JSON_RESULT__:"
+                        parsed_res: Any = out_p.strip()
+                        stdout_clean_lines = []
+                        for ln in out_p.splitlines():
+                            if ln.startswith(marker):
+                                try:
+                                    parsed_res = json.loads(ln[len(marker):])
+                                except Exception:
+                                    parsed_res = ln[len(marker):]
+                            else:
+                                stdout_clean_lines.append(ln)
+                        return {
+                            "ok": True,
+                            "action": "build_and_run",
+                            "language": "python",
+                            "entry_point": chosen_fn or "<module>",
+                            "result": parsed_res,
+                            "stdout": "\n".join(stdout_clean_lines).strip(),
+                            "summary": f"AST-validated and executed Python tool '{chosen_fn or 'script'}' in isolated subprocess.",
+                        }
+                    except Exception as exc2:
+                        return {"ok": False, "language": "python", "error": f"Python build/run failed: {exc2} (strict verifier: {_vt_exc})"}
+
+            if lang in {"cpp", "c++", "c"}:
+                vcvars_candidates = [
+                    r"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat",
+                    r"C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat",
+                    r"C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat",
+                ]
+                vcvars = next((p for p in vcvars_candidates if Path(p).is_file()), "")
+                if not vcvars:
+                    return {"ok": False, "error": "MSVC vcvars64.bat not found on this machine."}
+                code_sha = hashlib.sha256(code.encode("utf-8")).hexdigest()[:12]
+                cpp_dir = sandbox_dir / f"cpp_{code_sha}"
+                cpp_dir.mkdir(parents=True, exist_ok=True)
+                src_file = cpp_dir / "tool_main.cpp"
+                exe_file = cpp_dir / "tool_main.exe"
+                src_file.write_text(code, encoding="utf-8")
+                if not exe_file.is_file():
+                    bat_file = cpp_dir / "build_tool.bat"
+                    bat_file.write_text(
+                        f'@echo off\r\ncall "{vcvars}" >nul 2>&1\r\n'
+                        f'cl.exe /nologo /O2 /EHsc /std:c++17 "{src_file}" /Fe:"{exe_file}"\r\n',
+                        encoding="utf-8",
+                    )
+                    rc_b, out_b, err_b, to_b = run_subprocess_bounded(
+                        ["cmd.exe", "/c", str(bat_file)], cwd=cpp_dir, timeout_sec=30, max_output_bytes=16384
+                    )
+                    if to_b or rc_b != 0 or not exe_file.is_file():
+                        return {
+                            "ok": False,
+                            "language": "cpp",
+                            "error": f"C++ compile failed (rc={rc_b}): {(out_b + ' ' + err_b).strip()[:600]}",
+                        }
+                raw_ca = payload.get("cli_args")
+                if isinstance(raw_ca, str):
+                    cli_args = [raw_ca] if raw_ca.strip() else []
+                elif isinstance(raw_ca, (list, tuple)):
+                    cli_args = [str(a) for a in raw_ca][:16]
+                else:
+                    cli_args = []
+                rc_r, out_r, err_r, to_r = run_subprocess_bounded(
+                    [str(exe_file), *cli_args], cwd=cpp_dir, timeout_sec=15, max_output_bytes=32768
+                )
+                if to_r:
+                    return {"ok": False, "language": "cpp", "error": "Compiled C++ tool timed out after 15s."}
+                return {
+                    "ok": rc_r == 0,
+                    "action": "build_and_run",
+                    "language": "cpp",
+                    "executable": str(exe_file),
+                    "exit_code": rc_r,
+                    "stdout": out_r,
+                    "stderr": err_r,
+                    "summary": f"Compiled and ran native C++ tool (rc={rc_r}, {len(out_r)} chars output).",
+                }
+
+            return {"ok": False, "error": f"Unsupported language '{lang}'. Use 'python' or 'cpp'."}
+
+        return {"ok": False, "error": f"Unknown tool_find_and_build action '{action}'."}
 
     def _run_create_document(self, spec: ToolSpec, *, file_arg: str = "", query_arg: str = "", **_: Any) -> dict[str, Any]:
         raw_name = (file_arg or "").strip()

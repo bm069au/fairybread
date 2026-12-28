@@ -1,4 +1,4 @@
-# Fairybread (v1.0) — User Guide & Setup Handbook
+# Fairybread (v1.0.0.a) — User Guide & Setup Handbook
 
 **Created by Brett Martin Moore (`bm069au@gmail.com`)** · Official site: [fairybread.me](https://fairybread.me) · **Live IRC Support:** [**`#Fairybread` on Rizon IRC**](https://qchat.rizon.net/?channels=Fairybread) (`irc.rizon.net:+6697`)
 
@@ -17,6 +17,7 @@ Open **Settings → AI Providers & API Keys** and paste 1–2 keys:
 - **OpenAI** ([platform.openai.com/api-keys](https://platform.openai.com/api-keys)) — ChatGPT/GPT family, flagship `gpt-image-2.6-sunburst` graphics, Whisper STT, neural TTS.
 - **DeepSeek** ([platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys)) — Low-cost frontier reasoning and coding.
 - **Anthropic (Claude)** ([console.anthropic.com/settings/keys](https://console.anthropic.com/settings/keys)) — Nuanced writing and code review (`claude-sonnet-5-6`, `claude-opus-5-6`, `claude-haiku-5-5`, live model fetch via `x-api-key`; *note: strict anti-roleplay guardrails*).
+- **xAI (Grok)** ([console.x.ai](https://console.x.ai)) — Direct **Grok 4.7 / 4.6 / 4.3** reasoning plus native **1-Step Grok Voice 3.0 Realtime** speech-to-speech (`Nova` / `Ara`, `Rex`, `Sal`, `Eve`, `Leo`) with full desktop tool access and peer-AI handoff.
 - **Single-Account Alternative:** **OpenRouter** ([openrouter.ai/settings/keys](https://openrouter.ai/settings/keys)) lets you manage one prepaid balance across 300+ models.
 - **Free Test Path (`$0`):** Free **Gemini** + **Groq** ([console.groq.com/keys](https://console.groq.com/keys)) for fast smoke-testing, or **Ollama** ([ollama.com/download](https://ollama.com/download)) for 100% offline local AI. *(Honest note: free cloud tiers hit tight per-minute rate limits and cannot showcase flagship graphics or heavy reasoning.)*
 
@@ -76,14 +77,16 @@ Click the AI pill on the composer toolbar to pick dynamic **2-AI**, **3-AI**, or
 ---
 
 <a name="voice-mode"></a>
-## 4. Voice Mode, Neural Speech & 3D Avatar
+## 4. Voice Mode, Direct Grok Voice 3.0 Realtime, Prosody & 3D Avatar
 
-Voice in Fairybread defaults to **heavy (ticks 5–6)** model quality and pairs fastest with **Solo AI** (~1–2s conversational response).
+Voice in Fairybread defaults to **heavy (ticks 5–6)** model quality and pairs fastest with **Solo AI** (~0.5–1.5s conversational response).
+- **Direct 1-Step xAI Grok Voice 3.0 Realtime (`Voice Modes → Start Grok Voice 3.0 Realtime` or `Engine: xAI Grok`):** True speech-to-speech WebSocket conversation (`Nova` / `Ara` companion default) backed by Fairybread's native C++ WASAPI Echo Barge-In Filter (`fairybread_audio_aec.dll`), instant spoken `"Stop"` / `"Hold on"` reflex, live `$0.08/min` spend metering, live voice-driven settings tuning, `Ctrl+V` / `↑` text & image injection, and full **Peer-AI Handoff** (ask Nova to consult Claude 5.6, OpenAI, Gemini, or DeepSeek with full file/command/tool execution).
+- **Natural Human Prosody & Vocal Tag Translator (`🔊 Engine ▾ → 🎭 Delivery & Prosody`):** Switch between **Natural Human Range** (default), **Subtle / Calm**, and **Off / Neutral**. Expressive cues (`[sigh]`, `[laugh]`, `[chuckle]`, `[pause]`, `[whisper]`) are automatically translated into each speech engine's native format so non-tag engines never read bracket tags aloud.
 - **Dictate (`🎤`):** Click once and speak; click again to transcribe directly into the composer.
-- **Live Voice Mode (`|||✨`):** Hands-free full-duplex conversation with barge-in and anti-cutoff noise/filler filtering (`60+` sounds + custom ignored words).
-- **Text-to-Speech Engines (`Settings → Voice & Audio`):**
-  - *Included with chat keys:* **Auto** (recommended), **OpenAI Neural**, **Gemini Neural**, **Groq Orpheus**, **Mistral Voxtral**, **DeepSeek Neural**, **OpenRouter Audio**.
-  - *Dedicated voice keys:* **Deepgram Flux / Aura-2** (`$200` starter credit), **Cartesia Sonic** (~50ms streaming), **ElevenLabs** (studio realism & voice cloning).
+- **Live Voice Mode (`|||✨`):** Hands-free full-duplex conversation across any Thinking AI with barge-in and anti-cutoff noise/filler filtering (`60+` sounds + custom ignored words).
+- **11 Text-to-Speech & Speech-to-Speech Engines (`Settings → Voice Mode`):**
+  - *Included with chat keys:* **Auto** (recommended), **xAI Grok Voice 3.0 Realtime & TTS**, **OpenAI Neural (`gpt-4o-mini-tts`)**, **Gemini Neural**, **Groq Orpheus**, **Mistral Voxtral**, **DeepSeek Neural**, **OpenRouter Audio**.
+  - *Dedicated voice keys:* **Deepgram Flux / Aura-2** (`$200` starter credit), **Cartesia Sonic-3** (~50ms streaming), **ElevenLabs** (studio realism & voice cloning).
   - *Offline:* **Windows System SAPI 5** (`$0`).
 - **Speech-to-Text Chain:** Groq Whisper → OpenAI Whisper → Gemini Multimodal Audio → Mistral Voxtral → OpenRouter Audio.
 - **Warning:** Anthropic (Claude) has strict anti-roleplay rules; use OpenAI, Gemini, Mistral, DeepSeek, Grok, Qwen, or Ollama for character-driven Voice Cast sessions.

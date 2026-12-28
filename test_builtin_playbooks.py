@@ -46,6 +46,19 @@ EXPECTED_TAGS = {
         ("REMOVE_IGNORED_NOISE", 'phrase="..."'),
         ("ADD_VOICE_SUBMIT_PHRASE", 'phrase="..."'),
     ),
+    "workspace_and_voice_actions": (
+        ("FILE_LIST", 'path="..."'),
+        ("FILE_READ", 'path="..." start="1" end="80"'),
+        ("FILE_WRITE", 'path="..."'),
+        ("FILE_PATCH", 'path="..."'),
+        ("RUN_CMD", 'cmd="..." cwd="..."'),
+        ("SAVE_MEMORY", 'summary="..." memory_type="standing"'),
+        ("TOOL", 'recall_memory query="room:..."'),
+        ("SET_VOICE_SOUND", 'voice="..."'),
+        ("SET_MODEL_TIER", 'tier="..."'),
+        ("SET_AGENT_NAME", 'provider="..." name="..."'),
+        ("DELEGATE_TASK", '"..."'),
+    ),
     "media_generation": (
         ("GENERATE_IMAGE", 'prompt="..." title="..." size="..." quality="high"'),
         ("GENERATE_VIDEO", 'prompt="..."'),
@@ -57,6 +70,7 @@ PRE_EXISTING_BUILTINS = {
     "list_tools", "git_inspect", "git_exec", "browser_preview", "web_fetch",
     "create_pdf", "create_document", "email_search", "syntax_check",
     "web_validate", "media_inspect", "read_web_file", "search_web_files",
+    "tool_help", "recall_memory",
 }
 
 def render_tag(kind: str, attrs: str) -> str:
@@ -116,10 +130,10 @@ class BuiltinPlaybookTests(unittest.TestCase):
                     self.assertNotIn("[" + kind, directory)
 
     def test_expected_names_are_unique(self) -> None:
-        self.assertEqual(len(bp.PLAYBOOK_NAMES), 7)
+        self.assertEqual(len(bp.PLAYBOOK_NAMES), 8)
         self.assertEqual(set(bp.PLAYBOOK_NAMES), set(EXPECTED_TAGS))
         built = list(bp.build_playbook_specs())
-        self.assertEqual(len(built), 7)
+        self.assertEqual(len(built), 8)
         self.assertCountEqual([spec.name for spec in built], EXPECTED_TAGS.keys())
         self.assertTrue(set(EXPECTED_TAGS).isdisjoint(PRE_EXISTING_BUILTINS))
         for spec in built:

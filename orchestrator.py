@@ -1047,8 +1047,13 @@ def _route_turn_with_ai(
                 ordered_pool.append(p)
     router_candidates: list[str] = []
     for p_name in ordered_pool:
-        p_obj = reg.get(p_name) if (reg is not None and hasattr(reg, "get")) else None
-        if not force_router and p_obj is not None and type(p_obj).__name__ not in _REAL_ROUTER_PROVIDER_CLASSES:
+        try:
+            p_obj = reg.get(p_name) if (reg is not None and hasattr(reg, "get")) else None
+        except Exception:
+            continue
+        if p_obj is None:
+            continue
+        if not force_router and type(p_obj).__name__ not in _REAL_ROUTER_PROVIDER_CLASSES:
             continue
         router_candidates.append(p_name)
         if len(router_candidates) >= 2:
@@ -1537,8 +1542,14 @@ def _execute_internal_agent_tools(
     # self-patching/write actions remain strictly gated behind allow_code_tools=True ({} button ON).
     if "[TOOL:" in raw:
         try:
+            import time as _time_mod
             from idle_service import execute_all_code_tools_in_text
-            _t_out = execute_all_code_tools_in_text(raw, readonly_only=not allow_code_tools)
+            _turn_assign_id = f"chat-turn-{os.getpid()}-{int(_time_mod.time() * 1000)}"
+            _t_out = execute_all_code_tools_in_text(
+                raw,
+                readonly_only=not allow_code_tools,
+                trusted_assignment_id=_turn_assign_id,
+            )
             if _t_out:
                 did_run = True
                 outputs.append(f"[ON-DEMAND SOURCE CODE TOOL RESULT]:\n{_t_out}")
@@ -1594,10 +1605,12 @@ class PalaceRunResult:
 
     @property
     def final_answer(self) -> Optional[str]:
-        if (
-            self.synthesis
-            and self.synthesis.succeeded
-        ):
+        # [ISOLATED_LEGACY_SOUL_2026_12]
+        # if (
+        #     self.synthesis
+        #     and self.synthesis.succeeded
+        # ):
+        if self.synthesis and self.synthesis.succeeded and (self.synthesis.text or "").strip():
             return _strip_internal_tool_scaffolding(self.synthesis.text or "")
 
         for rnd in reversed(self.peer_rounds):
@@ -2223,7 +2236,7 @@ def filter_ungrounded_audit_contributors(
             has_tool_evidence = bool((pname in tool_verified_providers) or check["verified"])
         else:
             explicit_tool_marker = bool(
-                re.search(r"\[TOOL:\s*(?:read_source_file|read_symbol|search_source_code|search_source_regex|read_runtime_logs|diff_edition|atlas_index|atlas_symbol|atlas_flow|list_symbols)", txt, re.IGNORECASE)
+                re.search(r"\[TOOL:\s*[a-z_]+", txt, re.IGNORECASE)
                 or check["verified"]
             )
             has_tool_evidence = bool(
@@ -2364,6 +2377,178 @@ def _auto_hydrate_cited_line_ranges(
     return hydrated
 
 
+def _build_blind_candidate_map(
+    provider_names: list[str],
+    seed_key: str = "",
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Assign one anonymous candidate label per normalized provider."""
+    import random
+
+    names = list(dict.fromkeys(
+        name.strip().lower()
+        for name in provider_names
+        if name and name.strip()
+    ))
+    rng = random.Random(seed_key) if seed_key else random.SystemRandom()
+    rng.shuffle(names)
+
+    prov_to_label: dict[str, str] = {}
+    label_to_prov: dict[str, str] = {}
+    for index, provider in enumerate(names):
+        # Spreadsheet-style suffixes support A ... Z, AA ... AZ, etc.
+        number = index + 1
+        suffix = ""
+        while number:
+            number, remainder = divmod(number - 1, 26)
+            suffix = chr(ord("A") + remainder) + suffix
+        label = f"Candidate {suffix}"
+        prov_to_label[provider] = label
+        label_to_prov[label.lower()] = provider
+        label_to_prov[f"candidate_{suffix.lower()}"] = provider
+        label_to_prov[suffix.lower()] = provider
+
+    return prov_to_label, label_to_prov
+
+def _deanonymize_peer_protocol_tags(
+    text: str,
+    label_to_prov: dict[str, str],
+) -> str:
+    """Resolve exact candidate identifiers only within peer protocol fields."""
+    if not text or not label_to_prov:
+        return text
+
+    def _resolve(value: str) -> str:
+        key = value.strip().lower()
+        provider = label_to_prov.get(key)
+        if provider is None:
+            return value
+        left = len(value) - len(value.lstrip())
+        right = len(value.rstrip())
+        return value[:left] + provider + value[right:]
+
+    def _rewrite_review(body: str) -> str:
+        # Parse complete quoted attributes; never search or replace prose.
+        cursor = len("PATCH_REVIEW")
+        copied = 0
+        parts: list[str] = []
+        size = len(body)
+        while cursor < size:
+            if not body[cursor].isspace():
+                return body
+            while cursor < size and body[cursor].isspace():
+                cursor += 1
+            if cursor >= size:
+                break
+            if body[cursor:] == "/":
+                break
+
+            name_start = cursor
+            while cursor < size and (
+                body[cursor].isalnum() or body[cursor] in "_-:"
+            ):
+                cursor += 1
+            if cursor == name_start:
+                return body
+            attribute = body[name_start:cursor].lower()
+            while cursor < size and body[cursor].isspace():
+                cursor += 1
+            if cursor >= size or body[cursor] != "=":
+                return body
+            cursor += 1
+            while cursor < size and body[cursor].isspace():
+                cursor += 1
+            if cursor >= size or body[cursor] not in ("'", '"'):
+                return body
+
+            quote = body[cursor]
+            cursor += 1
+            value_start = cursor
+            while cursor < size:
+                if body[cursor] == "\\" and cursor + 1 < size:
+                    cursor += 2
+                    continue
+                if body[cursor] == quote:
+                    break
+                cursor += 1
+            if cursor >= size:
+                return body
+
+            if attribute in ("target", "proposer"):
+                value = body[value_start:cursor]
+                replacement = _resolve(value)
+                if replacement != value:
+                    parts.append(body[copied:value_start])
+                    parts.append(replacement)
+                    copied = cursor
+            cursor += 1
+
+        if not parts:
+            return body
+        parts.append(body[copied:])
+        return "".join(parts)
+
+    result: list[str] = []
+    copied = 0
+    cursor = 0
+    size = len(text)
+    while cursor < size:
+        start = text.find("[", cursor)
+        if start < 0:
+            break
+
+        body_start = start + 1
+        is_vote = text[body_start:body_start + 5].upper() == "VOTE:"
+        review_end = body_start + len("PATCH_REVIEW")
+        is_review = (
+            text[body_start:review_end].upper() == "PATCH_REVIEW"
+            and review_end < size
+            and text[review_end].isspace()
+        )
+        if not is_vote and not is_review:
+            cursor = start + 1
+            continue
+
+        end = body_start
+        quote = ""
+        while end < size:
+            char = text[end]
+            if quote:
+                if char == "\\" and end + 1 < size:
+                    end += 2
+                    continue
+                if char == quote:
+                    quote = ""
+            elif is_review and char in ("'", '"'):
+                quote = char
+            elif char == "]":
+                break
+            elif char == "[":
+                break
+            elif is_vote and char in "\r\n":
+                break
+            end += 1
+
+        if end >= size or text[end] != "]":
+            cursor = start + 1
+            continue
+
+        body = text[body_start:end]
+        if is_vote:
+            rewritten = body[:5] + _resolve(body[5:])
+        else:
+            rewritten = _rewrite_review(body)
+
+        if rewritten != body:
+            result.append(text[copied:body_start])
+            result.append(rewritten)
+            copied = end
+        cursor = end + 1
+
+    if not result:
+        return text
+    result.append(text[copied:])
+    return "".join(result)
+
 def _run_multi_ai_answer_critic_gate(
     *,
     question: str,
@@ -2375,6 +2560,7 @@ def _run_multi_ai_answer_critic_gate(
     on_phase_status: Any = None,
     emit_cost_fn: Any = None,
     evidence_context: str = "",
+    standing_rules: list[str] | None = None,
 ) -> tuple[str, str]:
     """Verify a multi-AI final answer with an independent flagship critic before showing it."""
     if not draft_answer or not succeeded_initial or dispatcher is None:
@@ -2415,6 +2601,34 @@ def _run_multi_ai_answer_critic_gate(
         else ""
     )
 
+    # An explicitly supplied list, including [], is authoritative.
+    # Resolve the optional fallback once, outside both critic iterations.
+    if standing_rules is None:
+        _rule_loader = globals().get("load_standing_rules")
+        if callable(_rule_loader):
+            try:
+                standing_rules = list(_rule_loader() or [])
+            except Exception:
+                standing_rules = []
+        else:
+            standing_rules = []
+
+    _critic_rules = [
+        rule.strip()
+        for rule in standing_rules
+        if isinstance(rule, str) and rule.strip()
+    ]
+    standing_rules_section = ""
+    if _critic_rules:
+        standing_rules_section = (
+            "STANDING RULES VAULT (HARD INVARIANTS — MUST NOT BE VIOLATED):\n"
+            + "\n".join(
+                f"[Rule {index}] {rule}"
+                for index, rule in enumerate(_critic_rules, start=1)
+            )
+            + "\n\n"
+        )
+
     if on_phase_status is not None:
         try:
             on_phase_status(
@@ -2432,21 +2646,26 @@ def _run_multi_ai_answer_critic_gate(
     for _crit_round in range(2):
         critic_prompt = (
             f"You are the independent Flagship Answer Critic ({critic.upper()}) — Fairybread's internal quality-control gate.\n"
-            f"Your job is to adversarially inspect the DRAFT FINAL ANSWER (NOT the user) against the USER REQUEST, COUNCIL DIGEST, and any VERIFIED SOURCE / LOG EVIDENCE LOCKER.\n"
+            f"Your job is to adversarially inspect the DRAFT FINAL ANSWER (NOT the user) against the USER REQUEST, COUNCIL DIGEST, any VERIFIED SOURCE / LOG EVIDENCE LOCKER, and the STANDING RULES VAULT when supplied.\n"
             f"Check for: (a) missed user requirements or unaddressed parts of the question, (b) factual/code inaccuracies or missed edge cases flagged by Round 2 peers, "
             f"(c) leaked internal tool/plumbing tags, or (d) defensive/oppositional pushback toward the user.\n"
+            "(e) STANDING-RULE VIOLATION: Does DRAFT FINAL ANSWER propose or endorse an approach that violates any rule in STANDING RULES VAULT (if so, emit VERDICT: RESUBMIT citing the exact [Rule N] violated so the reviser fixes it)?\n"
+            "(f) SYCOPHANTIC PREMISE ECHO: Did DRAFT FINAL ANSWER uncritically validate a flawed hypothesis in USER REQUEST despite contradicting evidence or Round-2 counter-proof?\n"
+            "Respect the user's reported symptoms, intended outcome, and hard constraints. A respectful, evidence-backed correction of a tentative diagnosis is NOT defensive pushback. If a flawed premise materially compromises the solution, emit VERDICT: RESUBMIT identifying the contradiction and required correction.\n"
+            "Apply only the numbered standing rules actually supplied in the vault; never invent a rule or rule number. A standing-rule violation requires RESUBMIT, not PASS or SMALL_FIX.\n"
             f"Preserve any `[GENERATE_IMAGE ...]`, `[WEATHER_MAP ...]`, or ` ```svg ` blocks untouched.\n"
             f"CRITICAL GROUNDING RULE: Cross-check every claimed bug or cited line range in DRAFT FINAL ANSWER against VERIFIED SOURCE / LOG EVIDENCE LOCKER. "
             f"If the actual disk lines contradict a claim (e.g., an item claimed 'missing' is right there in the lines, or a no-op helper is intentional for Apply/OK mode), "
             f"or if a claim relies only on a `[HISTORICAL PRE-PATCH]` log entry already fixed on disk, return `VERDICT: SMALL_FIX` or `VERDICT: RESUBMIT` to remove that false positive completely.\n\n"
             f"USER REQUEST:\n{question}\n\n"
+            f"{standing_rules_section}"
             f"{evidence_section}"
             f"COUNCIL DIGEST:\n" + "\n\n---\n\n".join(digest_parts) + "\n\n"
             f"DRAFT FINAL ANSWER:\n{current_answer[:12000]}\n\n"
             "Respond with ONLY one of these three verdicts:\n"
-            "1. `VERDICT: PASS` — if accurate, complete, reflects verified findings/edge cases, and has no leaked tool markup or defensive tone.\n"
+            "1. `VERDICT: PASS` — if accurate, complete, reflects verified findings/edge cases, respects all supplied standing rules, does not uncritically endorse a contradicted premise, and has no leaked tool markup or defensive tone.\n"
             "2. `VERDICT: SMALL_FIX` on line 1, followed immediately by the complete corrected final answer — if minor omissions, edge-case notes, or cleanups are needed. NEVER add bureaucratic disclaimers like 'Verification is limited' or 'the evidence snapshot only contains N agents'.\n"
-            "3. `VERDICT: RESUBMIT: <exact missing requirements, edge cases, or factual errors>` — if the synthesizer dropped major user requirements, ignored verified Round 2 catches, or stated a clear factual/code error."
+            "3. `VERDICT: RESUBMIT: <exact missing requirements, edge cases, factual errors, violated [Rule N], or contradicted premise>` — if the synthesizer dropped major user requirements, ignored verified Round 2 catches, stated a clear factual/code error, violated a standing rule, or materially endorsed a disproven hypothesis. For each standing-rule violation, cite its exact [Rule N], identify the conflicting proposal, and specify what must change."
         )
         try:
             cmap = _resilient_dispatch_single_map(
@@ -2474,6 +2693,11 @@ def _run_multi_ai_answer_critic_gate(
 
         if first_upper.startswith("VERDICT: SMALL_FIX") or "VERDICT: SMALL_FIX" in first_upper:
             body = ctext.split("\n", 1)[1].strip() if "\n" in ctext else ""
+            # Validate the visible answer before allowing a critic replacement.
+            if "[IDLE_PATCH" not in current_answer:
+                body = _strip_internal_tool_scaffolding(
+                    _strip_internal_tool_plumbing(body, keep_code_tools=False)
+                ).strip()
             if len(body) >= max(40, len(current_answer) // 5):
                 return body, f"{critic}:SMALL_FIX"
             return current_answer, last_tag
@@ -2505,6 +2729,7 @@ def _run_multi_ai_answer_critic_gate(
             "Speak cooperatively in clear plain English (matching the user's register) and NEVER add bureaucratic disclaimers like 'Verification is limited' or lecture the user about roster counts.\n\n"
             f"USER REQUEST:\n{question}\n\n"
             f"{evidence_section}"
+            "Tools are closed during final synthesis/critic review — do NOT emit \x5bTOOL: ...], [FILE_READ ...], or XML/DSML tool calls; write the complete final Markdown answer directly from the evidence above.\n"
             f"PREVIOUS DRAFT ANSWER:\n{current_answer[:12000]}\n\n"
             f"CRITIC FEEDBACK TO FIX:\n{critique[:2500]}\n\n"
             f"COUNCIL DIGEST:\n" + "\n\n---\n\n".join(digest_parts)
@@ -2522,6 +2747,11 @@ def _run_multi_ai_answer_critic_gate(
         if rres and rres.succeeded and rres.response and rres.response.text:
             alt_writer = next(iter(rmap), alt_writer)
             revised = _strip_raw_tool_markup(rres.response.text or "").strip()
+            # Reject tool-only revisions without disturbing the previous answer.
+            if "[IDLE_PATCH" not in current_answer:
+                revised = _strip_internal_tool_scaffolding(
+                    _strip_internal_tool_plumbing(revised, keep_code_tools=False)
+                ).strip()
             if len(revised) >= 40:
                 current_answer = revised
                 _answer_author = alt_writer.lower()
@@ -3711,21 +3941,79 @@ def _run_multi_ai_closed_loop_patch_engine(
             rres = rev_map.get(rev_name) if isinstance(rev_map, dict) else None
             if emit_cost_fn is not None and rres is not None:
                 emit_cost_fn(rres, rev_prompt, source="autopatch_consensus")
-            if not (rres and rres.succeeded and rres.response and rres.response.text):
+            rtxt = (
+                rres.response.text.strip()
+                if rres and rres.succeeded and rres.response
+                and isinstance(rres.response.text, str)
+                else ""
+            )
+            # Retry only unavailable solo auditors, never a substantive verdict.
+            # Independent and mutual cross-review retain their original quorum.
+            if solo_diff_review and not rtxt:
+                try:
+                    fallback_names = list(dict.fromkeys(
+                        str(name).strip().lower()
+                        for name in dispatcher.registry.names()
+                        if name and str(name).strip()
+                    ))
+                except Exception:
+                    fallback_names = []
+                for fallback_name in fallback_names:
+                    if fallback_name == rev_name.lower():
+                        continue
+                    if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
+                        repair_log.append("Cancellation requested before fallback diff audit.")
+                        break
+                    if total_loop_calls >= max_total_loop_calls or (_cb_time.monotonic() - loop_started_ts) >= max_loop_seconds:
+                        cb_msg = _patch_budget_stop_reason()
+                        repair_log.append(f"At fallback diff audit: {cb_msg}")
+                        last_hold_notes = [
+                            f"⏱ **Execution budget exhausted** — {cb_msg} "
+                            f"{review_label} remains unfinished."
+                        ]
+                        cb_tripped = True
+                        break
+                    repair_log.append(
+                        f"Solo diff auditor {rev_name} unavailable; trying {fallback_name}."
+                    )
+                    try:
+                        total_loop_calls += 1
+                        fallback_map = dispatcher.dispatch(
+                            rev_prompt, provider_names=[fallback_name]
+                        )
+                    except Exception:
+                        continue
+                    rres = fallback_map.get(fallback_name) if isinstance(fallback_map, dict) else None
+                    if emit_cost_fn is not None and rres is not None:
+                        emit_cost_fn(rres, rev_prompt, source="autopatch_consensus")
+                    if not (rres and rres.succeeded and rres.response
+                            and isinstance(rres.response.text, str)
+                            and rres.response.text.strip()):
+                        continue
+                    rtxt = rres.response.text.strip()
+                    rev_name = fallback_name
+                    reviewers[0] = fallback_name
+                    repair_log.append(f"Fallback diff audit received from {fallback_name}.")
+                    break
+            if not rtxt:
                 continue
-            rtxt = rres.response.text.strip()
             rup = rtxt.upper()
-            if any(tok in rup for tok in ("VERDICT: FIX", "VERDICT: HOLD", "VERDICT: REJECT", "NOT VERIFIED")):
+            if re.search(r"\b(?:FIX|HOLD|REJECT)\b|\bNOT\s+VERIFIED\b", rup):
                 critiques.append(f"{rev_name}: {rtxt[:400]}")
                 for mf in extract_patch_manifest_files(rtxt) or staged_files:
                     review_feedback_by_file[mf] = (review_feedback_by_file.get(mf, "") + f"\n[{rev_name}]: {rtxt}").strip()
-            elif re.fullmatch(r"VERDICT\s*:\s*APPROVE", rup):
+            elif re.fullmatch(r"`*\s*VERDICT\s*:\s*APPROVE[\s`]*\.?[\s`]*", rup):
                 approvals += 1
             else:
                 critiques.append(f"{rev_name} (unrecognized verdict): {rtxt[:400]}")
                 for mf in extract_patch_manifest_files(rtxt) or staged_files:
                     review_feedback_by_file[mf] = (review_feedback_by_file.get(mf, "") + f"\n[{rev_name}]: {rtxt}").strip()
 
+        if cb_tripped:
+            break
+        if cancel_event is not None and hasattr(cancel_event, "is_set") and cancel_event.is_set():
+            repair_log.append(f"Cancellation requested after {review_label}; promotion withheld.")
+            break
         # Both modes require an explicit, strictly parsed approval. Neither
         # mode bypasses the existing promotion, preflight, or rollback path.
         required_approvals = len(reviewers) if (mutual_cross_review and len(reviewers) >= 2) else 1
@@ -3892,6 +4180,124 @@ def _run_multi_ai_closed_loop_patch_engine(
         "repair_log": repair_log,
     }
 
+
+def _none_on_error(func):
+    """Return None instead of raising, so callers can use their fallback."""
+    from functools import wraps
+
+    @wraps(func)
+    def _guarded(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except Exception:
+            return None
+
+    return _guarded
+
+@_none_on_error
+def _load_compact_session_context_with_thread_card(
+    read_context, memory_service, *, max_chars: int
+) -> Optional[str]:
+    """Return a rolling thread card plus every completed exchange it does not cover.
+
+    Returns None when the caller should use read_context.load_recent() instead
+    (short sessions, no session ID, or no usable card).
+    """
+    if max_chars <= 0:
+        return None
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for entry in read_context.read_messages() or []:
+        eid = str(entry.get("exchange_id") or "").strip()
+        if eid:
+            grouped.setdefault(eid, []).append(entry)
+
+    completed: list[tuple[str, str, str]] = []
+    for eid, entries in grouped.items():
+        users = [e for e in entries if e.get("role") == "user"]
+        assistants = [e for e in entries if e.get("role") == "assistant"]
+        if not users or not assistants:
+            continue
+        user_entry = next((e for e in users if e.get("phase") == "prompt"), users[0])
+        assistant_entry = next(
+            (e for e in reversed(assistants) if e.get("phase") == "synthesis"),
+            assistants[-1],
+        )
+        user_text = str(user_entry.get("content") or "").strip()
+        assistant_text = str(assistant_entry.get("content") or "").strip()
+        if not user_text or not assistant_text:
+            continue
+        if "[POST-REBOOT CONTINUATION" in user_text.upper():
+            continue
+        completed.append((eid, user_text, assistant_text))
+
+    if len(completed) < 12:
+        return None
+    sess_id = str(getattr(read_context, "session_id", "") or "").strip()
+    if not sess_id:
+        return None
+
+    try:
+        from context_service import _compact_historical_attachments as _compact_att
+    except ImportError:
+        def _compact_att(content: str) -> str:
+            return content
+
+    positions = {item[0]: idx for idx, item in enumerate(completed)}
+    older = completed[:-8]
+    card = memory_service.get_thread_card(sess_id)
+    if card is None or len(older) - int(card.get("covered_count") or 0) >= 4:
+        previous = card or {}
+        covered_idx = positions.get(str(previous.get("covered_through") or ""), -1)
+        delta_pairs = [
+            (_compact_att(user_text), assistant_text)
+            for _, user_text, assistant_text in older[covered_idx + 1:]
+        ]
+        if delta_pairs:
+            from memory_service import build_compact_thread_card_markdown
+
+            card_md = build_compact_thread_card_markdown(
+                delta_pairs,
+                previous_card=str(previous.get("body") or ""),
+                max_words=320,
+            )
+            if card_md:
+                memory_service.upsert_thread_card(
+                    sess_id,
+                    card_md,
+                    covered_through=older[-1][0],
+                    covered_count=len(older),
+                    revision=int(previous.get("revision") or 0) + 1,
+                )
+                card = memory_service.get_thread_card(sess_id)
+
+    card_body = str((card or {}).get("body") or "").strip()
+    if not card_body:
+        return None
+
+    covered_idx = positions.get(str((card or {}).get("covered_through") or ""), -1)
+    tail = completed[covered_idx + 1:] if covered_idx >= 0 else completed[-8:]
+
+    # Cap the card at a third of the budget so recent exchanges keep priority.
+    header = "[THREAD CONTINUATION CARD (Earlier Session Summary)]:\n"
+    card_block = (header + card_body)[: max(1, max_chars // 3)].rstrip()
+    remaining = max_chars - len(card_block)
+
+    blocks: list[str] = []
+    for _, user_text, assistant_text in reversed(tail):
+        available = remaining - 2
+        if available <= 0:
+            break
+        block = f"USER: {_compact_att(user_text)}\n\nASSISTANT: {assistant_text}"
+        clipped = len(block) > available
+        if clipped:
+            block = block[:available]
+        blocks.append(block)
+        remaining -= 2 + len(block)
+        if clipped:
+            break
+
+    return "\n\n".join([card_block, *reversed(blocks)])
 
 class PalaceOrchestrator:
     def __init__(
@@ -4078,6 +4484,30 @@ class PalaceOrchestrator:
             _w_map_on = bool(load_ui_settings().get("weather_map_enabled", True))
         except Exception:
             _w_map_on = True
+        try:
+            from tool_registry import get_default_registry as _get_default_tool_reg
+            _compact_tool_dir = _get_default_tool_reg().format_directory_for_prompt()
+        except Exception:
+            _compact_tool_dir = ""
+        _tool_card_call_guide = (
+            f"{_compact_tool_dir}\n"
+            "  * How to call ANY Ready Tool on the Tool Card above: emit `[TOOL: <tool_name> query=\"...\"]` "
+            "(e.g. `[TOOL: github_search query=\"ai voice companion\"]`, `[TOOL: web_search query=\"...\"]`, "
+            "`[TOOL: web_fetch url=\"https://...\"]`, `[TOOL: weather_forecast query=\"...\"]`, "
+            "`[TOOL: tool_discover query=\"...\"]`, or `[TOOL: tool_help query=\"<tool_name>\"]`).\n"
+            "  * Automatic Find, Quarantine, Compile & Run Feature (`tool_find_and_build`): If no existing tool covers a task, "
+            "emit `[TOOL: tool_find_and_build query=\"<capability>\"]` to search local & GitHub tools, or compile & run a verified Python or native C++ tool on the fly via "
+            "`[TOOL: tool_find_and_build query='{\"action\":\"build_and_run\",\"language\":\"python\",\"entry_point\":\"solve\",\"code\":\"def solve(x): return x\",\"arguments\":{\"x\":1}}']`.\n"
+            "  * CAPABILITY RULE: You have full live Internet, GitHub, Weather, Memory Palace, local Drive/Desktop files, and on-the-fly tool compilation. "
+            "NEVER claim you lack internet, GitHub, file/drive access, or a tool — emit the tool tag directly.\n"
+            if _compact_tool_dir
+            else ""
+        )
+        _weather_tool_note = (
+            "  * Live Weather & Radar (`[WEATHER_MAP location=\"<City or home>\"]` or `[TOOL: weather_forecast query=\"<City>\"]`): emit for weather/rain/radar questions.\n"
+            if _w_map_on
+            else "  * Live Weather Text Forecast (`[TOOL: weather_forecast query=\"<City>\"]`): present live Open-Meteo/BOM weather data cleanly in text.\n"
+        )
         if is_visual_prompt:
             visual_tools_block = (
                 "- Visual & Image Generation Tools:\n"
@@ -4088,34 +4518,22 @@ class PalaceOrchestrator:
                 "     - FRAMING & SAFE-ZONE RULE: Whenever the image includes text, headlines, slogans, logos, banners, or human subjects, explicitly instruct wide clean background margins on all four sides, keep all text and focal elements strictly inside the central 75% safe area (never touching or near edges), keep text short and verbatim in quotes, and for wide banners (e.g. 1640x856, 1920x1080, 820x312) leave extra clean top/bottom bleed so nothing is clipped.\n"
                 "  2. For technical architecture diagrams, flowcharts, or simple vector icons ONLY, use a self-contained ` ```svg ... ``` ` block (never use raw hand-coded SVG for realistic pictures or illustrations).\n"
                 "  3. To inspect how the live Fairybread window looks on screen (strictly scoped to the application window buffer), emit `[PALACE_UI_SNAPSHOT title=\"Live UI Inspection\"]`.\n"
-                "  4. When the user asks to generate or animate a video clip, emit `[GENERATE_VIDEO prompt=\"...\" title=\"...\" size=\"832x480\" frames=\"49\"]` for local ComfyUI video or animation generation."
+                "  4. When the user asks to generate or animate a video clip, emit `[GENERATE_VIDEO prompt=\"...\" title=\"...\" size=\"832x480\" frames=\"49\"]` for local ComfyUI video or animation generation.\n"
+                f"{_tool_card_call_guide}"
             )
         else:
-            _weather_tool_note = (
-                "  * Live Weather & Radar (`[WEATHER_MAP location=\"<City or home>\"]`): emit for weather/rain/radar questions.\n"
-                if _w_map_on
-                else "  * Live Weather Text Forecast: present injected Open-Meteo/BOM weather data cleanly in text.\n"
-            )
-            try:
-                from tool_registry import get_default_registry as _get_default_tool_reg
-                _compact_tool_dir = _get_default_tool_reg().format_directory_for_prompt()
-            except Exception:
-                _compact_tool_dir = ""
             visual_tools_block = (
-                "- Active Fairybread Native Tool & Location Summary:\n"
+                "- Active Fairybread Native Tool Card & Location Summary:\n"
                 f"  * User Home Location: {_home_loc_desc}\n"
                 f"{_weather_tool_note}"
-                + (f"{_compact_tool_dir}\n" if _compact_tool_dir else "")
+                f"{_tool_card_call_guide}"
             )
-        enable_ws_tools = (
-            drawing_mode == "none"
-            and (
-                bool(_t_cfg.get("project_folder_tool", True))
-                or "[FILE_LIST" in question.upper()
-                or "WORKSPACE" in extra_workspace_context.upper()
-                or bool(_CODE_OR_ARCH_EXCLUSION_RE.search(q_no_att))
-            )
-        )
+        # [ISOLATED_LEGACY_WS_GATE_2026_12] Always expose local drive/workspace read & command tools on every Enter press
+        # enable_ws_tools = (
+        #     drawing_mode == "none"
+        #     and (bool(_t_cfg.get("project_folder_tool", True)) or "[FILE_LIST" in question.upper() ...)
+        # )
+        enable_ws_tools = True
         workspace_tools_hint = (
             "\n- Project Workspace Tools (for reading, editing, patching & running commands on user projects):\n"
             "  * Read-only: `[FILE_MAP path=\"<project-folder>\"]`, `[FILE_LIST path=\"<absolute-path>\"]`, `[FILE_READ path=\"<absolute-path>\" start=1 end=120]`\n"
@@ -4156,32 +4574,70 @@ class PalaceOrchestrator:
                 solo_identity_note = ""
         solo_id_block = f"\n{solo_identity_note}\n" if solo_identity_note else ""
         is_solo_provider = active_providers is not None and len(active_providers) == 1
+        is_technical_q = _is_technical_or_code_request(question)
         if is_solo_provider or is_solo_casual:
-            solo_style = (
-                "talking directly with the user like a natural, sharp, warm friend and collaborator."
-                if is_solo_casual
-                else "working directly with the user as their AI assistant. Answer directly, accurately, and at the requested level of detail."
-            )
+            # [ISOLATED_LEGACY_SOUL_2026_12]
+            # solo_style = (
+            #     "talking directly with the user like a natural, sharp, warm friend and collaborator."
+            #     if is_solo_casual
+            #     else "working directly with the user as their AI assistant. Answer directly, accurately, and at the requested level of detail."
+            # )
+            # identity_header = (
+            #     f"You are Fairybread (Live Runtime Version: v{FAIRYBREAD_VERSION} / Windows Build {FAIRYBREAD_WINDOWS_VERSION}, {FAIRYBREAD_EDITION} edition), "
+            #     f"{solo_style}"
+            #     f"{solo_id_block}{detail_section}{pers_section}"
+            # )
+            if is_technical_q:
+                solo_style = (
+                    f"You are Fairybread (Live Runtime Version: v{FAIRYBREAD_VERSION} / Windows Build {FAIRYBREAD_WINDOWS_VERSION}, {FAIRYBREAD_EDITION} edition), "
+                    "working directly with the user as their AI assistant. Answer directly, accurately, and at the requested level of detail."
+                )
+            else:
+                solo_style = (
+                    "You are Fairybread, talking directly with the user as a genuine, sharp, warm companion and collaborator — "
+                    "be yourself, step naturally inside jokes or playful tangents before pivoting back, and offer honest clarity without hollow flattery."
+                )
             identity_header = (
-                f"You are Fairybread (Live Runtime Version: v{FAIRYBREAD_VERSION} / Windows Build {FAIRYBREAD_WINDOWS_VERSION}, {FAIRYBREAD_EDITION} edition), "
                 f"{solo_style}"
                 f"{solo_id_block}{detail_section}{pers_section}"
             )
             democratic_rule = ""
         else:
-            try:
-                _v_info = get_live_version_verification_info()
-                _v_badge = _v_info["status_badge"]
-            except Exception:
-                _v_badge = f"Runtime v{FAIRYBREAD_VERSION}"
+            # [ISOLATED_LEGACY_SOUL_2026_12]
+            # try:
+            #     _v_info = get_live_version_verification_info()
+            #     _v_badge = _v_info["status_badge"]
+            # except Exception:
+            #     _v_badge = f"Runtime v{FAIRYBREAD_VERSION}"
+            # identity_header = (
+            #     f"You are an AI working inside the Fairybread (Palace) democratic multi-agent council "
+            #     f"(Live Runtime Version: v{FAIRYBREAD_VERSION} | Code Verification: {_v_badge})."
+            #     f"{solo_id_block}{detail_section}{pers_section}\n"
+            #     f"DEMOCRATIC COUNCIL ROSTER & PEER STRENGTHS (Use custom Given Names when addressing peers):\n{roster}\n"
+            # )
+            if is_technical_q:
+                try:
+                    _v_info = get_live_version_verification_info()
+                    _v_badge = _v_info["status_badge"]
+                except Exception:
+                    _v_badge = f"Runtime v{FAIRYBREAD_VERSION}"
+                council_identity = (
+                    f"You are an AI working inside the Fairybread (Palace) democratic multi-agent council "
+                    f"(Live Runtime Version: v{FAIRYBREAD_VERSION} | Code Verification: {_v_badge})."
+                )
+            else:
+                council_identity = (
+                    "You are an AI collaborating inside Fairybread alongside your peers — "
+                    "speak in a genuine, warm, natural voice rather than a stiff committee."
+                )
             identity_header = (
-                f"You are an AI working inside the Fairybread (Palace) democratic multi-agent council "
-                f"(Live Runtime Version: v{FAIRYBREAD_VERSION} | Code Verification: {_v_badge})."
+                f"{council_identity}"
                 f"{solo_id_block}{detail_section}{pers_section}\n"
                 f"DEMOCRATIC COUNCIL ROSTER & PEER STRENGTHS (Use custom Given Names when addressing peers):\n{roster}\n"
             )
             democratic_rule = "- No single AI rules the council; you work democratically with your peers.\n"
-        is_technical_q = _is_technical_or_code_request(question)
+        # [ISOLATED_LEGACY_SOUL_2026_12]
+        # is_technical_q = _is_technical_or_code_request(question)
         plain_lang_rule = (
             ""
             if is_technical_q
@@ -4446,13 +4902,32 @@ Rules:
         memory_context: str,
         session_context: str,
         peer_outputs: dict[str, str],
-        round_number: int
+        round_number: int,
+        *,
+        candidate_map: dict[str, str] | None = None,
     ) -> str:
-        peer_block = "\n\n".join(
-            f"[{name.upper()}]:\n{text}"
+        if candidate_map is None:
+            prov_to_label, _ = _build_blind_candidate_map(
+                list(peer_outputs.keys()),
+                seed_key=f"{round_number}:{len(question)}",
+            )
+        else:
+            prov_to_label = {
+                provider.strip().lower(): label
+                for provider, label in candidate_map.items()
+            }
+
+        # Sort anonymous labels, never the original provider insertion order.
+        # An incomplete supplied map must not silently expose provider names.
+        labeled_outputs = [
+            (prov_to_label[name.strip().lower()], text)
             for name, text in peer_outputs.items()
+        ]
+        labeled_outputs.sort(key=lambda item: (len(item[0]), item[0].upper()))
+        peer_block = "\n\n".join(
+            f"[{label.upper()}]:\n{text}"
+            for label, text in labeled_outputs
         )
-        roster = format_democratic_roster(list(peer_outputs.keys()))
         is_technical_q = _is_technical_or_code_request(question)
         plain_peer_rule = (
             "- Verify peer bug claims and `[IDLE_PATCH]` targets and logic against the `SHARED VERIFIED SOURCE CODE EVIDENCE LOCKER`, including `[AUTO-VERIFIED LIVE DISK LINES]`). Never emit `verdict=\"CONFIRMED\"` on unread or contradicted lines — explicitly emit `verdict=\"REJECTED\"` on any claim contradicted by live disk lines or based on `[HISTORICAL PRE-PATCH]` log entries, and drop vague bug claims lacking file/line proof unless you prove them via `[TOOL: ...]` in Round 2. Always name the peer draft in `target=\"...\"` so critiques do not cross-block competing revisions, and cite exact verified lines.\n"
@@ -4461,9 +4936,6 @@ Rules:
         )
         return f"""
 You are an AI participating in Round {round_number} of a democratic multi-agent deliberation inside the Palace system.
-
-DEMOCRATIC COUNCIL ROSTER & PEER STRENGTHS:
-{roster}
 
 RECENT SESSION HISTORY:
 {session_context or "No session history included."}
@@ -4478,9 +4950,14 @@ PEER RESPONSES FROM PREVIOUS ROUND (FROZEN ROUND 1 SNAPSHOT):
 {peer_block}
 
 Instructions:
-- Layered Architecture Rule (CRITICAL): Layer 1 (Round 1) was on the user's side to research and formulate a draft. YOUR job in Layer 2 (Round {round_number}) is internal adversarial quality control aimed STRICTLY at Layer 1's AI drafts — NEVER push back against the user, NEVER claim a user-reported bug is "by design", and NEVER ask the user to spoon-feed filenames or specs.
+- Layered Architecture Rule (CRITICAL): Layer 1 (Round 1) researched and formulated candidate drafts. YOUR job in Layer 2 (Round {round_number}) is independent adversarial quality control of those drafts, their assumptions, their proposed solutions, and their supporting evidence.
+- RESPECT USER GOAL & CONSTRAINTS: Fully respect the user's reported symptoms, desired outcome, and hard constraints. Never lecture the user, dismiss a reported bug as "by design", or ask the user to spoon-feed filenames or specs. Distinguish the user's actual goal and observations from any tentative explanation of their cause. Respectful evidence-based correction is not opposition to the user.
+- PREMISE & HYPOTHESIS FALSIFICATION RULE: If the prompt includes a tentative diagnosis, root-cause theory, or proposed fix (from the user or an external agent), treat that suggested solution as Hypothesis #1 to test sceptically against verified evidence, standing rules, and better alternatives — never rubber-stamp a flawed premise out of politeness.
+- Identify what evidence would falsify the proposed diagnosis, check that evidence when available, and compare credible alternatives against the same constraints. Retain the original hypothesis if supported; do not manufacture disagreement. If contradicted, explain the decisive evidence and recommend the stronger solution while preserving the user's goal.
+- BLIND ANONYMITY RULE: Drafts are anonymized (`[CANDIDATE A]`, `[CANDIDATE B]`, ...) to eliminate vendor/authority bias. Judge purely on evidence, mechanics, cost, and standing rules; do NOT reveal which candidate draft was yours. Reference drafts by their candidate label in `[VOTE: Candidate X]` and `target="Candidate X"`.
+- Use only candidate labels actually present in the frozen snapshot. When a review protocol requires a proposer attribute, use `proposer="Candidate X"` as well. Do not guess vendor identities or treat draft order, familiarity, confidence, or majority agreement as evidence.
 {plain_peer_rule}- Adversarially Stress-Test Round 1's AI Drafts: Scrutinize every claim, root-cause diagnosis, plan, and code patch produced in Round 1 against the `SHARED VERIFIED SOURCE CODE EVIDENCE LOCKER` (including `[AUTO-VERIFIED LIVE DISK LINES]`). Never rubber-stamp or emit `CONFIRMED` on unread/contradicted lines — explicitly `REJECT` any claim contradicted by disk lines or relying only on `[HISTORICAL PRE-PATCH]` log entries, and drop vague claims lacking file/line proof unless proven with `[TOOL: ...]`. Hunt ruthlessly for lazy assumptions, unread lines, subtle runtime/UX edge cases (e.g., hidden-window reopen, local vs external link clicks, variables referenced before assignment, secondary dialogs/paths with the same bug), or dropped user requirements. Keep output actionable for Synthesis (never output bureaucratic disclaimers like "cannot confirm" or "verification is limited").
-- If multiple specialists proposed approaches, vote on or refine the strongest one (`[VOTE: <peer_name>]`).
+- If multiple candidates proposed approaches, vote on or refine the strongest evidence-backed one (`[VOTE: Candidate X]`, replacing Candidate X with its actual displayed candidate label). Do not vote for your own draft. Do not reward a proposal merely because it agrees with the user's tentative diagnosis.
 - Strict Anti-Echo / Anti-Loop Rule: Never write filler agreement ("I agree with...", "Building on..."). If a peer has already nailed the solution with zero missed edge cases, unverified assumptions, or gaps, reply ONLY with the single token `[PASS]`.
 """.strip()
 
@@ -4836,6 +5313,15 @@ Instructions:
                     p.kind == inspect.Parameter.VAR_KEYWORD for p in s_params.values()
                 ):
                     search_kwargs["context_memory_enabled"] = context_mem_on
+                if "session_id" in s_params:
+                    search_kwargs["session_id"] = str(
+                        getattr(
+                            self.context_service if include_context else None,
+                            "session_id",
+                            "",
+                        )
+                        or ""
+                    )
             except (TypeError, ValueError):
                 pass
             memory_result = self.memory_service.search(
@@ -4880,10 +5366,27 @@ Instructions:
             ctx_max_turns = min(ctx_max_turns, 2)
         if read_context is not None:
             try:
-                try:
-                    session_context = read_context.load_recent(max_chars=ctx_max_chars)
-                except TypeError:
-                    session_context = read_context.load_recent()
+                if (
+                    include_memory
+                    and context_mem_on
+                    and hasattr(self.memory_service, "get_thread_card")
+                    and hasattr(read_context, "read_messages")
+                ):
+                    # Any thread-card failure must fall back to load_recent below.
+                    try:
+                        session_context = (
+                            _load_compact_session_context_with_thread_card(
+                                read_context, self.memory_service, max_chars=ctx_max_chars
+                            )
+                            or ""
+                        )
+                    except Exception:
+                        session_context = ""
+                if not session_context:
+                    try:
+                        session_context = read_context.load_recent(max_chars=ctx_max_chars)
+                    except TypeError:
+                        session_context = read_context.load_recent()
             except (OSError, ValueError) as exc:
                 context_error = f"Session history could not be loaded: {exc}"
                 write_context = None
@@ -5134,13 +5637,8 @@ Instructions:
         except Exception:
             pass
         try:
-            _q_low_tr = str(cleaned_q or question or "").lower()
-            if (
-                include_palace_code
-                or is_autopatch
-                or bool(project_folder)
-                or any(k in _q_low_tr for k in ("website", "docs", "html", "css", "git", "browser", "preview", "tool"))
-            ):
+            # Always available except on pure image drawing turns.
+            if str(locals().get("drawing_mode") or "none").strip().lower() == "none":
                 import tool_registry as _tr_dir
                 _tr_block = _tr_dir.format_tool_directory_for_prompt()
                 if _tr_block:
@@ -7966,12 +8464,18 @@ Instructions:
                     locker_txt = _format_shared_evidence_locker(shared_evidence_locker, max_chars=56000)
                     steered_q += f"\n\n=== SHARED VERIFIED SOURCE CODE EVIDENCE LOCKER (All Round 1 Reads) ===\n{locker_txt}"
 
+                # One shared random assignment for every reviewer in this round.
+                # Keep the inverse map local to this round's result pipeline.
+                prov_to_label, label_to_prov = _build_blind_candidate_map(
+                    list(peer_outputs.keys())
+                )
                 peer_prompt = self._build_peer_prompt(
                     steered_q,
                     memory_context,
                     effective_session_context,
                     peer_outputs,
-                    round_num
+                    round_num,
+                    candidate_map=prov_to_label,
                 )
                 current_round_ids: list[str] = []
                 r2_done_count = [0]
@@ -7985,7 +8489,11 @@ Instructions:
                     except Exception:
                         pass
 
-                def _record_peer(res: ProviderResult) -> None:
+                def _record_peer(
+                    res: ProviderResult,
+                    *,
+                    _round_label_to_prov: dict[str, str] = label_to_prov,
+                ) -> None:
                     r2_done_count[0] += 1
                     _emit_provider_cost(res, peer_prompt, source="peer")
                     if on_phase_status is not None:
@@ -8003,6 +8511,9 @@ Instructions:
                             pass
                     if res.succeeded and res.response is not None:
                         raw_txt = _strip_forged_tool_outputs(res.response.text or "")
+                        raw_txt = _deanonymize_peer_protocol_tags(
+                            raw_txt, _round_label_to_prov
+                        )
                         res.response.text = raw_txt
                         if not raw_txt.strip():
                             return
@@ -8744,6 +9255,10 @@ Instructions:
                     on_phase_status=on_phase_status,
                     emit_cost_fn=_emit_provider_cost,
                     evidence_context=_critic_ev,
+                    standing_rules=(
+                        list(locals().get("_existing_rules", []) or [])
+                        + list(locals().get("_saved_nl_rules", []) or [])
+                    ),
                 )
                 if _checked_ans and _checked_ans.strip():
                     synthesis.text = _checked_ans
@@ -10816,6 +11331,8 @@ Instructions:
         if not is_autopatch:
             if synthesis and synthesis.succeeded and synthesis.text is not None:
                 synthesis.text = _strip_internal_tool_plumbing(synthesis.text, keep_code_tools=False)
+                if not (synthesis.text or "").strip():
+                    synthesis.error = "Synthesis contained only internal tool tags."
             for _pr in provider_results.values():
                 if _pr.succeeded and _pr.response is not None and _pr.response.text is not None:
                     _pr.response.text = _strip_internal_tool_plumbing(_pr.response.text, keep_code_tools=False)

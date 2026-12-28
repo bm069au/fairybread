@@ -14,10 +14,10 @@
   #define AppIdGuid "{B7F4E2A1-6C3D-4B89-9E51-FA18B4EAD001}"
 #endif
 #ifndef AppDispVer
-  #define AppDispVer "1.0"
+  #define AppDispVer "1.0.0.a"
 #endif
 #ifndef AppWinVer
-  #define AppWinVer "1.0.0.0"
+  #define AppWinVer "1.0.0.1"
 #endif
 #ifndef DefaultIncludeSource
   #define DefaultIncludeSource "0"
@@ -32,7 +32,7 @@
   #define OutputDirPath "dist"
 #endif
 #ifndef OutputExeBase
-  #define OutputExeBase "Fairybread_v1.0_Win_x64_Setup"
+  #define OutputExeBase "Fairybread_v1.0.0.a_Win_x64_Setup"
 #endif
 
 [Setup]
@@ -103,7 +103,9 @@ Source: "{#SourceStageDir}\*"; DestDir: "{app}\Source code v{#AppDispVer}"; Flag
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\Fairybread.exe"; IconFilename: "{app}\fairybread_icon.ico"; Comment: "Launch {#AppName} Multi-AI Workspace"; Tasks: startmenuicon; Check: ShouldInstallApp
-Name: "{autoprograms}\{#AppName} (Safe Mode — Restore Default Theme)"; Filename: "{app}\Fairybread.exe"; Parameters: "--restore-default-theme"; IconFilename: "{app}\fairybread_icon.ico"; Comment: "Rescue {#AppName} UI by resetting theme to factory Midnight Dark"; Tasks: startmenuicon; Check: ShouldInstallApp
+Name: "{autoprograms}\{#AppName} (Reset Window Size & Position)"; Filename: "{app}\Fairybread.exe"; Parameters: "--reset-window"; IconFilename: "{app}\fairybread_icon.ico"; Comment: "Center {#AppName} at default window size without changing theme or settings"; Tasks: startmenuicon; Check: ShouldInstallApp
+Name: "{autoprograms}\{#AppName} (Safe Mode — Restore Default Theme)"; Filename: "{app}\Fairybread.exe"; Parameters: "--restore-default-theme"; IconFilename: "{app}\fairybread_icon.ico"; Comment: "Rescue {#AppName} UI by resetting theme & window size to factory Midnight Dark"; Tasks: startmenuicon; Check: ShouldInstallApp
+Name: "{autoprograms}\{#AppName} (Disaster Recovery — Restore Default Settings)"; Filename: "{app}\Fairybread.exe"; Parameters: "--restore-default-settings"; IconFilename: "{app}\fairybread_icon.ico"; Comment: "Emergency Disaster Recovery: reset all settings & window size while keeping API keys & Memory Palace safe"; Tasks: startmenuicon; Check: ShouldInstallApp
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\Fairybread.exe"; IconFilename: "{app}\fairybread_icon.ico"; Comment: "Launch {#AppName} Multi-AI Workspace"; Tasks: desktopicon; Check: ShouldInstallApp
 
 

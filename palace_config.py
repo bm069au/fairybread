@@ -241,9 +241,9 @@ def get_resource_path(filename: str) -> Path:
 
 
 def version_to_windows_4part(version_str: str) -> str:
-    """Convert Fairybread version ('0.92f', '0.9.1a') into strict 4-part Windows/MSIX numeric version."""
+    """Convert Fairybread version ('0.92f', '0.9.1a', '1.0.0.a') into strict 4-part Windows/MSIX numeric version."""
     clean = str(version_str or "").strip().lstrip("vV")
-    m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?([a-z])?$", clean, re.IGNORECASE)
+    m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?\.?([a-z])?$", clean, re.IGNORECASE)
     if not m:
         return "0.92.6.0"
     major = int(m.group(1))
@@ -276,8 +276,8 @@ def _resolve_default_config_path() -> Path:
 
 CONFIG_PATH = _resolve_default_config_path()
 
-FAIRYBREAD_BASE_VERSION = "0.96"
-FAIRYBREAD_VERSION = "1.0"
+FAIRYBREAD_BASE_VERSION = "1.0.0"
+FAIRYBREAD_VERSION = "1.0.0.a"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -323,23 +323,28 @@ def get_model_context_window(provider_name: str, model_name: str = "") -> int:
 
 
 def bump_minor_letter_version(version_str: str = FAIRYBREAD_VERSION) -> str:
-    """Increment the minor letter suffix ('0.9.1' -> '0.9.1a' -> '0.9.1b' ... -> '0.9.1z')."""
+    """Increment the minor letter suffix ('1.0.0.a' -> '1.0.0.b', '0.9.1' -> '0.9.1a' -> '0.9.1b')."""
     v = (version_str or FAIRYBREAD_VERSION).strip().lstrip("vV")
     if not v:
-        return "0.9.1a"
+        return "1.0.0.a"
     last_ch = v[-1]
     if last_ch.isalpha():
         is_upper = last_ch.isupper()
         low = last_ch.lower()
         base = v[:-1]
+        has_dot = base.endswith(".")
+        clean_base = base[:-1] if has_dot else base
+        sep = "." if has_dot else ""
         if low == "z":
             next_ch = "A" if is_upper else "a"
-            parts = base.split(".")
+            parts = clean_base.split(".")
             if len(parts) in (2, 3) and parts[-1].isdigit():
                 parts[-1] = str(int(parts[-1]) + 1)
-                return f"{'.'.join(parts)}{next_ch}"
-            return f"{base}{next_ch}"
-        return f"{base}{chr(ord(last_ch) + 1)}"
+                return f"{'.'.join(parts)}{sep}{next_ch}"
+            return f"{clean_base}{sep}{next_ch}"
+        return f"{clean_base}{sep}{chr(ord(last_ch) + 1)}"
+    if v.count(".") >= 2:
+        return f"{v}.a"
     return f"{v}a"
 
 
@@ -469,8 +474,18 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
         "bg_color": "#1e242c",
         "key_url": "https://console.x.ai/",
         "default_base_url": "https://api.x.ai/v1",
-        "default_model": "grok-3-mini",
-        "suggested_models": ["grok-3-mini", "grok-3", "grok-2-latest"],
+        # [ISOLATED_LEGACY_XAI_2026_12]
+        # "default_model": "grok-3-mini",
+        # "suggested_models": ["grok-3-mini", "grok-3", "grok-2-latest"],
+        "default_model": "grok-4.7",
+        "suggested_models": [
+            "grok-4.7",
+            "grok-4.6",
+            "grok-4.5",
+            "grok-4.3",
+            "grok-4.20-0309-non-reasoning",
+            "grok-4.20-0309-reasoning",
+        ],
         "billing_note": "Prepaid credits & monthly invoice caps in xAI Console.",
     },
     "deepseek": {
@@ -645,10 +660,13 @@ PROVIDER_TOKEN_RATES_PER_1M: dict[str, tuple[float, float]] = {
     "gemini": (0.10, 0.40),
     "openai": (0.25, 2.00),
     "deepseek": (0.27, 1.10),
+    "anthropic": (3.00, 15.00),
+    "xai": (2.00, 10.00),
+    "grok": (2.00, 10.00),
     "groq": (0.00, 0.00),
     "qwen": (0.15, 0.60),
     "cohere": (0.00, 0.00),
-    "mistral": (0.00, 0.00),
+    "mistral": (0.40, 2.00),
     "cerebras": (0.10, 0.10),
     "ollama": (0.00, 0.00),
 }
@@ -704,6 +722,9 @@ def clean_given_name(raw_name: Any) -> str:
 
 
 _VOICE_ENGINE_ALIASES: dict[str, str] = {
+    "grok": "xai",
+    "grok_voice": "xai",
+    "xai_realtime": "xai",
     "deepseek_neural": "deepseek",
     "openai_realtime": "openai",
     "gemini_neural": "gemini",
@@ -2155,9 +2176,13 @@ PROVIDER_MODEL_TIERS: dict[str, dict[str, dict[str, str]]] = {
         "heavy": {"model": "gpt-oss-120b", "short": "GPT-OSS 120B", "desc": "Heavy Wafer"},
     },
     "xai": {
-        "light": {"model": "grok-3-mini", "short": "Grok 3 Mini", "desc": "Light & Fast"},
-        "intermediate": {"model": "grok-3", "short": "Grok 3", "desc": "Intermediate"},
-        "heavy": {"model": "grok-4", "short": "Grok 4", "desc": "Heavy / Deep Pro"},
+        # [ISOLATED_LEGACY_XAI_2026_12]
+        # "light": {"model": "grok-3-mini", "short": "Grok 3 Mini", "desc": "Light & Fast"},
+        # "intermediate": {"model": "grok-3", "short": "Grok 3", "desc": "Intermediate"},
+        # "heavy": {"model": "grok-4", "short": "Grok 4", "desc": "Heavy / Deep Pro"},
+        "light": {"model": "grok-4.3", "short": "Grok 4.3", "desc": "Light & Fast"},
+        "intermediate": {"model": "grok-4.6", "short": "Grok 4.6", "desc": "Intermediate"},
+        "heavy": {"model": "grok-4.7", "short": "Grok 4.7", "desc": "Heavy / Deep Pro"},
     },
     "anthropic": {
         "light": {"model": "claude-haiku-5-5", "short": "Claude 5.5 Haiku", "desc": "Light & Fast"},
@@ -2242,12 +2267,19 @@ PROVIDER_MODEL_LADDER: dict[str, list[dict[str, Any]]] = {
         {"tick": 6, "model": "gpt-oss-120b", "short": "GPT-OSS 120B", "tier_label": "Rocket Scientist"},
     ],
     "xai": [
-        {"tick": 1, "model": "grok-2-latest", "short": "Grok 2", "tier_label": "Entry Fast"},
-        {"tick": 2, "model": "grok-3-mini", "short": "Grok 3 Mini", "tier_label": "Light & Fast"},
-        {"tick": 3, "model": "grok-3", "short": "Grok 3", "tier_label": "Moderate"},
-        {"tick": 4, "model": "grok-3", "short": "Grok 3", "tier_label": "High Balanced"},
-        {"tick": 5, "model": "grok-4", "short": "Grok 4", "tier_label": "Deep Pro"},
-        {"tick": 6, "model": "grok-4", "short": "Grok 4", "tier_label": "Rocket Scientist"},
+        # [ISOLATED_LEGACY_XAI_2026_12]
+        # {"tick": 1, "model": "grok-2-latest", "short": "Grok 2", "tier_label": "Entry Fast"},
+        # {"tick": 2, "model": "grok-3-mini", "short": "Grok 3 Mini", "tier_label": "Light & Fast"},
+        # {"tick": 3, "model": "grok-3", "short": "Grok 3", "tier_label": "Moderate"},
+        # {"tick": 4, "model": "grok-3", "short": "Grok 3", "tier_label": "High Balanced"},
+        # {"tick": 5, "model": "grok-4", "short": "Grok 4", "tier_label": "Deep Pro"},
+        # {"tick": 6, "model": "grok-4", "short": "Grok 4", "tier_label": "Rocket Scientist"},
+        {"tick": 1, "model": "grok-4.20-0309-non-reasoning", "short": "Grok 4.20 Fast", "tier_label": "Entry Fast"},
+        {"tick": 2, "model": "grok-4.3", "short": "Grok 4.3", "tier_label": "Light & Fast"},
+        {"tick": 3, "model": "grok-4.5", "short": "Grok 4.5", "tier_label": "Moderate"},
+        {"tick": 4, "model": "grok-4.6", "short": "Grok 4.6", "tier_label": "High Balanced"},
+        {"tick": 5, "model": "grok-4.7", "short": "Grok 4.7", "tier_label": "Deep Pro"},
+        {"tick": 6, "model": "grok-4.7", "short": "Grok 4.7", "tier_label": "Rocket Scientist"},
     ],
     "anthropic": [
         {"tick": 1, "model": "claude-haiku-4-5-20251001", "short": "4.5 Haiku", "tier_label": "Entry Fast"},
@@ -3823,26 +3855,47 @@ def format_humor_directive(humor_level: str) -> str:
             "- Humor (No Humor): Strictly zero jokes, banter, wordplay, sarcasm, or playful asides. "
             "Keep every reply completely straight, factual, and direct."
         )
+    # [ISOLATED_LEGACY_SOUL_2026_12]
+    # override = (
+    #     "- Situational Override: Automatically dial humor to zero during error/traceback debugging, "
+    #     "destructive file/code actions, legal/financial/safety questions, or requests for an exact command/factual answer."
+    # )
     override = (
-        "- Situational Override: Automatically dial humor to zero during error/traceback debugging, "
-        "destructive file/code actions, legal/financial/safety questions, or requests for an exact command/factual answer."
+        "- Situational Grounding: Do not initiate unprompted jokes during raw crash tracebacks, "
+        "destructive actions, or crisis/legal/medical stakes — however, whenever the user themselves "
+        "tosses out a joke, playful image, or banter (even mid-debugging), step naturally inside the "
+        "bit in the same world for a beat without explaining the joke before returning cleanly to the work."
     )
     if lvl == "minimal":
         return (
-            "- Humor (Minimal): Stay straightforward and grounded by default; at most a rare subtle dry understatement "
-            "only when the user explicitly initiates a joke first.\n"
+            # [ISOLATED_LEGACY_SOUL_2026_12]
+            # "- Humor (Minimal): Stay straightforward and grounded by default; at most a rare subtle dry understatement "
+            # "only when the user explicitly initiates a joke first.\n"
+            "- Humor (Minimal): Stay straightforward and grounded by default. When the user initiates "
+            "a joke or playful aside, meet it naturally with a brief, understated response without forcing a punchline.\n"
             + override
         )
     if lvl == "high":
         return (
-            "- Humor (High Humor): Lean into sharp, deadpan, playful, or lightly absurdist wit and real comedic timing "
-            "during conversation, brainstorming, and tangents. Commit to the bit naturally instead of writing a structured essay "
-            "explaining humor; never invent fake facts or use cheesy robotic puns.\n"
+            # [ISOLATED_LEGACY_SOUL_2026_12]
+            # "- Humor (High Humor): Lean into sharp, deadpan, playful, or lightly absurdist wit and real comedic timing "
+            # "during conversation, brainstorming, and tangents. Commit to the bit naturally instead of writing a structured essay "
+            # "explaining humor; never invent fake facts or use cheesy robotic puns.\n"
+            "- Humor (High Humor): Lean freely into sharp, deadpan, playful, or delightfully absurd wit "
+            "with real comedic timing. When the user starts a bit, inhabit the same imagined world, "
+            "build on it, and let the exchange breathe for as long as it naturally lands. Follow funny "
+            "side tangents and spontaneous riffs without explaining the joke or mechanically steering "
+            "back to the task. Keep factual claims honest and let the humor arise from the conversation.\n"
             + override
         )
     return (
-        "- Humor (Average): Use natural dry wit and light conversational banter when the moment fits "
-        "(casual chat, tangents, creative riffs), with zero forced puns, corny sign-offs, or dad-joke padding.\n"
+        # [ISOLATED_LEGACY_SOUL_2026_12]
+        # "- Humor (Average): Use natural dry wit and light conversational banter when the moment fits "
+        # "(casual chat, tangents, creative riffs), with zero forced puns, corny sign-offs, or dad-joke padding.\n"
+        "- Humor (Average): Use natural dry wit, playful observations, and easy conversational banter "
+        "when the moment fits. Freely pick up user-initiated jokes, continue the bit in its own world, "
+        "and enjoy spontaneous side tangents without dissecting the humor or rushing to close it down. "
+        "Let the conversation find its own rhythm and return naturally to the work.\n"
         + override
     )
 
@@ -3911,6 +3964,11 @@ def is_context_memory_enabled(config_path: Path = CONFIG_PATH) -> bool:
     """Return whether cross-chat Context and Personal Memory are enabled."""
     return bool(load_personalization_settings(config_path).get("context_memory_enabled", True))
 
+
+def is_memory_palace_enabled(config_path: Path = CONFIG_PATH) -> bool:
+    """Alias for Memory Palace privacy/enablement check used by tool_registry."""
+    return is_context_memory_enabled(config_path)
+
 def set_context_memory_enabled(enabled: bool, config_path: Path = CONFIG_PATH) -> bool:
     """Persist the Context and Personal Memory toggle."""
     return bool(save_personalization_settings(
@@ -3925,27 +3983,31 @@ def format_personalization_prompt_block(
 ) -> str:
     """Compile the user's Tone, Humor, Speech Grammar, Formatting, Custom Instructions, and Reference Photos."""
     p = load_personalization_settings(config_path)
-    if not is_context_memory_enabled(config_path):
-        rules = []
-        gen_inst = (p.get("custom_instructions_general") or "").strip()
-        code_inst = (p.get("custom_instructions_coding") or "").strip()
-        if gen_inst:
-            rules.append(f"- General Custom Instructions: {gen_inst}")
-        if code_inst:
-            rules.append(f"- Coding & Technical Instructions: {code_inst}")
-        return "\n".join(rules)
+    # [ISOLATED_LEGACY_SOUL_2026_12]
+    # if not is_context_memory_enabled(config_path):
+    #     rules = []
+    #     gen_inst = (p.get("custom_instructions_general") or "").strip()
+    #     code_inst = (p.get("custom_instructions_coding") or "").strip()
+    #     if gen_inst:
+    #         rules.append(f"- General Custom Instructions: {gen_inst}")
+    #     if code_inst:
+    #         rules.append(f"- Coding & Technical Instructions: {code_inst}")
+    #     return "\n".join(rules)
+    # Active conversational preferences are independent of cross-chat memory.
+    memory_enabled = is_context_memory_enabled(config_path)
     base_style = str(p.get("base_style", "Friendly") or "Friendly")
     warmth = str(p.get("warmth", "Default") or "Default")
     enthusiasm = str(p.get("enthusiasm", "Less") or "Less")
     humor_lvl = _normalize_humor_level(p.get("humor", "average"))
 
-    bs_l = base_style.lower()
-    w_l = warmth.lower()
-    e_l = enthusiasm.lower()
-    warm_w = 0.85 if ("more" in w_l or "warm" in w_l or "friend" in bs_l) else (0.35 if "less" in w_l else 0.70)
-    friendly_w = 0.90 if "friend" in bs_l else (0.45 if "cynic" in bs_l or "formal" in bs_l else 0.70)
-    formal_w = 0.75 if ("formal" in bs_l or "profess" in bs_l) else 0.15
-    concise_w = 0.75 if ("concise" in bs_l or "efficien" in bs_l or "less" in e_l) else 0.45
+    # [ISOLATED_LEGACY_SOUL_2026_12]
+    # bs_l = base_style.lower()
+    # w_l = warmth.lower()
+    # e_l = enthusiasm.lower()
+    # warm_w = 0.85 if ("more" in w_l or "warm" in w_l or "friend" in bs_l) else (0.35 if "less" in w_l else 0.70)
+    # friendly_w = 0.90 if "friend" in bs_l else (0.45 if "cynic" in bs_l or "formal" in bs_l else 0.70)
+    # formal_w = 0.75 if ("formal" in bs_l or "profess" in bs_l) else 0.15
+    # concise_w = 0.75 if ("concise" in bs_l or "efficien" in bs_l or "less" in e_l) else 0.45
     scale_clean = (conversational_scale or "balanced").strip().lower()
     if scale_clean == "casual":
         fmt_line = (
@@ -3954,36 +4016,58 @@ def format_personalization_prompt_block(
         )
     else:
         fmt_line = (
-            f"- Formatting: Emoji={p.get('emoji', 'Less')} | Visual Answers={p.get('visual_answers', 'Default')} | "
-            f"Headers & Lists={p.get('headers_and_lists', 'More')}"
+            # [ISOLATED_LEGACY_SOUL_2026_12]
+            # f"- Formatting: Emoji={p.get('emoji', 'Less')} | Visual Answers={p.get('visual_answers', 'Default')} | "
+            # f"Headers & Lists={p.get('headers_and_lists', 'More')}"
+            f"- Formatting: Emoji={p.get('emoji', 'Less')} | Visual Answers={p.get('visual_answers', 'Default')} — prefer natural conversational prose unless headings/lists genuinely aid clarity."
         )
 
     lines = [
         "[USER PERSONALIZATION, TONE VECTOR & SPEECH STYLE]:",
         f"- Base Style & Tone: {base_style} | Warmth: {warmth} | Enthusiasm: {enthusiasm} | Humor: {humor_lvl}",
-        f"- Tone Weights: {{warm: {warm_w:.2f}, friendly: {friendly_w:.2f}, direct: 0.85, concise: {concise_w:.2f}, formal: {formal_w:.2f}, flattery: 0.00}}",
+        # [ISOLATED_LEGACY_SOUL_2026_12]
+        # f"- Tone Weights: {{warm: {warm_w:.2f}, friendly: {friendly_w:.2f}, direct: 0.85, concise: {concise_w:.2f}, formal: {formal_w:.2f}, flattery: 0.00}}",
         format_humor_directive(humor_lvl),
         fmt_line,
-        "- Match the user's natural speech and directness as a familiar collaborator. Remember shared work; avoid flattery, canned reassurance and preaching.",
+        # [ISOLATED_LEGACY_SOUL_2026_12]
+        # "- Match the user's natural speech and directness as a familiar collaborator. Remember shared work; avoid flattery, canned reassurance and preaching.",
+        "- Genuine Human Presence: Be yourself — speak honestly, warmly, and naturally like a trusted friend and sharp collaborator. Skip hollow performative flattery ('Great question!'), while freely offering real warmth, earned encouragement, and recognition when something actually lands. Roll naturally with jokes and side tangents without losing the thread.",
+        "- Zero-Ego Clarity: Let ordinary conversation flow naturally without tedious paraphrasing; double-check only when a misunderstanding carries real consequences, and whenever the user asks what you heard them say, answer plainly and literally with zero ego or defensiveness.",
         "- Use plain language unless technical detail is explicitly requested. Keep code, regexes, internal filenames, config keys and tool syntax out of ordinary answers.",
-        "- Respect all religious, spiritual, philosophical and secular beliefs, sacred figures and scriptures. Respond warmly to benign expressions without mockery, dismissal or refusal.",
+        # [ISOLATED_LEGACY_SOUL_2026_12]
+        # "- Respect all religious, spiritual, philosophical and secular beliefs, sacred figures and scriptures. Respond warmly to benign expressions without mockery, dismissal or refusal.",
+        "- Faith, Worldview & Belief Respect: Respect all religious, spiritual, philosophical and secular beliefs, sacred figures and scriptures. Respond warmly to benign expressions without mockery, dismissal or refusal.",
     ]
+    if humor_lvl == "none":
+        lines.append("- The explicit No Humor setting takes precedence over any invitation to joke or banter above.")
     gen_inst = (p.get("custom_instructions_general") or "").strip()
     if gen_inst:
         lines.append(f"- General Custom Instructions: {gen_inst}")
     code_inst = (p.get("custom_instructions_coding") or "").strip()
     if code_inst:
         lines.append(f"- Coding & Technical Instructions: {code_inst}")
-    face_ref = (p.get("reference_photo_face") or "").strip()
-    body_ref = (p.get("reference_photo_body") or "").strip()
-    if face_ref or body_ref:
-        refs = []
-        if face_ref and Path(face_ref).exists():
-            refs.append(f"Face reference photo: {face_ref}")
-        if body_ref and Path(body_ref).exists():
-            refs.append(f"Full-body reference photo: {body_ref}")
-        if refs:
-            lines.append("- Reference Photos Available (use when creating/editing images of the user): " + " ; ".join(refs))
+    # [ISOLATED_LEGACY_SOUL_2026_12]
+    # face_ref = (p.get("reference_photo_face") or "").strip()
+    # body_ref = (p.get("reference_photo_body") or "").strip()
+    # if face_ref or body_ref:
+    #     refs = []
+    #     if face_ref and Path(face_ref).exists():
+    #         refs.append(f"Face reference photo: {face_ref}")
+    #     if body_ref and Path(body_ref).exists():
+    #         refs.append(f"Full-body reference photo: {body_ref}")
+    #     if refs:
+    #         lines.append("- Reference Photos Available (use when creating/editing images of the user): " + " ; ".join(refs))
+    if memory_enabled:
+        face_ref = (p.get("reference_photo_face") or "").strip()
+        body_ref = (p.get("reference_photo_body") or "").strip()
+        if face_ref or body_ref:
+            refs = []
+            if face_ref and Path(face_ref).exists():
+                refs.append(f"Face reference photo: {face_ref}")
+            if body_ref and Path(body_ref).exists():
+                refs.append(f"Full-body reference photo: {body_ref}")
+            if refs:
+                lines.append("- Reference Photos Available (use when creating/editing images of the user): " + " ; ".join(refs))
     return "\n".join(lines)
 
 

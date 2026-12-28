@@ -19,11 +19,11 @@ from typing import Any
 
 _LOCK = threading.RLock()
 _EXCLUDED_DIRS = {
-    ".git", ".venv", "venv", "__pycache__", "backups", "mempalace",
+    ".git", ".venv", "venv", ".build_venv", "store_build", "__pycache__", "backups", "mempalace",
     "exp_mempalace", "node_modules", "dist", "build", ".mypy_cache",
 }
 _EXCLUDED_WORKSPACE_DIRS = {
-    ".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build",
+    ".git", ".venv", "venv", ".build_venv", "store_build", "node_modules", "__pycache__", "dist", "build",
     ".fairybread", "backups", "last_known_good", "staging", "editions",
     "quarantine", "mempalace", "exp_mempalace", ".mypy_cache",
 }
