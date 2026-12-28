@@ -1679,6 +1679,18 @@ class PipelineAndAutopatchTests(unittest.TestCase):
         self.assertEqual(compare_versions("0.92", "0.93"), -1)
         self.assertEqual(compare_versions("v0.9.1g", "0.9.1g"), 0)
         self.assertEqual(compare_versions("0.9.2", "0.9.1z"), 1)
+        self.assertEqual(compare_versions("0.96q", "1.0.0a"), -1)
+        self.assertEqual(compare_versions("0.96q", "1.0.0.a"), -1)
+        self.assertEqual(compare_versions("1.0", "1.0.0.a"), -1)
+        self.assertEqual(compare_versions("1.0.0a", "1.0.0.a"), 0)
+        self.assertEqual(
+            validate_catalog_payload({"schema_version": 1, "latest_app_version": "1.0.0.a"})["latest_app_version"],
+            "1.0.0.a",
+        )
+        self.assertEqual(
+            validate_catalog_payload({"schema_version": 1, "latest_app_version": "1.0.0a"})["latest_app_version"],
+            "1.0.0a",
+        )
 
         bad_payload = {
             "latest_app_version": "0.9.1h",

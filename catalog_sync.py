@@ -38,7 +38,7 @@ DEFAULT_RELEASES_URL = "https://github.com/bm069au/fairybread/releases/latest"
 CATALOG_SCHEMA_VERSION = 1
 CACHE_TTL_SECONDS = 6 * 3600
 
-_VERSION_RE = re.compile(r"^\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?([a-z]*)\s*$", re.IGNORECASE)
+_VERSION_RE = re.compile(r"^\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?\.?([a-z]*)\s*$", re.IGNORECASE)
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _CATALOG_LOCK = threading.Lock()
 
@@ -269,8 +269,8 @@ def export_bundled_catalog_json(
     doc = {
         "schema_version": CATALOG_SCHEMA_VERSION,
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "latest_app_version": FAIRYBREAD_VERSION,
-        "release_summary": release_summary or f"Fairybread Beta v{FAIRYBREAD_VERSION}",
+        "latest_app_version": re.sub(r"\.([a-zA-Z]+)$", r"\1", str(FAIRYBREAD_VERSION).strip()),
+        "release_summary": release_summary or f"Fairybread v{FAIRYBREAD_VERSION}",
         "download_url": download_url,
         "release_page_url": DEFAULT_RELEASES_URL,
         "installer_sha256": installer_sha256,
@@ -409,7 +409,8 @@ def sync_remote_catalog(
     else:
         fn = fetcher or _default_fetcher
         try:
-            status, net_data, new_etag = fn(feed_url, etag, float(timeout_sec))
+            req_etag = etag if (etag and cached_payload and cached_payload.get("latest_app_version")) else ""
+            status, net_data, new_etag = fn(feed_url, req_etag, float(timeout_sec))
             if status == 304 and not cached_payload:
                 status, net_data, new_etag = fn(feed_url, "", float(timeout_sec))
             if status == 304 and cached_payload:

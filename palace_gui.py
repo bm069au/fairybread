@@ -22338,9 +22338,17 @@ class PalaceWindow(QMainWindow):
                 provs_n = int(data.get('providers_updated') or 0)
                 src = str(data.get('source') or 'offline_fallback')
                 err = str(data.get('error') or '').strip()
+                src_labels = {
+                    'network': 'up to date (freshly synced from fairybread.me)',
+                    'not_modified': 'up to date (verified live with fairybread.me)',
+                    'cache': 'up to date (recent local cache)',
+                    'offline_fallback': 'offline fallback',
+                    'disabled': 'auto-refresh disabled',
+                }
+                src_disp = src_labels.get(src, src)
                 msg = (
-                    f"You're running Fairybread v{cur_v}.\n\n"
-                    f"Catalog sync: {src} ({rates_n} rate entries, {provs_n} provider lists updated)."
+                    f"You're running the latest release (Fairybread v{cur_v}).\n\n"
+                    f"Catalog status: {src_disp} ({rates_n} rate entries, {provs_n} provider lists active)."
                 )
                 if err and src == 'offline_fallback':
                     msg += f"\n\nNote: Could not reach update feed right now ({err}); using bundled/cached defaults."

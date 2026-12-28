@@ -174,10 +174,13 @@ def update_all_version_references(ver: str) -> str:
         ft = re.sub(rf"View Complete v{_VER_RE} Feature List", f"View Complete v{ver} Feature List", ft)
         p_feat.write_text(ft, encoding="utf-8")
 
+    # Normalize catalog feed's latest_app_version to dotless letter suffix ('1.0.0.a' -> '1.0.0a')
+    # so older clients (v0.96..v1.0) whose _VERSION_RE lacked '\.?' before '[a-z]*' always detect updates.
+    feed_compat_ver = re.sub(r"\.([a-zA-Z]+)$", r"\1", ver)
     for cat_p in (ROOT / "catalog_feed_template.json", ROOT / "docs" / "feed" / "catalog.json"):
         if cat_p.is_file():
             cat_txt = cat_p.read_text(encoding="utf-8")
-            cat_txt = re.sub(rf'"latest_app_version"\s*:\s*"{_VER_RE}"', f'"latest_app_version": "{ver}"', cat_txt)
+            cat_txt = re.sub(rf'"latest_app_version"\s*:\s*"{_VER_RE}"', f'"latest_app_version": "{feed_compat_ver}"', cat_txt)
             cat_txt = re.sub(
                 rf'releases/download/v{_VER_RE}/Fairybread_v{_VER_RE}_Win_x64_Setup\.exe',
                 f'releases/download/v{ver}/Fairybread_v{ver}_Win_x64_Setup.exe',
