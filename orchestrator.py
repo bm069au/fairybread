@@ -1585,6 +1585,7 @@ class PalaceRunResult:
     applied_autopatch_files: list[str] = field(default_factory=list)
     executed_actions: list[dict[str, Any]] = field(default_factory=list)
     pending_actions: list[dict[str, Any]] = field(default_factory=list)
+    parked_job_id: str = ""
 
     @property
     def contributors(self) -> list[str]:
@@ -5646,6 +5647,7 @@ Instructions:
         except Exception:
             pass
         _pw_turn_jid = ""
+        _pw_parked_jid = ""
         _synthesis_paused_for_user = False
         _pw_retry_of = str(retry_of_job_id or "").strip()
         if is_autopatch or (bool(include_palace_code) and sm_intent in {"patch"}) or bool(_pw_retry_of):
@@ -9963,12 +9965,34 @@ Instructions:
                             if rev_checklist_lines
                             else ""
                         )
+                        sibling_confirmed = [
+                            f for f, v in verdicts.items()
+                            if v["status"] == "confirmed" and f not in set(needs_rev_files)
+                        ]
+                        sibling_sec = ""
+                        if sibling_confirmed:
+                            sib_lines = []
+                            for sf in sibling_confirmed:
+                                sb_sums = [
+                                    str(b.get("summary") or "").strip()
+                                    for b in verdicts[sf].get("blocks", [])
+                                    if str(b.get("summary") or "").strip()
+                                ]
+                                sib_lines.append(
+                                    f"- `{sf}`" + (f": {'; '.join(sb_sums)}" if sb_sums else " (confirmed in same turn)")
+                                )
+                            sibling_sec = (
+                                "\n\nCOMPANION FILE(S) ALREADY CONFIRMED IN THIS SAME ATOMIC BATCH "
+                                "(do NOT reject a test or helper file below merely because the companion implementation "
+                                "edits live in these confirmed sibling files):\n"
+                                + "\n".join(sib_lines)
+                            )
                         rev_blocks_all = [b for nf in needs_rev_files for b in verdicts[nf].get("blocks", [])]
                         rev_prompt = (
                             f"You are the independent 2nd-AI Code Reviewer ({reviewer.upper()}).\n"
                             f"Inspect the EXACT diff block(s) proposed by `{proposer_name}` against the user request and verified source excerpts.\n\n"
                             f"USER REQUEST:\n{effective_question}\n\n"
-                            f"VERIFIED SOURCE EXCERPTS:\n{_build_evidence_ctx_for_review(blocks=rev_blocks_all)}{checklist_sec}\n\n"
+                            f"VERIFIED SOURCE EXCERPTS:\n{_build_evidence_ctx_for_review(blocks=rev_blocks_all)}{checklist_sec}{sibling_sec}\n\n"
                             f"EXACT PROPOSED DIFF(S) & SHA256 FINGERPRINTS:\n"
                             + "\n\n---\n\n".join(rev_payload_parts)
                             + "\n\nIMPORTANT: Tools are DISABLED in this review turn — do NOT emit `[TOOL: ...]` calls. "
@@ -11014,12 +11038,13 @@ Instructions:
                                     (synthesis.text or "") if synthesis else "",
                                     patch=True,
                                 )
-                                _pws_ok.park_job(
+                                if _pws_ok.park_job(
                                     _pw_turn_jid,
                                     summary=f"Partially applied ({', '.join(applied_files)}); held/rejected: {', '.join(_final_held_files) or len(rejection_notes)}",
                                     failure="\n".join((_held_by_consensus_notes or []) + (rejection_notes or [])),
                                     internal=bool(is_autopatch),
-                                )
+                                ):
+                                    _pw_parked_jid = _pw_turn_jid
                             else:
                                 _pws_ok.complete_job(_pw_turn_jid, verified=True)
                             _pw_turn_jid = ""
@@ -11064,12 +11089,13 @@ Instructions:
                             _pw_sum = "; ".join((_held_by_consensus_notes or []) + (rejection_notes or []))[:300]
                             if not _pw_sum:
                                 _pw_sum = "No executable patch was verified or applied to disk on this turn."
-                            _pws_fail.park_job(
+                            if _pws_fail.park_job(
                                 _pw_turn_jid,
                                 summary=_pw_sum,
                                 failure="\n".join((_held_by_consensus_notes or []) + (rejection_notes or [])) or _pw_sum,
                                 internal=bool(is_autopatch),
-                            )
+                            ):
+                                _pw_parked_jid = _pw_turn_jid
                             _pw_turn_jid = ""
                         except Exception:
                             pass
@@ -11352,6 +11378,7 @@ Instructions:
             applied_autopatch_files=applied_files,
             executed_actions=executed_actions,
             pending_actions=pending_actions,
+            parked_job_id=_pw_parked_jid,
         )
         _final_block_media = bool(
             is_autopatch

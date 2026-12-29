@@ -1,8 +1,8 @@
-# Fairybread v1.0.0.a — Multi-AI Desktop Workstation, 100% Local Shared Memory & Offline Ed25519 Licensing
+# Fairybread v1.0.0.b — Multi-AI Desktop Workstation, 100% Local Shared Memory & Offline Ed25519 Licensing
 
 **Created by Brett Martin Moore (`bm069au@gmail.com`)**
 
-👉 **Download the Windows x64 Installer (Latest — v1.0.0.a Unified Release):** [**Fairybread_v1.0.0.a_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
+👉 **Download the Windows x64 Installer (Latest — v1.0.0.b Unified Release):** [**Fairybread_v1.0.0.b_Win_x64_Setup.exe**](https://github.com/bm069au/fairybread/releases/latest)  
 👉 **Website & Release Notes:** [**fairybread.me**](https://fairybread.me) · [**Releases**](https://github.com/bm069au/fairybread/releases)  
 👉 **Live IRC Support Channel:** [**`#Fairybread` on Rizon IRC**](https://qchat.rizon.net/?channels=Fairybread) (`irc.rizon.net:+6697` · channel `#Fairybread`)  
 👉 **Full Operating & Drawing Instructions:** See [USER_GUIDE.md](USER_GUIDE.md) (or press **`F1`** / **`Help → Fairybread Help & Guide…`** inside the app).
@@ -42,7 +42,7 @@ Fairybread is **proprietary source-available software** (you can inspect the Pyt
 
 ---
 
-## What's New & Technical Highlights (`v1.0.0.a` Unified Release)
+## What's New & Technical Highlights (`v1.0.0.b` Unified Release)
 
 - **`v1.0.0.a` — Direct 1-Step xAI Grok Voice 3.0 Realtime + Native C++ WASAPI Echo Filter, Natural Human Prosody Across 11 Speech Engines, Agentic Peer-AI Voice Handoff & Always-Active Tool Card:**
   - **Direct 1-Step Grok Voice 3.0 Realtime (`wss://api.x.ai/v1/realtime`):** Full-duplex 24 kHz speech-to-speech (`Nova` / `Ara` companion default) paired with a compiled native C++ WASAPI Loopback + Residual Echo Barge-In Filter (`fairybread_audio_aec.dll`) for instant mid-sentence interruption and `"Stop"` reflex with zero speaker-bleed self-cutoff and zero chunk-stretching crackle.

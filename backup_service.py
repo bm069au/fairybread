@@ -147,40 +147,15 @@ def create_full_backup_zip(
                 return
             _stage_bytes(src.read_bytes(), arc_rel)
 
-        # 1. Settings & API Keys (Password-Locked AES-256-GCM Vault when password is given)
+        # 1. Settings (palace_config.json & custom themes)
+        cfg_dict: dict[str, Any] = {}
         if include_settings:
-            cfg_dict: dict[str, Any] = {}
             if Path(config_path).exists():
                 try:
                     cfg_dict = json.loads(Path(config_path).read_text(encoding="utf-8"))
                 except Exception:
                     cfg_dict = {}
                 _stage_file(Path(config_path), "config/palace_config.json")
-
-            if include_credentials:
-                cred_file = root / "credentials.json"
-                if appdata_root is None:
-                    anchored_cred = get_appdata_root() / "credentials.json"
-                    if anchored_cred.exists() or not cred_file.exists():
-                        cred_file = anchored_cred
-                if clean_pw:
-                    api_keys = _extract_decrypted_api_keys(cred_file)
-                    email_plain_pw = ""
-                    email_cfg = (
-                        cfg_dict.get("email_and_notifications") or cfg_dict.get("email_settings") or {}
-                    ) if isinstance(cfg_dict, dict) else {}
-                    if isinstance(email_cfg, dict) and email_cfg.get("password_dpapi"):
-                        email_plain_pw = dpapi_decrypt(str(email_cfg["password_dpapi"]))
-                    vault_payload = {
-                        "api_keys": api_keys,
-                        "email_password": email_plain_pw,
-                        "config_snapshot": cfg_dict,
-                    }
-                    enc_bytes = encrypt_vault_payload(vault_payload, clean_pw)
-                    _stage_bytes(enc_bytes, "vault/credentials.vault.enc")
-                    is_password_locked = True
-                else:
-                    _stage_file(cred_file, "appdata/credentials.json")
 
             # Custom themes & .fbskin folders (anchored in %LOCALAPPDATA%\Fairybread\themes unless appdata_root overridden)
             if appdata_root is not None:
@@ -193,6 +168,37 @@ def create_full_backup_zip(
                     if fp.is_file():
                         rel = fp.relative_to(themes_dir).as_posix()
                         _stage_file(fp, f"appdata/themes/{rel}")
+
+        # 1b. API Keys & Credentials Vault (decoupled from include_settings so Keys-Only exports stay pure)
+        if include_credentials:
+            if appdata_root is None:
+                # Ensure any legacy %LOCALAPPDATA%\Palace\credentials.json keys are merged first
+                CredentialStore()
+                anchored_cred = get_appdata_root() / "credentials.json"
+                cred_file = anchored_cred if (anchored_cred.exists() or not (root / "credentials.json").exists()) else (root / "credentials.json")
+            else:
+                cred_file = root / "credentials.json"
+            if clean_pw:
+                api_keys = _extract_decrypted_api_keys(cred_file)
+                email_plain_pw = ""
+                if include_settings:
+                    email_cfg = (
+                        cfg_dict.get("email_and_notifications") or cfg_dict.get("email_settings") or {}
+                    ) if isinstance(cfg_dict, dict) else {}
+                    if isinstance(email_cfg, dict) and email_cfg.get("password_dpapi"):
+                        email_plain_pw = dpapi_decrypt(str(email_cfg["password_dpapi"]))
+                vault_payload: dict[str, Any] = {
+                    "api_keys": api_keys,
+                }
+                if include_settings:
+                    vault_payload["email_password"] = email_plain_pw
+                    if cfg_dict:
+                        vault_payload["config_snapshot"] = cfg_dict
+                enc_bytes = encrypt_vault_payload(vault_payload, clean_pw)
+                _stage_bytes(enc_bytes, "vault/credentials.vault.enc")
+                is_password_locked = True
+            else:
+                _stage_file(cred_file, "appdata/credentials.json")
 
         # 2. Palace Memory, Conversations, Uploaded Files, Idle Palace & Generated Images
         if include_memory:
@@ -457,6 +463,17 @@ def restore_full_backup_zip(
         if ver_info.get("version_status") == "incompatible_format":
             raise ValueError(str(ver_info.get("version_note") or "Incompatible backup archive format version."))
         files_meta: dict[str, dict[str, Any]] = manifest.get("files", {})
+        arc_names_set = set(files_meta.keys())
+        has_creds_in_arc = ("vault/credentials.vault.enc" in arc_names_set) or ("appdata/credentials.json" in arc_names_set)
+        is_keys_only_arc = (
+            has_creds_in_arc
+            and not bool(manifest.get("included_settings", True))
+            and not bool(manifest.get("included_memory", True))
+        )
+        if restore_credentials is None:
+            eff_restore_creds = True if is_keys_only_arc else bool(restore_settings)
+        else:
+            eff_restore_creds = bool(restore_credentials)
         total_files = max(1, len(files_meta))
 
         # 1. Verify SHA-256 integrity of every file BEFORE modifying live disk state

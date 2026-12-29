@@ -1,4 +1,4 @@
-# Fairybread (v1.0.0.a) — User Guide & Setup Handbook
+# Fairybread (v1.0.0.b) — User Guide & Setup Handbook
 
 **Created by Brett Martin Moore (`bm069au@gmail.com`)** · Official site: [fairybread.me](https://fairybread.me) · **Live IRC Support:** [**`#Fairybread` on Rizon IRC**](https://qchat.rizon.net/?channels=Fairybread) (`irc.rizon.net:+6697`)
 

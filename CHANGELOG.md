@@ -5,6 +5,19 @@ Download official signed builds from **[GitHub Releases](https://github.com/bm06
 
 ---
 
+## [v1.0.0.b] — 2026-12-29 (Pure Keys-Only Vault Export, Unified Credential Store & Self-Patcher Gate Refinements)
+### Fixed
+- **Pure "Keys Only" Encrypted Backup Export & Restore (`backup_service.py`, `palace_gui.py`, `test_backup_credential_isolation.py`)**:
+  - Decoupled `include_credentials` from `include_settings` so **`🔑 Keys Only…`** exports strictly `manifest.json` and `vault/credentials.vault.enc` (`Fairybread_Keys_Only_Backup_<timestamp>.zip`, ~2 KB) — eliminating bundled theme JSON files (`appdata/themes/*`), unencrypted plaintext `config/palace_config.json`, and redundant `config_snapshot` payloads inside the key vault.
+  - Updated `inspect_backup_zip` and `restore_full_backup_zip` to unlock and restore pure keys-only archives cleanly without requiring, creating, or overwriting `palace_config.json` or themes.
+- **Unified Canonical Credential Store Path & Non-Destructive Legacy Key Merge (`credential_store.py`)**:
+  - Unified `CredentialStore` onto `%LOCALAPPDATA%\Fairybread\credentials.json` (matching `backup_service.py`) and automatically merges any missing provider keys from legacy `%LOCALAPPDATA%\Palace\credentials.json` so newer keys (`anthropic`, `xai`, IRC/service connectors) are never left behind during backups or restores.
+- **Ouroboros Security Gate Module Scoping, Multi-Hop Parked-Job Cleanup & Batch Consensus Context (`palace_ouroboros.py`, `orchestrator.py`, `palace_gui.py`, `parked_work_service.py`)**:
+  - Scoped DPAPI/vault symbol checks in `palace_ouroboros.py` so `credential_store.py` and `backup_service.py` can be self-patched legitimately while keeping `dpapi_decrypt` / `VAULT_CREDENTIALS_PATH` strictly blocked in all other modules and `eval(` / `exec(` / `__import__(` blocked everywhere.
+  - Linked `parked_job_id` → `retry_of_job_id` across automatic post-reboot continuations (with full `retry_of` ancestor-chain cleanup in `complete_job`) so completed multi-pass self-patches clear their parent Parked Job automatically, and passed confirmed sibling filenames to 2nd-AI peer reviewers in multi-file atomic batches.
+
+---
+
 ## [v1.0.0.a] — 2026-12-28 (4-Part `v1.0.0.x` Series — Direct Grok Voice 3.0 Realtime, Natural Prosody & Full Agentic Voice Handoff)
 ### Added
 - **Direct 1-Step xAI Grok Voice 3.0 Realtime (`wss://api.x.ai/v1/realtime`) + Native C++ WASAPI Echo Cancellation (`xai_realtime_voice.py`, `audio_aec_native/fairybread_audio_aec.cpp`, `fairybread_audio_aec.dll`, `palace_gui.py`)**:

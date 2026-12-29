@@ -127,7 +127,71 @@ def _default_local_credentials_path() -> Path:
     local_app_data = os.environ.get("LOCALAPPDATA")
     if not local_app_data:
         raise RuntimeError("LOCALAPPDATA environment variable is not available.")
+    return Path(local_app_data) / "Fairybread" / "credentials.json"
+
+
+def _legacy_palace_credentials_path() -> Path:
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if not local_app_data:
+        raise RuntimeError("LOCALAPPDATA environment variable is not available.")
     return Path(local_app_data) / "Palace" / "credentials.json"
+
+
+def _merge_legacy_credentials_into_canonical(canonical_path: Path, legacy_paths: list[Path]) -> None:
+    """Non-destructively merge missing provider entries from legacy credentials.json files into canonical_path."""
+    existing_sources = [p for p in legacy_paths if p != canonical_path and p.is_file()]
+    if not existing_sources:
+        return
+
+    canon_data: dict = {"providers": {}}
+    canon_exists = canonical_path.is_file()
+    if canon_exists:
+        try:
+            loaded = json.loads(canonical_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                canon_data = loaded
+        except (OSError, json.JSONDecodeError):
+            return
+
+    canon_providers = canon_data.setdefault("providers", {})
+    if not isinstance(canon_providers, dict):
+        canon_providers = {}
+        canon_data["providers"] = canon_providers
+
+    changed = False
+    for src_path in existing_sources:
+        try:
+            src_loaded = json.loads(src_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        src_providers = src_loaded.get("providers") if isinstance(src_loaded, dict) else None
+        if not isinstance(src_providers, dict):
+            continue
+        for raw_name, pentry in src_providers.items():
+            norm_name = str(raw_name or "").strip().lower()
+            if not norm_name or not isinstance(pentry, dict):
+                continue
+            src_val = str(pentry.get("api_key") or "").strip()
+            if not src_val:
+                continue
+            cur_entry = canon_providers.get(norm_name)
+            cur_val = str(cur_entry.get("api_key") or "").strip() if isinstance(cur_entry, dict) else ""
+            if not cur_val:
+                stored_val = (
+                    dpapi_encrypt(src_val)
+                    if (os.name == "nt" and not src_val.startswith(_DPAPI_PREFIX))
+                    else src_val
+                )
+                canon_providers[norm_name] = {"api_key": stored_val}
+                changed = True
+
+    if changed or (not canon_exists and canon_providers):
+        try:
+            canonical_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(canon_data, indent=2) + "\n"
+            canonical_path.write_text(payload, encoding="utf-8")
+        except OSError:
+            pass
 
 
 class CredentialStore:
@@ -135,12 +199,21 @@ class CredentialStore:
         self._explicit_path = path is not None
         if path is None:
             local_path = _default_local_credentials_path()
+            legacy_sources: list[Path] = []
+            try:
+                legacy_sources.append(_legacy_palace_credentials_path())
+            except RuntimeError:
+                pass
             use_dev_vault = False
             try:
                 from palace_config import IS_DEVELOPER_EDITION, is_frozen_app
                 use_dev_vault = bool(IS_DEVELOPER_EDITION and not is_frozen_app() and VAULT_CREDENTIALS_PATH.exists())
             except Exception:
                 use_dev_vault = False
+            try:
+                _merge_legacy_credentials_into_canonical(local_path, legacy_sources)
+            except Exception:
+                pass
             try:
                 if local_path.exists():
                     path = local_path

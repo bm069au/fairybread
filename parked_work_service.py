@@ -455,11 +455,21 @@ def complete_job(job_id, *, verified=False):
             if row is None:
                 return False
             con.execute("DELETE FROM jobs WHERE id=?", (jid,))
-            if row["retry_of"]:
+            parent_id = row["retry_of"]
+            visited = {jid}
+            while parent_id and parent_id not in visited:
+                visited.add(parent_id)
+                prow = con.execute(
+                    "SELECT retry_of FROM jobs WHERE id=? AND state='parked'",
+                    (parent_id,),
+                ).fetchone()
+                if prow is None:
+                    break
                 con.execute(
                     "DELETE FROM jobs WHERE id=? AND state='parked'",
-                    (row["retry_of"],),
+                    (parent_id,),
                 )
+                parent_id = prow["retry_of"]
         _release(jid)
     return True
 

@@ -11853,7 +11853,7 @@ class ManageAIsDialog(QDialog):
         export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         keys_only_btn = QPushButton('🔑 Keys Only…')
-        keys_only_btn.setToolTip('Export ONLY your AES-256 password-locked API keys, provider settings, and custom themes (~20 KB portable vault)')
+        keys_only_btn.setToolTip('Export ONLY your AES-256 password-locked API keys (manifest.json + encrypted credentials vault — no settings, themes, or config snapshot)')
         keys_only_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         restore_btn = QPushButton('♻ Restore…')
@@ -11907,22 +11907,24 @@ class ManageAIsDialog(QDialog):
 
         def _run_backup(*, keys_only: bool = False):
             from datetime import datetime
-            inc_settings = True if keys_only else self.backup_include_settings_check.isChecked()
+            inc_settings = False if keys_only else self.backup_include_settings_check.isChecked()
+            inc_credentials = True if keys_only else self.backup_include_settings_check.isChecked()
             inc_memory = False if keys_only else self.backup_include_memory_check.isChecked()
             inc_images = False if keys_only else self.backup_include_images_check.isChecked()
             pw = self.backup_password_edit.text().strip()
-            if inc_settings and not pw:
+            if (inc_settings or inc_credentials) and not pw:
                 pw = _prompt_password_if_missing(
                     'Enter a password to encrypt your API keys & settings (AES-256-GCM):'
+                    if inc_settings else 'Enter a password to encrypt your API keys (AES-256-GCM):'
                 )
                 if not pw:
                     return
 
-            prefix = 'Fairybread_Keys_Settings_Backup' if keys_only else 'Fairybread_Full_Backup'
+            prefix = 'Fairybread_Keys_Only_Backup' if keys_only else 'Fairybread_Full_Backup'
             default_name = f"{prefix}_{datetime.now().strftime('%Y-%m-%d_%H%M')}.zip"
             dest_str, _ = QFileDialog.getSaveFileName(
                 self,
-                'Save Fairybread Keys & Settings Backup' if keys_only else 'Save Fairybread Backup Archive',
+                'Save Fairybread Keys Only Backup' if keys_only else 'Save Fairybread Backup Archive',
                 str(Path.home() / 'Documents' / default_name),
                 'ZIP Archives (*.zip)',
             )
@@ -11935,11 +11937,11 @@ class ManageAIsDialog(QDialog):
                     include_memory=inc_memory,
                     include_settings=inc_settings,
                     include_generated_images=inc_images,
-                    include_credentials=inc_settings,
+                    include_credentials=inc_credentials,
                     backup_password=pw,
                 )
                 lock_tag = 'AES-256 Password-Locked' if manifest.get('password_protected') else 'No API keys'
-                kind_lbl = 'Keys & Settings backup' if keys_only else 'Backup'
+                kind_lbl = 'Keys Only backup' if keys_only else 'Backup'
                 self.backup_status_label.setStyleSheet('font-size: 12px; color: #22c55e;')
                 self.backup_status_label.setText(
                     f'✓ {kind_lbl} saved ({manifest["file_count"]} files, {lock_tag}, SHA-256 verified):\n{dest_str}'
@@ -12012,7 +12014,19 @@ class ManageAIsDialog(QDialog):
                     return
 
             pw = self.backup_password_edit.text().strip()
-            if info.get('password_protected') and self.backup_include_settings_check.isChecked() and not pw:
+            keys_only_archive = (
+                bool(info.get('password_protected'))
+                and not bool(info.get('included_settings', True))
+                and not bool(info.get('included_memory', True))
+            )
+            if (
+                info.get('password_protected')
+                and (
+                    keys_only_archive
+                    or self.backup_include_settings_check.isChecked()
+                )
+                and not pw
+            ):
                 pw_in, ok = QInputDialog.getText(
                     self,
                     'Unlock Password-Protected Backup',
@@ -15529,35 +15543,43 @@ class PalaceWindow(QMainWindow):
                         + str(current_state['remaining_sections'])
                     )
 
+                cont_retry_jid = str(current_state.get('retry_of_job_id') or '').strip()
                 if external:
                     launched_sid = self._dispatch_external_prompt_isolated(
                         prompt_txt,
                         target_sid=sid,
                         providers=providers or None,
                         model_overrides=models or None,
+                        retry_of_job_id=cont_retry_jid,
                         reboot_task=current,
                     )
                     launched = (getattr(self, '_session_turns', {}) or {}).get(sid)
                     if launched_sid != sid:
                         launched = None
                 else:
-                    launched = self._launch_session_turn(
-                        target_session_id=sid,
-                        question=prompt_txt,
-                        prompt=prompt_txt,
-                        display_question=prompt_txt,
-                        save_history=True,
-                        use_history=True,
-                        is_tangent=False,
-                        selected_providers=providers,
-                        rounds=rounds,
-                        use_palace_code=True,
-                        proj_folder='',
-                        project_name=self._current_project_name(),
-                        hide_user_bubble=True,
-                        explicit_model_overrides=models or None,
-                        reboot_task=current,
-                    )
+                    previous_retry_id = getattr(self, '_pending_retry_parked_id', '')
+                    try:
+                        if cont_retry_jid:
+                            self._pending_retry_parked_id = cont_retry_jid
+                        launched = self._launch_session_turn(
+                            target_session_id=sid,
+                            question=prompt_txt,
+                            prompt=prompt_txt,
+                            display_question=prompt_txt,
+                            save_history=True,
+                            use_history=True,
+                            is_tangent=False,
+                            selected_providers=providers,
+                            rounds=rounds,
+                            use_palace_code=True,
+                            proj_folder='',
+                            project_name=self._current_project_name(),
+                            hide_user_bubble=True,
+                            explicit_model_overrides=models or None,
+                            reboot_task=current,
+                        )
+                    finally:
+                        self._pending_retry_parked_id = previous_retry_id
                 registered = (getattr(self, '_session_turns', {}) or {}).get(sid)
                 if (
                     launched is None
@@ -33390,6 +33412,11 @@ class PalaceWindow(QMainWindow):
                 )
                 if fingerprint:
                     recent.append(fingerprint)
+                turn_parked_jid = str(
+                    getattr(result, 'parked_job_id', '')
+                    or state.get('retry_of_job_id')
+                    or ''
+                ).strip()
                 state.update({
                     'selected_providers': providers,
                     'model_overrides': models,
@@ -33400,6 +33427,10 @@ class PalaceWindow(QMainWindow):
                     'cancelled': cancelled,
                     'paused': paused or no_progress >= 3,
                 })
+                if turn_parked_jid:
+                    state['retry_of_job_id'] = turn_parked_jid
+                else:
+                    state.pop('retry_of_job_id', None)
                 if no_progress >= 3:
                     state['pause_reason'] = 'Repeated source state without measurable progress'
                 elif cancelled:

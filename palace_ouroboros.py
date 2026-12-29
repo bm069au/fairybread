@@ -534,6 +534,35 @@ _FORBIDDEN_STAGE_TOKENS = (
     "exec(",
 )
 
+_CREDENTIAL_MODULE_STAGE_EXEMPTIONS: dict[str, frozenset[str]] = {
+    "credential_store.py": frozenset({
+        "dpapi_decrypt",
+        "CryptUnprotectData",
+        "_DPAPI_ENTROPY",
+        "VAULT_CREDENTIALS_PATH",
+        "_KNOWN_SECRET_STRINGS",
+    }),
+    "backup_service.py": frozenset({
+        "dpapi_decrypt",
+    }),
+}
+
+
+def _find_forbidden_stage_token(clean_name: str, text: str) -> str | None:
+    """Return the first forbidden credential/execution token in `text` for `clean_name`, or None."""
+    import re as _re
+
+    exempt = _CREDENTIAL_MODULE_STAGE_EXEMPTIONS.get(clean_name.lower(), frozenset())
+    for bad_tok in _FORBIDDEN_STAGE_TOKENS:
+        if bad_tok in exempt:
+            continue
+        if bad_tok in ("eval(", "exec("):
+            if _re.search(rf"(?<![.\w]){_re.escape(bad_tok)}", text or ""):
+                return bad_tok
+        elif bad_tok in (text or ""):
+            return bad_tok
+    return None
+
 
 def _strip_accidental_line_numbers(snippet: str) -> str:
     """Strip leading '1234: ' prefixes if an AI accidentally copied line numbers from read_source_file output."""
@@ -904,18 +933,12 @@ def stage_palace_write_file(
     import re as _re
 
     if clean_name.lower().endswith(".py"):
-        for bad_tok in _FORBIDDEN_STAGE_TOKENS:
-            if bad_tok in ("eval(", "exec("):
-                if _re.search(rf"(?<![.\w]){_re.escape(bad_tok)}", content or ""):
-                    return (
-                        False,
-                        f"Security Gate Denied: Staged file contains forbidden credential/execution token '{bad_tok}'.",
-                    )
-            elif bad_tok in (content or ""):
-                return (
-                    False,
-                    f"Security Gate Denied: Staged file contains forbidden credential/execution token '{bad_tok}'.",
-                )
+        bad_tok = _find_forbidden_stage_token(clean_name, content or "")
+        if bad_tok:
+            return (
+                False,
+                f"Security Gate Denied: Staged file contains forbidden credential/execution token '{bad_tok}'.",
+            )
     ensure_staging_initialized()
     staged_file = STAGING_DIR / clean_name
     existed_before = staged_file.exists()
@@ -979,18 +1002,12 @@ def stage_palace_replace(
             f"Denied: '{clean_name or filename}' is outside the safe Palace sandbox or uses an unsupported file extension.",
         )
     import re as _re
-    for bad_tok in _FORBIDDEN_STAGE_TOKENS:
-        if bad_tok in ("eval(", "exec("):
-            if _re.search(rf"(?<![.\w]){_re.escape(bad_tok)}", replacement_snippet or ""):
-                return (
-                    False,
-                    f"Security Gate Denied: Staged replacement contains forbidden credential/execution token '{bad_tok}'.",
-                )
-        elif bad_tok in (replacement_snippet or ""):
-            return (
-                False,
-                f"Security Gate Denied: Staged replacement contains forbidden credential/execution token '{bad_tok}'.",
-            )
+    bad_tok = _find_forbidden_stage_token(clean_name, replacement_snippet or "")
+    if bad_tok:
+        return (
+            False,
+            f"Security Gate Denied: Staged replacement contains forbidden credential/execution token '{bad_tok}'.",
+        )
     ensure_staging_initialized()
     staged_file = STAGING_DIR / clean_name
     norm_target = (target_snippet or "").replace("\r\n", "\n")
