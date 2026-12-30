@@ -210,6 +210,18 @@ def update_all_version_references(ver: str) -> str:
         ft = re.sub(rf"View Complete v{_VER_RE} Feature List", f"View Complete v{ver} Feature List", ft)
         p_feat.write_text(ft, encoding="utf-8")
 
+    # Auto-stamp today's ISO date on / and /verify.html in docs/sitemap.xml so Googlebot recrawls immediately
+    p_smap = ROOT / "docs" / "sitemap.xml"
+    if p_smap.is_file():
+        today_iso = datetime.now().strftime("%Y-%m-%d")
+        sm = p_smap.read_text(encoding="utf-8")
+        sm = re.sub(
+            r'(<loc>https://fairybread\.me/(?:verify\.html)?</loc>\s*<lastmod>)\d{4}-\d{2}-\d{2}(</lastmod>)',
+            rf"\g<1>{today_iso}\2",
+            sm,
+        )
+        p_smap.write_text(sm, encoding="utf-8")
+
     # Normalize catalog feed's latest_app_version to dotless letter suffix ('1.0.0.a' -> '1.0.0a')
     # so older clients (v0.96..v1.0) whose _VERSION_RE lacked '\.?' before '[a-z]*' always detect updates.
     feed_compat_ver = re.sub(r"\.([a-zA-Z]+)$", r"\1", ver)
