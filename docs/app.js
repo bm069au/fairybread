@@ -21,6 +21,18 @@ const LEGACY_KEYS_TO_CLEAR = [
 
 const DEFAULT_NEWS = [
   {
+    id: 'news-v100b-release',
+    title: 'Fairybread v1.0.0.b: Pure Keys-Only Encrypted Vault Export, Unified Credential Store & Self-Patcher Gate Refinements',
+    tag: 'Official Release v1.0.0.b',
+    date: '2026-12-29',
+    author: 'Brett Martin Moore (bm069au)',
+    body: `Fairybread v1.0.0.b (Windows Build 1.0.0.2 — now 165,600+ lines of native Python + C++ WASAPI AEC) ships targeted backup, credential-vault, and self-patcher improvements:
+
+• Pure "Keys Only" Encrypted Vault Export & Restore: Decoupled credential vault export from settings/themes so clicking "🔑 Keys Only…" exports a compact ~2 KB AES-256-GCM archive containing strictly manifest.json and vault/credentials.vault.enc — zero theme files and zero plaintext config snapshots — and restores cleanly without touching your local settings or themes.
+• Unified Canonical Credential Store & Legacy Key Merge: Unified CredentialStore and Backup/Restore onto %LOCALAPPDATA%\\Fairybread\\credentials.json with automatic, non-destructive key merging from legacy %LOCALAPPDATA%\\Palace\\credentials.json so newly added provider keys are never left behind.
+• Ouroboros Gate Scoping & Multi-Hop Parked-Job Cleanup: Refined module-scoped security checks in palace_ouroboros.py, added confirmed sibling batch context to 2-AI peer reviews, and linked automatic post-reboot continuations so completed multi-pass patches automatically clear their parent Parked Job.`,
+  },
+  {
     id: 'news-v100a-release',
     title: 'Fairybread v1.0.0.a: 1-Step Grok Voice 3.0 Realtime + Native C++ Echo Filter, Natural Human Prosody Across 11 Speech Engines, Peer-AI Voice Handoff & Always-Active Tool Card',
     tag: 'Official Release v1.0.0.a',

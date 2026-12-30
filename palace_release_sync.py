@@ -79,6 +79,25 @@ def get_current_version() -> str:
     return m.group(1).strip()
 
 
+def _compute_live_codebase_stats() -> tuple[int, int]:
+    """Return `(total_source_lines, py_module_count)` across live Fairybread source files."""
+    skip_dirs = {".git", ".venv", "venv", ".build_venv", "__pycache__", "build", "dist", ".vs", ".idea", ".fairybread"}
+    total_lines = 0
+    py_modules = 0
+    for p in ROOT.rglob("*"):
+        if not p.is_file() or any(part in skip_dirs for part in p.parts):
+            continue
+        ext = p.suffix.lower()
+        if ext in {".py", ".cpp", ".h", ".iss", ".html", ".css", ".js"}:
+            try:
+                total_lines += len(p.read_text(encoding="utf-8", errors="ignore").splitlines())
+            except OSError:
+                pass
+            if ext == ".py" and not p.name.startswith("test_"):
+                py_modules += 1
+    return total_lines, py_modules
+
+
 def update_all_version_references(ver: str) -> str:
     ver = ver.strip().lstrip("vV")
     win_ver = version_to_windows_4part(ver)
@@ -163,6 +182,23 @@ def update_all_version_references(ver: str) -> str:
         idx = re.sub(rf"⬇ Download v{_VER_RE} \(14-Day Trial\)", f"⬇ Download v{ver} (14-Day Trial)", idx)
         idx = re.sub(rf"Download v{_VER_RE} \(14-Day Trial\)", f"Download v{ver} (14-Day Trial)", idx)
         idx = re.sub(rf"Download v{_VER_RE} ↓", f"Download v{ver} ↓", idx)
+        idx = re.sub(rf"Fairybread v{_VER_RE} Official Release", f"Fairybread v{ver} Official Release", idx)
+        idx = re.sub(rf"Everything built into Fairybread v{_VER_RE}", f"Everything built into Fairybread v{ver}", idx)
+        idx = re.sub(rf"Windows 10/11 Native \(v{_VER_RE}\)", f"Windows 10/11 Native (v{ver})", idx)
+        idx = re.sub(rf"Fairybread v{_VER_RE} architecture highlights", f"Fairybread v{ver} architecture highlights", idx)
+        tot_lines, _ = _compute_live_codebase_stats()
+        if tot_lines >= 100_000:
+            floored_k = (tot_lines // 1000) * 1000
+            idx = re.sub(
+                r"\b\d{3},\d{3}\+\s+Lines Native Python \+ C\+\+ AEC",
+                f"{floored_k:,}+ Lines Native Python + C++ AEC",
+                idx,
+            )
+            idx = re.sub(
+                r'(<div class="fb-arch-item"><strong>)[\d,]+(</strong><span>Indexed Source Lines</span></div>)',
+                rf"\g<1>{tot_lines:,}\2",
+                idx,
+            )
         p_idx.write_text(idx, encoding="utf-8")
 
     p_feat = ROOT / "docs" / "features.html"
