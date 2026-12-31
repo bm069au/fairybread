@@ -1345,7 +1345,7 @@ class WindowTests(unittest.TestCase):
         from palace_config import FAIRYBREAD_VERSION, bump_minor_letter_version
         from search_service import is_terse_patch_confirmation, parse_turn_commands
 
-        self.assertEqual(FAIRYBREAD_VERSION, '1.0.0.b')
+        self.assertEqual(FAIRYBREAD_VERSION, '1.0.0.c')
         gui_src = Path(__file__).with_name('palace_gui.py').read_text(encoding='utf-8')
         self.assertIn('Proprietary Source-Available Donationware (NOT Open Source)', gui_src)
         self.assertNotIn('open-source', gui_src.lower())
@@ -3968,25 +3968,26 @@ class VoiceUpgradeTests(unittest.TestCase):
                 win._rebuild_audio_menu()
                 acts = win.audio_menu.actions()
 
-                # Active layout: four modes (Grok Direct + Two-Way + Voice Input + Multi-Voice), separator, delivery, stop, separator, settings.
+                # Active layout: three solo/input modes (Grok Direct + Two-Way + Voice Input), single unified Multi-AI Voice Squads submenu, separator, delivery, stop, separator, settings.
                 self.assertEqual(len(acts), 9)
                 self.assertTrue(win.audio_menu.toolTipsVisible())
 
-                # Voice modes must occupy the first four positions without a header.
+                # Solo/input voice modes occupy the first three positions, followed by the unified Multi-AI Voice Squads submenu.
                 self.assertEqual(
-                    [act.text() for act in acts[:4]],
+                    [act.text() for act in acts[:3]],
                     [
                         '𝕏 Grok Direct Voice Chat (Best Natural Voice)',
                         '🎧 Two-Way Voice Chat',
                         '🎤 Voice Input on Current Profile',
-                        '👥 Multi-Voice Group Chat (Experimental)',
                     ],
                 )
-                self.assertTrue(all(act.isCheckable() for act in acts[:4]))
+                self.assertTrue(all(act.isCheckable() for act in acts[:3]))
                 self.assertFalse(acts[0].isChecked())
                 self.assertTrue(acts[1].isChecked())
                 self.assertFalse(acts[2].isChecked())
-                self.assertFalse(acts[3].isChecked())
+
+                self.assertEqual(acts[3].text(), '👥 Multi-AI Voice Squads ▸')
+                self.assertIsNotNone(acts[3].menu())
 
                 # Both dictation workflows remain available in one compact submenu.
                 self.assertTrue(acts[4].isSeparator())
@@ -4018,7 +4019,6 @@ class VoiceUpgradeTests(unittest.TestCase):
                 self.assertFalse(acts[0].isChecked())
                 self.assertFalse(acts[1].isChecked())
                 self.assertTrue(acts[2].isChecked())
-                self.assertFalse(acts[3].isChecked())
 
                 # Mutual exclusivity guard even if _talk_only_mode and input_only somehow coincided
                 win._talk_only_mode = True
@@ -4029,7 +4029,6 @@ class VoiceUpgradeTests(unittest.TestCase):
                 self.assertFalse(acts[0].isChecked())
                 self.assertFalse(acts[1].isChecked())
                 self.assertTrue(acts[2].isChecked())
-                self.assertFalse(acts[3].isChecked())
 
                 # Silent auto-send is also Voice Input, never Two-Way or Multi-Voice.
                 win.active_voice_mode = 'auto_send_silent'
@@ -4038,7 +4037,6 @@ class VoiceUpgradeTests(unittest.TestCase):
                 self.assertFalse(acts[0].isChecked())
                 self.assertFalse(acts[1].isChecked())
                 self.assertTrue(acts[2].isChecked())
-                self.assertFalse(acts[3].isChecked())
                 win.active_voice_mode = 'input_only'
 
                 # Switching back to Talk Mode clears stale dictation stacks

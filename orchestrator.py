@@ -43,7 +43,7 @@ _INTERNAL_TOOL_RESULT_BLOCK_RE = re.compile(
 _POST_TOOL_HOP_HDR_RE = re.compile(
     r"(?m)^\s*\[(?:Round \d+ Post-Tool Hop \d+ Implementation|Round \d+ Initial Proposal|Round \d+ Peer Deliberation(?:\s*/\s*Refinement)?)\]:\s*$"
 )
-_BARE_TOOL_CALL_LINE_RE = re.compile(r"(?m)^\s*\[TOOL:\s*[^\]]+\][^\n]*$")
+_BARE_TOOL_CALL_LINE_RE = re.compile(r'(?m)^\s*(?:\[TOOL:\s*[^\]]+\]|<TOOL:\s*[a-z_]+(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^>\n])*>)\s*[^\n]*$', re.IGNORECASE)
 
 _STEER_ATTACH_MARKER = "ATTACHED FILE EXCERPTS (user-provided reference material):"
 
@@ -1176,7 +1176,7 @@ _REPO_OR_GIT_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 _INTERNAL_CODE_TOOL_RE = re.compile(
-    r"\[(?:TOOL:|FILE_LIST\b|FILE_READ\b|FILE_MAP\b)[^\]]*\]",
+    r'(?:\[(?:TOOL:|FILE_LIST\b|FILE_READ\b|FILE_MAP\b)[^\]]*\]|<TOOL:\s*[a-z_]+(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^>\n])*>)',
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -1212,6 +1212,7 @@ def _has_readonly_chain_tool_tag(text: str) -> bool:
     upper = unquoted.upper()
     return (
         "[TOOL:" in upper
+        or bool(re.search(r"<TOOL:\s*[a-z_]+", unquoted, re.IGNORECASE))
         or "[FILE_LIST" in upper
         or "[FILE_READ" in upper
         or "[FILE_MAP" in upper
@@ -1540,7 +1541,7 @@ def _execute_internal_agent_tools(
     # 2. Internal source-code / workspace read tools (silent, never dumped raw to ordinary users)
     # Read-only code inspection + settings tools are always available on demand when asked in natural language;
     # self-patching/write actions remain strictly gated behind allow_code_tools=True ({} button ON).
-    if "[TOOL:" in raw:
+    if "[TOOL:" in raw.upper() or "<TOOL:" in raw.upper():
         try:
             import time as _time_mod
             from idle_service import execute_all_code_tools_in_text

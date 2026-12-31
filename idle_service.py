@@ -100,14 +100,18 @@ _IDLE_MAIL_PATTERN = re.compile(
 )
 
 _IDLE_TOOL_PATTERN = re.compile(
-    r'\[TOOL:\s*(?P<name>[a-z_]+)(?P<attrs>[^\]]*)\]',
+    r'(?:\[TOOL:\s*(?P<name>[a-z_]+)(?P<attrs>[^\]]*)\]|<TOOL:\s*(?P<name_ang>[a-z_]+)(?P<attrs_ang>(?:"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^>\n])*)>)',
     re.IGNORECASE,
 )
 
 def _extract_tool_call_fields(match: re.Match, *, default_span: int = 220) -> tuple[str, str, str, int, int]:
-    """Parse `[TOOL: name ...]` attributes cleanly regardless of attribute ordering."""
-    t_name = (match.group("name") or "").strip().lower()
-    raw_attrs_str = (match.group("attrs") or "").strip()
+    """Parse `[TOOL: name ...]` or `<TOOL: name ...>` attributes cleanly regardless of attribute ordering."""
+    t_name = (match.group("name") or match.group("name_ang") or "").strip().lower()
+    raw_attrs_str = (
+        match.group("attrs")
+        if match.group("attrs") is not None
+        else (match.group("attrs_ang") or "")
+    ).strip()
     attrs = _parse_idle_tag_attrs(raw_attrs_str)
     t_file = (attrs.get("file") or attrs.get("path") or attrs.get("key") or attrs.get("from") or "").strip()
     # [ISOLATED_LEGACY_TOOL_ATTRS_2026_12]
@@ -1045,7 +1049,7 @@ def execute_all_code_tools_in_text(
     response_text or any parsed tool-tag field.
     """
     eff_sandbox = Path(sandbox_root) if sandbox_root is not None else get_experimental_data_root()
-    if not response_text or "[TOOL:" not in response_text.upper():
+    if not response_text or ("[TOOL:" not in response_text.upper() and "<TOOL:" not in response_text.upper()):
         return ""
     raw_matches = list(_IDLE_TOOL_PATTERN.finditer(response_text))
     if not raw_matches:

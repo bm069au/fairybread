@@ -839,7 +839,75 @@ class VoiceAvatarCanvas(QWidget):
         super().hideEvent(event)
         self.stop_animation()
 
+    slot_context_requested = Signal(int, QPoint)
+    slot_selected = Signal(int)
+
+    def set_selected_slot_index(self, slot_index: int) -> None:
+        self._selected_slot_index = int(slot_index)
+        self.update()
+
+    def _hit_test_cast_slot(self, pt: QPointF) -> int:
+        slots = list(getattr(self, "_cast_slots", None) or [])
+        if len(slots) <= 1:
+            return slots[0]["slot_index"] if slots else -1
+        w, h = max(1.0, float(self.width())), max(1.0, float(self.height()))
+        n = len(slots)
+        base_scale = min(w / max(2.2, n * 1.35), h * 0.30) * 0.55
+        active_pos = next((i for i, sl in enumerate(slots) if sl["slot_index"] == self._active_slot_index), 0)
+        x_lo = w * (0.24 if n == 2 else 0.16)
+        x_hi = w * (0.76 if n == 2 else 0.84)
+        best_sidx = -1
+        best_dist = 1e9
+        for pos, sl in enumerate(slots):
+            is_act = (pos == active_pos)
+            frac = 0.5 if n == 1 else (pos / float(n - 1))
+            cx = x_lo + (x_hi - x_lo) * frac
+            if is_act:
+                cx = cx * 0.82 + (w * 0.5) * 0.18
+            cy = h * (0.48 if is_act else (0.39 if (pos % 2 == 0) else 0.44))
+            mult = float(self._slot_scales.get(sl["slot_index"], 1.18 if is_act else 0.58))
+            slot_scale = max(24.0, base_scale * mult)
+            hit_r = slot_scale * 1.45
+            dx = pt.x() - cx
+            dy = pt.y() - (cy + slot_scale * 0.25)
+            d2 = dx * dx + dy * dy
+            if d2 <= hit_r * hit_r and d2 < best_dist:
+                best_dist = d2
+                best_sidx = int(sl["slot_index"])
+        return best_sidx
+
+    def _hit_test_cast_label(self, pt: QPointF) -> int:
+        slots = list(getattr(self, "_cast_slots", None) or [])
+        if len(slots) <= 1:
+            return -1
+        w, h = max(1.0, float(self.width())), max(1.0, float(self.height()))
+        n = len(slots)
+        base_scale = min(w / max(2.2, n * 1.35), h * 0.30) * 0.55
+        active_pos = next((i for i, sl in enumerate(slots) if sl["slot_index"] == self._active_slot_index), 0)
+        x_lo = w * (0.24 if n == 2 else 0.16)
+        x_hi = w * (0.76 if n == 2 else 0.84)
+        for pos, sl in enumerate(slots):
+            is_act = (pos == active_pos)
+            frac = 0.5 if n == 1 else (pos / float(n - 1))
+            cx = x_lo + (x_hi - x_lo) * frac
+            if is_act:
+                cx = cx * 0.82 + (w * 0.5) * 0.18
+            cy = h * (0.48 if is_act else (0.39 if (pos % 2 == 0) else 0.44))
+            mult = float(self._slot_scales.get(sl["slot_index"], 1.18 if is_act else 0.58))
+            slot_scale = max(24.0, base_scale * mult)
+            lbl_y = cy + slot_scale * 1.15
+            if abs(pt.x() - cx) <= 84.0 and abs(pt.y() - lbl_y) <= 22.0:
+                return int(sl["slot_index"])
+        return -1
+
     def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton:
+            sidx = self._hit_test_cast_slot(event.position())
+            if sidx >= 0:
+                gp = event.globalPosition().toPoint() if hasattr(event, "globalPosition") else QCursor.pos()
+                self.slot_context_requested.emit(int(sidx), gp)
+                event.accept()
+                return
         if event.button() == Qt.MouseButton.LeftButton:
             self._dragging_orbit = True
             self._drag_last_pos = event.position()
@@ -866,6 +934,18 @@ class VoiceAvatarCanvas(QWidget):
         if event.button() == Qt.MouseButton.LeftButton and self._dragging_orbit:
             self._dragging_orbit = False
             if getattr(self, "_drag_moved_px", 0.0) < 6.0:
+                slots = list(getattr(self, "_cast_slots", None) or [])
+                if len(slots) > 1:
+                    # 1-click on any AI's avatar orb or name pill selects that AI so bottom controls fit it!
+                    lbl_hit = self._hit_test_cast_label(event.position())
+                    orb_hit = self._hit_test_cast_slot(event.position())
+                    target_s = lbl_hit if lbl_hit >= 0 else orb_hit
+                    if target_s >= 0:
+                        self._selected_slot_index = int(target_s)
+                        self.update()
+                        self.slot_selected.emit(int(target_s))
+                        event.accept()
+                        return
                 cx, cy = self.width() * 0.5, self.height() * 0.5
                 r = min(self.width(), self.height()) * 0.42
                 dx = event.position().x() - cx
@@ -1093,12 +1173,23 @@ class VoiceAvatarCanvas(QWidget):
                 sl_bands,
             )
             lbl = sl["speaker_name"]
+            is_selected = (int(sl["slot_index"]) == int(getattr(self, "_selected_slot_index", 0)))
+            if is_selected and len(self._cast_slots) > 1:
+                painter.save()
+                ring_r = slot_scale * 1.12
+                ring_pen = QPen(QColor("#38e8ff"), 1.6, Qt.PenStyle.DashLine)
+                painter.setPen(ring_pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(QPointF(cx, cy), ring_r, ring_r)
+                painter.restore()
             if is_act:
                 lbl = f"{'🔊 ' if eff_state == 'speaking' else '● '}{lbl}"
                 if sl.get("persona_label"):
                     short_role = sl["persona_label"].split("—", 1)[0].strip()
                     lbl = f"{lbl} · {short_role}"
-            self._draw_avatar_label_pill(painter, cx, cy + slot_scale * 1.15, lbl, sl_pal["primary"], is_act)
+            elif is_selected:
+                lbl = f"✦ {lbl}"
+            self._draw_avatar_label_pill(painter, cx, cy + slot_scale * 1.15, lbl, "#38e8ff" if is_selected else sl_pal["primary"], is_act or is_selected)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -3436,6 +3527,9 @@ class VoiceAvatarStageWindow(QWidget):
     model_control_requested = Signal()
     profile_menu_requested = Signal()
     voice_character_menu_requested = Signal()
+    slot_quick_menu_requested = Signal(int, QPoint)
+    slot_selected = Signal(int)
+    voice_menu_requested = Signal(int)
 
     HOTZONE_PX = 48
 
@@ -3459,58 +3553,61 @@ class VoiceAvatarStageWindow(QWidget):
 
         self.canvas = VoiceAvatarCanvas(self)
         self.canvas.installEventFilter(self)
+        self._selected_slot_index = 0
         self.canvas.hologram_clicked.connect(self.stop_speaking_requested.emit)
+        if hasattr(self.canvas, "slot_context_requested"):
+            self.canvas.slot_context_requested.connect(self._on_canvas_slot_clicked)
+        if hasattr(self.canvas, "slot_selected"):
+            self.canvas.slot_selected.connect(self._on_canvas_slot_selected)
 
-        # Top-Left 1: Voice Chat Profile Selector Dropdown Pill (Voice Profiles + optional Squad switch)
-        self.top_profile_pill_btn = QPushButton("🎙 Profile: Moderate Conversation ▾", self)
+        # Top-Left 1: Voice Chat Profile / Squad Selector Dropdown Pill
+        self.top_profile_pill_btn = QPushButton("🎙 Profile ▾", self)
         self.top_profile_pill_btn.setObjectName("avatarTopProfilePill")
         self.top_profile_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.top_profile_pill_btn.setToolTip(
-            "Voice Chat Profile Selector: Choose your active Voice Profile (Light & Fast, Moderate Conversation, Rocket Scientist, or custom profiles).\n"
-            "Sets Conversation Memory Depth and Min–Max Thinking bounds."
+            "Voice AI / Multi-AI Squad Switcher: Switch between Multi-AI Voice Squads (2–4 AIs) and Single-AI Voice Chat."
         )
         self.top_profile_pill_btn.setStyleSheet(
             "QPushButton#avatarTopProfilePill { background: rgba(17, 23, 36, 0.92); color: #38e8ff; "
-            "border: 1px solid rgba(56, 232, 255, 0.55); border-radius: 9px; padding: 5px 11px; "
-            "font-size: 11.5px; font-weight: 700; } "
+            "border: 1px solid rgba(56, 232, 255, 0.55); border-radius: 8px; padding: 4px 8px; "
+            "font-size: 11px; font-weight: 700; } "
             "QPushButton#avatarTopProfilePill:hover { background: rgba(24, 38, 56, 0.98); color: #ffffff; border-color: #38e8ff; }"
         )
         self.top_profile_pill_btn.clicked.connect(self.profile_menu_requested.emit)
 
-        # Top-Left 2: Fast On-the-Fly Agent Switcher Pill (Temporary non-sticky swap keeping active Profile's Memory & Min-Max Thinking)
-        self.top_model_pill_btn = QPushButton("🧠 ◆ Gemini · 3.8 Flash ▾", self)
+        # Top-Left 2: Speech Engine Pill
+        self.top_model_pill_btn = QPushButton("🔊 Auto ▾", self)
         self.top_model_pill_btn.setObjectName("avatarTopModelPill")
         self.top_model_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.top_model_pill_btn.setToolTip(
-            "Fast On-the-Fly Agent Switcher: Swap talking AI (e.g. OpenAI GPT → Gemini → Qwen → DeepSeek) mid-conversation\n"
-            "without changing your active Profile's Memory Depth or Min–Max Thinking settings (non-sticky temporary change)."
+            "Speaking Engine (🔊): Switch speech engine, speaking speed, or test voice live."
         )
         self.top_model_pill_btn.setStyleSheet(
             "QPushButton#avatarTopModelPill { background: rgba(17, 23, 36, 0.90); color: #f0f6fc; "
-            "border: 1px solid rgba(129, 140, 248, 0.55); border-radius: 9px; padding: 5px 11px; "
-            "font-size: 11.5px; font-weight: 700; } "
+            "border: 1px solid rgba(129, 140, 248, 0.55); border-radius: 8px; padding: 4px 8px; "
+            "font-size: 11px; font-weight: 700; } "
             "QPushButton#avatarTopModelPill:hover { background: rgba(30, 41, 59, 0.96); border-color: #38bdf8; }"
         )
         self.top_model_pill_btn.clicked.connect(self.model_control_requested.emit)
 
         # Context-driven Voice Character Selector (between Engine and Settings)
-        self.top_voice_pill_btn = QPushButton("🗣 Voice: Puck ▾", self)
+        self.top_voice_pill_btn = QPushButton("🗣 Puck ▾", self)
         self.top_voice_pill_btn.setObjectName("avatarTopVoicePill")
         self.top_voice_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.top_voice_pill_btn.setToolTip(
-            "Voice Character (🗣): Choose the speaking voice for the active Speech Engine (updates automatically when Engine changes)"
+            "Voice Character (🗣): Choose the speaking voice for the active Speech Engine."
         )
         self.top_voice_pill_btn.setStyleSheet(
             "QPushButton#avatarTopVoicePill { background: rgba(17, 23, 36, 0.90); color: #5eead4; "
-            "border: 1px solid rgba(45, 212, 191, 0.55); border-radius: 9px; padding: 5px 11px; "
-            "font-size: 11.5px; font-weight: 700; } "
+            "border: 1px solid rgba(45, 212, 191, 0.55); border-radius: 8px; padding: 4px 8px; "
+            "font-size: 11px; font-weight: 700; } "
             "QPushButton#avatarTopVoicePill:hover { background: rgba(24, 38, 56, 0.98); color: #ffffff; border-color: #2dd4bf; }"
         )
         self.top_voice_pill_btn.clicked.connect(self.voice_character_menu_requested.emit)
 
         # Conversation pace: controls how long to wait after a speaking pause.
         self._conversation_pace = "natural"
-        self.top_pace_pill_btn = QPushButton("⏱ Pace: Natural ▾", self)
+        self.top_pace_pill_btn = QPushButton("⏱ Natural ▾", self)
         self.top_pace_pill_btn.setObjectName("avatarTopPacePill")
         self.top_pace_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.top_pace_pill_btn.setToolTip(
@@ -3522,6 +3619,22 @@ class VoiceAvatarStageWindow(QWidget):
             )
         )
         self.top_pace_pill_btn.clicked.connect(self._open_conversation_pace_menu)
+
+        # Multi-AI Free-Flow Discussion Toggle (visible only when 2+ AI squad is active)
+        self._multi_ai_free_flow = False
+        self._multi_ai_active = False
+        self.top_freeflow_pill_btn = QPushButton("🔄 Free-Flow: OFF", self)
+        self.top_freeflow_pill_btn.setObjectName("avatarTopFreeFlowPill")
+        self.top_freeflow_pill_btn.setCheckable(True)
+        self.top_freeflow_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.top_freeflow_pill_btn.setToolTip(
+            "AI-to-AI Free-Flow Conversation:\n"
+            "• ON = AIs naturally answer each other's questions & keep conversing across rounds without waiting for you (you can jump in or click Stop anytime; auto-pauses after 3 rounds).\n"
+            "• OFF = Standard 1-round volley per human turn."
+        )
+        self.top_freeflow_pill_btn.clicked.connect(self._toggle_free_flow_pill)
+        self._sync_free_flow_pill_ui()
+        self.top_freeflow_pill_btn.hide()
 
         # Top-Left 3: Tiny Cog Shortcut Button (Opens Settings directly into the Voice section while keeping this Voice window open)
         self.top_cog_btn = QPushButton("⚙", self)
@@ -3628,9 +3741,15 @@ class VoiceAvatarStageWindow(QWidget):
 
         self.dock_avatar_btn = QPushButton("◎ Avatar ▾")
         self.dock_avatar_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.dock_avatar_btn.setToolTip("Switch geometric avatar shape, color palette, or Windowed / Full Screen mode")
+        self.dock_avatar_btn.setToolTip("Switch geometric avatar shape, color glow, or display mode for the selected AI")
         self.dock_avatar_btn.clicked.connect(self._show_avatar_menu)
         dock_lay.addWidget(self.dock_avatar_btn)
+
+        self.dock_voice_btn = QPushButton("🗣 Voice ▾")
+        self.dock_voice_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.dock_voice_btn.setToolTip("Pick and hear any of the 30+ voices across your ready AI voice engines for the selected AI")
+        self.dock_voice_btn.clicked.connect(lambda: self.voice_menu_requested.emit(int(getattr(self, "_selected_slot_index", 0))))
+        dock_lay.addWidget(self.dock_voice_btn)
 
         self.dock_activity_btn = QPushButton("💬 Activity")
         self.dock_activity_btn.setCheckable(True)
@@ -3718,6 +3837,8 @@ class VoiceAvatarStageWindow(QWidget):
         profile_pill_text: str | None = None,
         voice_pill_text: str | None = None,
         conversation_pace: str | None = None,
+        multi_ai_active: bool | None = None,
+        multi_ai_free_flow: bool | None = None,
         theme_dict: dict[str, Any] | None = None,
         provider_color_hex: str | None = None,
         always_on_top: bool | None = None,
@@ -3740,6 +3861,13 @@ class VoiceAvatarStageWindow(QWidget):
             self.top_voice_pill_btn.adjustSize()
         if conversation_pace is not None and hasattr(self, "top_pace_pill_btn"):
             self._set_conversation_pace(conversation_pace, emit_setting=False)
+        if multi_ai_active is not None:
+            self._multi_ai_active = bool(multi_ai_active)
+        if multi_ai_free_flow is not None:
+            self._multi_ai_free_flow = bool(multi_ai_free_flow)
+        if hasattr(self, "top_freeflow_pill_btn"):
+            self._sync_free_flow_pill_ui()
+            self.top_freeflow_pill_btn.setVisible(bool(self._multi_ai_active))
         if palette_id is not None or theme_dict is not None or provider_color_hex is not None:
             if palette_id is not None:
                 self._palette_id = palette_id
@@ -3761,8 +3889,66 @@ class VoiceAvatarStageWindow(QWidget):
             self._stage_mode = mode
         if hasattr(self, "top_customize_btn"):
             self.top_customize_btn.setVisible(self._shape_id == "cartoon_character")
+        self._sync_selected_slot_dock_labels()
         self._sync_dock_compact_buttons()
         self._layout_overlays()
+
+    def _on_canvas_slot_selected(self, slot_index: int) -> None:
+        self._selected_slot_index = int(slot_index)
+        self._sync_selected_slot_dock_labels()
+        self.slot_selected.emit(int(slot_index))
+
+    def _sync_selected_slot_dock_labels(self) -> None:
+        slots = list(getattr(self.canvas, "_cast_slots", None) or [])
+        if len(slots) <= 1:
+            if hasattr(self, "dock_avatar_btn"):
+                self.dock_avatar_btn.setText("◎ Avatar ▾")
+            if hasattr(self, "dock_voice_btn"):
+                self.dock_voice_btn.hide()
+            return
+        sel_idx = int(getattr(self, "_selected_slot_index", 0))
+        sel_sl = next((s for s in slots if int(s.get("slot_index", -1)) == sel_idx), None)
+        if sel_sl is None:
+            sel_sl = slots[0]
+            self._selected_slot_index = int(sel_sl.get("slot_index", 0))
+            if hasattr(self.canvas, "set_selected_slot_index"):
+                self.canvas.set_selected_slot_index(self._selected_slot_index)
+        short_nm = str(sel_sl.get("speaker_name") or f"Seat {self._selected_slot_index + 1}").split("(")[0].strip()
+        if hasattr(self, "dock_avatar_btn"):
+            self.dock_avatar_btn.setText(f"🎭 {short_nm} Avatar ▾")
+        if hasattr(self, "dock_voice_btn"):
+            self.dock_voice_btn.setText(f"🗣 {short_nm} Voice ▾")
+            self.dock_voice_btn.show()
+
+    def _sync_free_flow_pill_ui(self) -> None:
+        if not hasattr(self, "top_freeflow_pill_btn"):
+            return
+        on = bool(self._multi_ai_free_flow)
+        self.top_freeflow_pill_btn.blockSignals(True)
+        self.top_freeflow_pill_btn.setChecked(on)
+        self.top_freeflow_pill_btn.setText("🔄 Free-Flow: ON" if on else "🔄 Free-Flow: OFF")
+        self.top_freeflow_pill_btn.blockSignals(False)
+        if on:
+            self.top_freeflow_pill_btn.setStyleSheet(
+                "QPushButton#avatarTopFreeFlowPill { background: rgba(16, 54, 41, 0.94); color: #4ade80; "
+                "border: 1px solid #22c55e; border-radius: 8px; padding: 4px 8px; "
+                "font-size: 11px; font-weight: 700; } "
+                "QPushButton#avatarTopFreeFlowPill:hover { background: rgba(22, 78, 58, 0.98); color: #ffffff; border-color: #4ade80; }"
+            )
+        else:
+            self.top_freeflow_pill_btn.setStyleSheet(
+                "QPushButton#avatarTopFreeFlowPill { background: rgba(17, 23, 36, 0.90); color: #94a3b8; "
+                "border: 1px solid rgba(148, 163, 184, 0.45); border-radius: 8px; padding: 4px 8px; "
+                "font-size: 11px; font-weight: 700; } "
+                "QPushButton#avatarTopFreeFlowPill:hover { background: rgba(30, 41, 59, 0.96); color: #f0f6fc; border-color: #38bdf8; }"
+            )
+        self.top_freeflow_pill_btn.adjustSize()
+
+    def _toggle_free_flow_pill(self, checked: bool = False) -> None:
+        self._multi_ai_free_flow = bool(checked)
+        self._sync_free_flow_pill_ui()
+        self._layout_overlays()
+        self.settings_changed.emit({"multi_ai_free_flow": self._multi_ai_free_flow})
 
     def _set_conversation_pace(self, slug: str, *, emit_setting: bool = True) -> None:
         """Update the pace pill without echoing externally synchronized settings."""
@@ -3770,7 +3956,7 @@ class VoiceAvatarStageWindow(QWidget):
         if slug not in {"snappy", "natural", "relaxed"}:
             slug = "natural"
         self._conversation_pace = slug
-        self.top_pace_pill_btn.setText(f"⏱ Pace: {slug.capitalize()} ▾")
+        self.top_pace_pill_btn.setText(f"⏱ {slug.capitalize()} ▾")
         self.top_pace_pill_btn.adjustSize()
         if emit_setting:
             self._layout_overlays()
@@ -3903,8 +4089,11 @@ class VoiceAvatarStageWindow(QWidget):
             self.dock_screen_btn.setText("⛶ Full Screen")
             if self.isFullScreen():
                 self.showNormal()
-            w = max(620, min(720, self.width() if prev == "windowed" else 620))
-            h = max(400, min(500, self.height() if prev == "windowed" else 440))
+            screen = QGuiApplication.screenAt(self.geometry().center()) or QGuiApplication.primaryScreen()
+            avail_h = screen.availableGeometry().height() if screen is not None else 900
+            def_w, def_h = (540, 360) if avail_h <= 960 else (600, 410)
+            w = max(500, min(700, self.width() if prev == "windowed" else def_w))
+            h = max(340, min(480, self.height() if prev == "windowed" else def_h))
             self.resize(w, h)
             self._position_windowed_safe()
             self._sync_dock_compact_buttons()
@@ -4104,11 +4293,12 @@ class VoiceAvatarStageWindow(QWidget):
             "top_model_pill_btn",
             "top_voice_pill_btn",
             "top_pace_pill_btn",
+            "top_freeflow_pill_btn",
             "top_cog_btn",
             "top_pin_btn",
         ):
             pill = getattr(self, attr, None)
-            if pill is None:
+            if pill is None or pill.isHidden():
                 continue
             if attr.endswith("_pill_btn"):
                 pill.adjustSize()
@@ -4164,6 +4354,25 @@ class VoiceAvatarStageWindow(QWidget):
         nxt = "windowed" if self._stage_mode == "fullscreen" else "fullscreen"
         self.mode_changed.emit(nxt)
 
+    def _on_canvas_slot_clicked(self, slot_index: int, global_pos: QPoint) -> None:
+        self.slot_quick_menu_requested.emit(int(slot_index), global_pos)
+
+    def _pick_slot_shape(self, slot_index: int, shape_id: str) -> None:
+        slots = list(getattr(self.canvas, "_cast_slots", None) or [])
+        for s in slots:
+            if int(s.get("slot_index", -1)) == int(slot_index):
+                s["avatar_shape"] = shape_id
+        self.canvas.update()
+        self.settings_changed.emit({"slot_avatar_update": {"slot_index": int(slot_index), "avatar_shape": str(shape_id)}})
+
+    def _pick_slot_palette(self, slot_index: int, palette_id: str) -> None:
+        slots = list(getattr(self.canvas, "_cast_slots", None) or [])
+        for s in slots:
+            if int(s.get("slot_index", -1)) == int(slot_index):
+                s["avatar_palette"] = palette_id
+        self.canvas.update()
+        self.settings_changed.emit({"slot_avatar_update": {"slot_index": int(slot_index), "avatar_palette": str(palette_id)}})
+
     def _show_avatar_menu(self) -> None:
         self._menu_open = True
         self._hide_dock_timer.stop()
@@ -4178,18 +4387,42 @@ class VoiceAvatarStageWindow(QWidget):
             act = m_sub.addAction(("✓ " if self._stage_mode == mid else "   ") + mlabel)
             act.triggered.connect(lambda _c=False, mode_val=mid: self.mode_changed.emit(mode_val))
 
-        s_sub = menu.addMenu("Avatar Style / Shape")
-        for sid, slabel in AVATAR_SHAPES:
-            act = s_sub.addAction(("✓ " if self._shape_id == sid else "   ") + slabel)
-            act.triggered.connect(lambda _c=False, s_val=sid: self._pick_shape(s_val))
+        cast_slots = list(getattr(self.canvas, "_cast_slots", None) or [])
+        if len(cast_slots) > 1:
+            sel_idx = int(getattr(self, "_selected_slot_index", 0))
+            sel_sl = next((s for s in cast_slots if int(s.get("slot_index", -1)) == sel_idx), cast_slots[0])
+            sidx = int(sel_sl.get("slot_index", 0))
+            sp_nm = str(sel_sl.get("speaker_name") or f"Seat {sidx + 1}")
+            menu.addSeparator()
+            hdr = menu.addAction(f"🎭 Selected: {sp_nm} (click another orb to switch)")
+            hdr.setEnabled(False)
+            sh_sub = menu.addMenu("3D Shape")
+            cur_sh = str(sel_sl.get("avatar_shape") or "neural_core")
+            for sid, slabel in AVATAR_SHAPES:
+                act = sh_sub.addAction(("✓ " if cur_sh == sid else "   ") + slabel)
+                act.triggered.connect(lambda _c=False, i_val=sidx, s_val=sid: self._pick_slot_shape(i_val, s_val))
+            pl_sub = menu.addMenu("Color Glow")
+            cur_pl = str(sel_sl.get("avatar_palette") or "tulsa_cyan")
+            for pid, plabel in AVATAR_PALETTES:
+                act = pl_sub.addAction(("✓ " if cur_pl == pid else "   ") + plabel)
+                act.triggered.connect(lambda _c=False, i_val=sidx, p_val=pid: self._pick_slot_palette(i_val, p_val))
+            all_sub = menu.addMenu("Apply Shape to All Seats")
+            for sid, slabel in AVATAR_SHAPES:
+                act = all_sub.addAction(slabel)
+                act.triggered.connect(lambda _c=False, s_val=sid: self._pick_shape(s_val))
+        else:
+            s_sub = menu.addMenu("Avatar Style / Shape")
+            for sid, slabel in AVATAR_SHAPES:
+                act = s_sub.addAction(("✓ " if self._shape_id == sid else "   ") + slabel)
+                act.triggered.connect(lambda _c=False, s_val=sid: self._pick_shape(s_val))
 
-        cust_act = menu.addAction("🎨 Customize Cartoon Character…")
-        cust_act.triggered.connect(self.open_cartoon_customizer)
+            cust_act = menu.addAction("🎨 Customize Cartoon Character…")
+            cust_act.triggered.connect(self.open_cartoon_customizer)
 
-        p_sub = menu.addMenu("Color Palette")
-        for pid, plabel in AVATAR_PALETTES:
-            act = p_sub.addAction(("✓ " if self._palette_id == pid else "   ") + plabel)
-            act.triggered.connect(lambda _c=False, p_val=pid: self._pick_palette(p_val))
+            p_sub = menu.addMenu("Color Palette")
+            for pid, plabel in AVATAR_PALETTES:
+                act = p_sub.addAction(("✓ " if self._palette_id == pid else "   ") + plabel)
+                act.triggered.connect(lambda _c=False, p_val=pid: self._pick_palette(p_val))
 
         menu.addSeparator()
         top_act = menu.addAction(("✓ " if self._always_on_top else "   ") + "Always on Top (Windowed)")
@@ -4208,18 +4441,20 @@ class VoiceAvatarStageWindow(QWidget):
     def _pick_shape(self, shape_id: str) -> None:
         self._shape_id = shape_id
         self.canvas.set_shape(shape_id)
-        if getattr(self.canvas, "_cast_slots", None) and len(self.canvas._cast_slots) == 1:
-            self.canvas._cast_slots[0]["avatar_shape"] = shape_id
+        if getattr(self.canvas, "_cast_slots", None):
+            for sl in self.canvas._cast_slots:
+                sl["avatar_shape"] = shape_id
             self.canvas.update()
-        self.settings_changed.emit({"voice_avatar_shape": shape_id})
+        self.settings_changed.emit({"voice_avatar_shape": shape_id, "apply_shape_all_slots": True})
 
     def _pick_palette(self, palette_id: str) -> None:
         self._palette_id = palette_id
         self.canvas.set_palette_config(palette_id)
-        if getattr(self.canvas, "_cast_slots", None) and len(self.canvas._cast_slots) == 1:
-            self.canvas._cast_slots[0]["avatar_palette"] = palette_id
+        if getattr(self.canvas, "_cast_slots", None):
+            for sl in self.canvas._cast_slots:
+                sl["avatar_palette"] = palette_id
             self.canvas.update()
-        self.settings_changed.emit({"voice_avatar_palette": palette_id})
+        self.settings_changed.emit({"voice_avatar_palette": palette_id, "apply_palette_all_slots": True})
 
     def _toggle_always_on_top(self) -> None:
         self._set_always_on_top(not self._always_on_top, emit_setting=True)

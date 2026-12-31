@@ -1612,6 +1612,7 @@ class VoiceCompanionWorker(QThread):
     transcript_ready = Signal(str, str)
     noise_skipped = Signal(str)
     tool_progress = Signal(str)
+    beat_ready = Signal(object, str, int)
     completed = Signal(object, str)
     failed = Signal(str)
 
@@ -1634,6 +1635,8 @@ class VoiceCompanionWorker(QThread):
         include_palace_code: bool = False,
         recent_skipped_words: list[str] | None = None,
         thread_id: str = "",
+        autonomous_followup: bool = False,
+        listen_handoff: bool = False,
         parent=None,
     ):
         super().__init__(parent)
@@ -1653,6 +1656,8 @@ class VoiceCompanionWorker(QThread):
         self.include_palace_code = bool(include_palace_code)
         self.recent_skipped_words = [str(w).strip() for w in (recent_skipped_words or []) if str(w or "").strip()]
         self.thread_id = str(thread_id or "")
+        self.autonomous_followup = bool(autonomous_followup)
+        self.listen_handoff = bool(listen_handoff)
 
     def run(self):
         try:
@@ -1872,6 +1877,32 @@ class VoiceCompanionWorker(QThread):
                     ):
                         kwargs[key] = value
 
+            _progressive_beats_emitted = [0]
+
+            def _is_turn_cancelled() -> bool:
+                try:
+                    _pw = self.parent()
+                    if _pw is not None:
+                        if self.session_gen != int(getattr(_pw, "_voice_session_gen", self.session_gen)):
+                            return True
+                        w_seq = int(getattr(self, "turn_seq", 0) or 0)
+                        l_seq = int(getattr(_pw, "_voice_turn_seq", 0) or 0)
+                        if w_seq and l_seq and w_seq != l_seq:
+                            return True
+                except Exception:
+                    pass
+                return False
+
+            def _on_beat_ready_cb(beat_obj, beat_idx: int) -> None:
+                if _enable_streaming_tts or _is_turn_cancelled():
+                    return
+                if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+                    return
+                if not _t_first_sent_ms:
+                    _t_first_sent_ms.append((time.perf_counter() - _t_llm0) * 1000.0)
+                _progressive_beats_emitted[0] += 1
+                self.beat_ready.emit(beat_obj, display_transcript, int(beat_idx))
+
             if hasattr(self.companion, "respond_quorum"):
                 import inspect as _inspect_q
                 q_kwargs: dict[str, Any] = {
@@ -1887,16 +1918,33 @@ class VoiceCompanionWorker(QThread):
                 }
                 try:
                     _qp = _inspect_q.signature(self.companion.respond_quorum).parameters
-                    if "recent_skipped_words" in _qp or any(p.kind == _inspect_q.Parameter.VAR_KEYWORD for p in _qp.values()):
+                    _has_var_kw = any(p.kind == _inspect_q.Parameter.VAR_KEYWORD for p in _qp.values())
+                    if "recent_skipped_words" in _qp or _has_var_kw:
                         q_kwargs["recent_skipped_words"] = self.recent_skipped_words
-                    if _enable_streaming_tts and ("on_sentence_ready" in _qp or any(p.kind == _inspect_q.Parameter.VAR_KEYWORD for p in _qp.values())):
+                    if _enable_streaming_tts and ("on_sentence_ready" in _qp or _has_var_kw):
                         q_kwargs["on_sentence_ready"] = _on_sentence_ready_cb
-                    if "memory_db_path" in _qp or any(p.kind == _inspect_q.Parameter.VAR_KEYWORD for p in _qp.values()):
+                    if (not _enable_streaming_tts) and ("on_beat_ready" in _qp or _has_var_kw):
+                        q_kwargs["on_beat_ready"] = _on_beat_ready_cb
+                    if "cancel_check" in _qp or _has_var_kw:
+                        q_kwargs["cancel_check"] = _is_turn_cancelled
+                    if self.autonomous_followup and ("autonomous_followup" in _qp or _has_var_kw):
+                        q_kwargs["autonomous_followup"] = True
+                    if self.listen_handoff and ("listen_handoff" in _qp or _has_var_kw):
+                        q_kwargs["listen_handoff"] = True
+                    if "memory_db_path" in _qp or _has_var_kw:
                         q_kwargs["memory_db_path"] = self.memory_db_path
                     _add_voice_context_kwargs(q_kwargs, _qp)
                 except (TypeError, ValueError):
                     pass
                 decision = self.companion.respond_quorum(clean_transcript, **q_kwargs)
+                if _progressive_beats_emitted[0] > 0:
+                    _beats_list = list(decision) if isinstance(decision, (list, tuple)) else [decision]
+                    for _bi, _bo in enumerate(_beats_list):
+                        if _bi < _progressive_beats_emitted[0] and _bo is not None:
+                            try:
+                                setattr(_bo, "_progressive_delivered", True)
+                            except Exception:
+                                pass
             else:
                 try:
                     import inspect as _inspect_r
@@ -3152,7 +3200,6 @@ class ManageAIsDialog(QDialog):
                     (p_idx('Voice & Audio'), 3, 'Audio & Microphone', 'Microphone levels, audio devices, TTS engine & optional auto read-aloud toggles', 'audio voice mic microphone input output level read aloud auto speak tts'),
                     (p_idx('Voice & Audio'), 4, 'Voice Filters & Commands', 'Physical mic noises, spoken filler words, never-filtered words & vocal SUBMIT commands', 'advanced voice input filters commands physical noises cough sniff filler um ahh submit query undo clear newline'),
                     (p_idx('Voice & Audio'), 1, 'Multi-AI Voice Squads', 'Optional 2–4 AI voice table slots, distinct voices & Table Quorum', 'voice cast multi ai table quorum slots preset'),
-                    (p_idx('Voice & Audio'), 2, 'Roleplay Personas', 'Editable roleplay blueprints attached to Single-AI Profiles', 'roleplay persona character blueprint speaker'),
                 ],
             ),
             (
@@ -3493,6 +3540,7 @@ class ManageAIsDialog(QDialog):
             getattr(self, 'persona_evolve_check', None),
             getattr(self, 'persona_blueprint_edit', None),
             getattr(self, 'voice_preset_manage_combo', None),
+            getattr(self, 'voice_squad_name_edit', None),
             getattr(self, 'service_connector_combo', None),
             getattr(self, 'service_connector_key_edit', None),
         }
@@ -5328,6 +5376,8 @@ class ManageAIsDialog(QDialog):
             DEFAULT_VOICE_SETTINGS,
             GEMINI_TTS_VOICES,
             OPENAI_TTS_VOICES,
+            PRACTICAL_SOLO_PERSONA_IDS,
+            SQUAD_FUNCTIONAL_STANCES,
             TTS_ENGINE_SHORT_LABELS,
             TTS_ENGINES,
             TTS_EXTERNAL_KEY_META,
@@ -5406,6 +5456,7 @@ class ManageAIsDialog(QDialog):
         from palace_config import (
             DEFAULT_VOICE_PROFILES,
             DEFAULT_VOICE_SQUADS,
+            delete_voice_squad,
             load_voice_profiles,
             load_voice_squads,
             save_voice_profiles,
@@ -6790,7 +6841,13 @@ class ManageAIsDialog(QDialog):
                 'voice_avatar_always_on_top': bool(self.voice_avatar_on_top_check.isChecked()) if hasattr(self, 'voice_avatar_on_top_check') else False,
                 'voice_avatar_show_activity': bool(self.voice_avatar_activity_check.isChecked()) if hasattr(self, 'voice_avatar_activity_check') else True,
                 'active_voice_persona': active_persona_id,
+                'active_voice_squad': (
+                    str(self.voice_preset_manage_combo.currentData() or 'grok_openai_gemini')
+                    if hasattr(self, 'voice_preset_manage_combo')
+                    else str(v_cfg.get('active_voice_squad') or 'grok_openai_gemini')
+                ),
                 'multi_ai_voice_enabled': bool(self.multi_ai_voice_check.isChecked()) if hasattr(self, 'multi_ai_voice_check') else False,
+                'multi_ai_free_flow': bool(self.multi_ai_free_flow_check.isChecked()) if hasattr(self, 'multi_ai_free_flow_check') else bool(v_cfg.get('multi_ai_free_flow', False)),
                 'multi_ai_max_volleys': int(self.multi_ai_volleys_combo.currentData() or 3) if hasattr(self, 'multi_ai_volleys_combo') else 3,
                 'voice_cast_slots': cast_slots,
             }
@@ -6798,6 +6855,8 @@ class ManageAIsDialog(QDialog):
         self._collect_voice_payload = _collect_voice_payload
 
         def _save_current_voice_fields():
+            if hasattr(self, '_persist_active_voice_squad_from_ui') and callable(self._persist_active_voice_squad_from_ui):
+                self._persist_active_voice_squad_from_ui()
             save_voice_settings(_collect_voice_payload(), config_path=self.config_path)
 
         self._active_billing_url = ''
@@ -7129,7 +7188,7 @@ class ManageAIsDialog(QDialog):
         scroll.setWidget(scroll_inner)
         self.voice_sub_pages.addWidget(scroll)
 
-        # --- SUB-PAGE 1: VOICE CAST & MULTI-AI TABLE QUORUM ---
+        # --- SUB-PAGE 1: VOICE CAST & MULTI-AI TABLE QUORUM (Compact Laptop Layout) ---
         cast_scroll = QScrollArea(self.voice_sub_pages)
         cast_scroll.setWidgetResizable(True)
         cast_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -7137,99 +7196,150 @@ class ManageAIsDialog(QDialog):
         cast_inner = QWidget(cast_scroll)
         cast_lay = QVBoxLayout(cast_inner)
         cast_lay.setContentsMargins(0, 0, 6, 0)
-        cast_lay.setSpacing(10)
+        cast_lay.setSpacing(8)
 
         quorum_card = QFrame()
         qc_lay = QVBoxLayout(quorum_card)
-        _style_settings_card(quorum_card, 'voiceCastCard', qc_lay, pad_h=10, pad_v=10)
-        qc_lay.setSpacing(8)
-        qc_hdr = QLabel('<b>👥 Multi-Agent Voice Squads (Talk to 2–4 AIs at the Same Time)</b>')
-        qc_hdr.setTextFormat(Qt.TextFormat.RichText)
-        qc_lay.addWidget(qc_hdr)
-        qc_sub = QLabel(
-            'By default, Voice Mode only talks to 1 Single-Agent Profile. Tick "Enable Multi-Agent Squad Discussion" below to unlock '
-            'the Squad Builder and form a Squad of 2–4 agents (by inserting existing Profiles from your list or configuring seats below). '
-            'Includes an OpenRouter Multi-AI Demo Squad by default.'
-        )
-        qc_sub.setWordWrap(True)
-        qc_sub.setStyleSheet('font-size: 12px; color: #8b949e;')
-        qc_lay.addWidget(qc_sub)
+        _style_settings_card(quorum_card, 'voiceCastCard', qc_lay, pad_h=10, pad_v=8)
+        qc_lay.setSpacing(6)
 
         top_q_row = QHBoxLayout()
+        top_q_row.setSpacing(8)
         self.multi_ai_voice_check = QCheckBox(
-            'Enable Multi-Agent Squads (2+ AIs)',
+            'Enable Multi-Agent Voice Squads (2–4 AIs)',
             checked=bool(v_cfg.get('multi_ai_voice_enabled', False)),
         )
         self.multi_ai_voice_check.setToolTip(
-            'Unticked (Default) = Talk to 1 Single-Agent Voice Profile only (Squad controls greyed out).\n'
-            'Ticked = Unlock Multi-Agent Squads so 2–4 AIs can converse, debate, and riff with you together.'
+            'Unticked = Single-AI Voice Chat.\n'
+            'Ticked = Multi-AI Voice Squads so 2–4 AIs converse, debate, and riff with you together (each with a distinct voice).'
         )
         top_q_row.addWidget(self.multi_ai_voice_check)
         top_q_row.addStretch(1)
-        top_q_row.addWidget(QLabel('Max Volleys Before Pause:'))
+        top_q_row.addWidget(QLabel('Turns per Volley:'))
         self.multi_ai_volleys_combo = QComboBox()
-        self.multi_ai_volleys_combo.setMinimumWidth(175)
+        self.multi_ai_volleys_combo.setMinimumWidth(148)
         self.multi_ai_volleys_combo.setToolTip(
-            'Anti-loop brake: max AI turns per volley before pausing so you can always jump in naturally'
+            'Anti-loop brake: max AI turns per volley before pausing so you can jump in naturally'
         )
-        for v_cnt, v_lbl in ((1, '1 Beat (Solo)'), (2, '2 Beats'), (3, '3 Beats (Recommended)'), (4, '4 Beats')):
+        for v_cnt, v_lbl in ((2, '2 Turns'), (3, '3 Turns (Default)'), (4, '4 Turns')):
             self.multi_ai_volleys_combo.addItem(v_lbl, v_cnt)
-        cur_v_cnt = int(v_cfg.get('multi_ai_max_volleys', 3) or 3)
+        cur_v_cnt = max(2, min(4, int(v_cfg.get('multi_ai_max_volleys', 3) or 3)))
         v_cnt_idx = self.multi_ai_volleys_combo.findData(cur_v_cnt)
         if v_cnt_idx >= 0:
             self.multi_ai_volleys_combo.setCurrentIndex(v_cnt_idx)
         top_q_row.addWidget(self.multi_ai_volleys_combo)
         qc_lay.addLayout(top_q_row)
 
-        # Container that greys out all Multi-Agent Squad builder controls unless Multi-Agent checkbox is ticked!
+        ff_row = QHBoxLayout()
+        ff_row.setSpacing(8)
+        self.multi_ai_free_flow_check = QCheckBox(
+            '🔄 Allow AIs to keep conversing with each other automatically (Free-Flow Discussion)',
+            checked=bool(v_cfg.get('multi_ai_free_flow', False)),
+        )
+        self.multi_ai_free_flow_check.setToolTip(
+            'When ticked, AIs naturally answer each other’s questions and continue the table discussion across rounds without waiting for you to re-prompt.\n'
+            'Speak anytime or click Stop to jump in immediately (auto-pauses after 3 autonomous rounds so it never runs away).'
+        )
+        self.multi_ai_free_flow_check.toggled.connect(lambda _c=False: self._schedule_autosave())
+        ff_row.addWidget(self.multi_ai_free_flow_check, 1)
+        qc_lay.addLayout(ff_row)
+
+        # Container that greys out Multi-Agent Squad controls only when unticked; New/Start buttons stay accessible.
         self.voice_squad_controls_container = QWidget(quorum_card)
         sq_cont_lay = QVBoxLayout(self.voice_squad_controls_container)
-        sq_cont_lay.setContentsMargins(0, 4, 0, 0)
-        sq_cont_lay.setSpacing(8)
+        sq_cont_lay.setContentsMargins(0, 2, 0, 0)
+        sq_cont_lay.setSpacing(6)
 
-        # Quick "Insert Existing Profile into Squad" bar
-        insert_prof_row = QHBoxLayout()
-        insert_prof_row.setSpacing(6)
-        ins_lbl = QLabel('<b>Insert Profile:</b>')
-        ins_lbl.setToolTip('Pick any Single-Agent Voice Profile and assign it to a seat in this Multi-Agent Squad')
-        insert_prof_row.addWidget(ins_lbl)
+        # Top Squad Selector + Editable Name Bar (Single Source of Truth -> voice_squads)
+        squad_mgmt_box = QFrame()
+        squad_mgmt_box.setStyleSheet('QFrame { background:#11161f; border:1px solid #2b3445; border-radius:6px; }')
+        sm_lay = QVBoxLayout(squad_mgmt_box)
+        sm_lay.setContentsMargins(8, 6, 8, 6)
+        sm_lay.setSpacing(5)
 
-        self.squad_insert_profile_combo = QComboBox()
-        self.squad_insert_profile_combo.setMinimumWidth(0)
-        self.squad_insert_profile_combo.setMaximumWidth(230)
-        self.squad_insert_profile_combo.setToolTip('Select an existing Single-Agent Voice Profile to insert into the Squad')
+        sm_row1 = QHBoxLayout()
+        sm_row1.setSpacing(6)
+        sm_lbl1 = QLabel('<b>Squad:</b>')
+        sm_lbl1.setFixedWidth(52)
+        sm_lbl1.setStyleSheet('border:none;')
+        sm_row1.addWidget(sm_lbl1)
+
+        self.voice_preset_manage_combo = QComboBox()
+        self.voice_preset_manage_combo.setToolTip('Choose a saved Multi-AI Voice Squad to edit or launch')
+        sm_row1.addWidget(self.voice_preset_manage_combo, 1)
+
+        new_squad_btn = QPushButton('+ New')
+        new_squad_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        new_squad_btn.setToolTip('Create a new named Multi-AI Voice Squad (defaults to Grok + OpenAI + Gemini)')
+        sm_row1.addWidget(new_squad_btn)
+
+        save_preset_btn = QPushButton('💾 Save')
+        save_preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        save_preset_btn.setToolTip('Save changes and name for this Voice Squad (appears immediately in all Voice menus)')
+        sm_row1.addWidget(save_preset_btn)
+
+        del_preset_btn = QPushButton('🗑 Delete')
+        del_preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        del_preset_btn.setToolTip('Delete the selected Voice Squad')
+        sm_row1.addWidget(del_preset_btn)
+        sm_lay.addLayout(sm_row1)
+
+        sm_row2 = QHBoxLayout()
+        sm_row2.setSpacing(6)
+        sm_lbl2 = QLabel('<b>Name:</b>')
+        sm_lbl2.setFixedWidth(52)
+        sm_lbl2.setStyleSheet('border:none;')
+        sm_row2.addWidget(sm_lbl2)
+
+        self.voice_squad_name_edit = QLineEdit()
+        self.voice_squad_name_edit.setPlaceholderText('Name this Voice Squad (e.g. Grok + OpenAI + Gemini)…')
+        self.voice_squad_name_edit.setToolTip('Type a clear name for this Voice Squad — shown in the Speech ▾ menu and Voice Stage top bar')
+        sm_row2.addWidget(self.voice_squad_name_edit, 1)
+
+        start_squad_now_btn = QPushButton('▶ Start Squad Voice Chat')
+        start_squad_now_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        start_squad_now_btn.setStyleSheet(
+            'QPushButton { background: #14532d; color: #f0fdf4; border: 1px solid #22c55e; '
+            'border-radius: 5px; padding: 4px 10px; font-weight: 700; } '
+            'QPushButton:hover { background: #166534; border-color: #4ade80; }'
+        )
+        start_squad_now_btn.setToolTip('Save this Voice Squad, enable Multi-AI Voice Mode, and start talking immediately')
+        sm_row2.addWidget(start_squad_now_btn)
+        sm_lay.addLayout(sm_row2)
+        qc_lay.addWidget(squad_mgmt_box)
+
+        # Hidden compatibility widgets for existing callers/tests
+        self.squad_insert_profile_combo = QComboBox(self.voice_squad_controls_container)
         for pid_k, p_entry in self._voice_profiles_data.items():
             self.squad_insert_profile_combo.addItem(str(p_entry.get('label', pid_k)), pid_k)
-        insert_prof_row.addWidget(self.squad_insert_profile_combo, 1)
-
-        self.squad_insert_seat_combo = QComboBox()
-        self.squad_insert_seat_combo.setMinimumWidth(0)
-        self.squad_insert_seat_combo.setMaximumWidth(130)
-        self.squad_insert_seat_combo.setToolTip('Which seat in the Multi-Agent Squad to place this profile into')
-        for s_i, s_nm in ((0, 'Seat 1 (Lead AI)'), (1, 'Seat 2 (2nd AI)'), (2, 'Seat 3 (3rd AI)'), (3, 'Seat 4 (4th AI)')):
+        self.squad_insert_profile_combo.hide()
+        self.squad_insert_seat_combo = QComboBox(self.voice_squad_controls_container)
+        for s_i, s_nm in ((0, 'Seat 1'), (1, 'Seat 2'), (2, 'Seat 3'), (3, 'Seat 4')):
             self.squad_insert_seat_combo.addItem(s_nm, s_i)
-        insert_prof_row.addWidget(self.squad_insert_seat_combo)
-
-        insert_prof_btn = QPushButton('＋ Insert')
-        insert_prof_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        insert_prof_btn.setToolTip('Apply the selected Voice Profile (and its model tier / persona) into the chosen Squad seat')
-        insert_prof_row.addWidget(insert_prof_btn)
-        sq_cont_lay.addLayout(insert_prof_row)
+        self.squad_insert_seat_combo.hide()
 
         personas_map = load_voice_personas(self.config_path)
-        saved_slots = list(v_cfg.get('voice_cast_slots') or DEFAULT_VOICE_CAST_SLOTS)
+        self._voice_squads_data = load_voice_squads(self.config_path)
+        init_sq_id = str(v_cfg.get('active_voice_squad') or '').strip()
+        if init_sq_id not in self._voice_squads_data:
+            init_sq_id = 'grok_openai_gemini' if 'grok_openai_gemini' in self._voice_squads_data else next(iter(self._voice_squads_data), 'openrouter_demo')
+        self._active_edit_voice_squad_id = init_sq_id
+        init_sq_obj = self._voice_squads_data.get(init_sq_id) or {}
+        saved_slots = list(init_sq_obj.get('slots') or v_cfg.get('voice_cast_slots') or DEFAULT_VOICE_CAST_SLOTS)
+
         slot_provider_choices = [
-            ('auto', '✓ Auto (Fast)'),
-            ('gemini', '◆ Gemini'),
-            ('openai', '● OpenAI'),
             ('xai', '𝕏 xAI (Grok)'),
+            ('openai', '● OpenAI'),
+            ('gemini', '◆ Gemini'),
+            ('anthropic', '✴ Anthropic (Claude)'),
             ('deepseek', '❖ DeepSeek'),
             ('groq', '⚡ Groq'),
             ('qwen', '✦ Qwen'),
-            ('cohere', '◎ Cohere'),
             ('mistral', '▲ Mistral'),
+            ('cohere', '◎ Cohere'),
             ('cerebras', '◈ Cerebras'),
             ('openrouter', '⊕ OpenRouter'),
+            ('auto', '✓ Auto (Fast)'),
         ]
         self._voice_cast_slot_widgets: list[dict[str, Any]] = []
         for idx in range(4):
@@ -7237,147 +7347,114 @@ class ManageAIsDialog(QDialog):
             slot_box = QFrame()
             slot_box.setStyleSheet('QFrame { background:#0d1117; border:1px solid #262c3a; border-radius:6px; }')
             sb_v = QVBoxLayout(slot_box)
-            sb_v.setContentsMargins(8, 6, 8, 6)
-            sb_v.setSpacing(4)
+            sb_v.setContentsMargins(8, 4, 8, 4)
+            sb_v.setSpacing(0)
 
+            # Single Crisp 1-Line Row: Seat Label | AI Provider | Speaking Voice | Functional Stance | Speaker Name
             row_a = QHBoxLayout()
             row_a.setSpacing(6)
-            slot_lbl = QLabel(f'<b>{"1st AI (Lead)" if idx == 0 else f"{idx + 1}th AI" if idx == 3 else ("2nd AI" if idx == 1 else "3rd AI")}:</b>')
-            slot_lbl.setFixedWidth(74)
-            slot_lbl.setStyleSheet('border:none; font-size:12px;')
+            seat_titles = ('Seat 1 (Lead):', 'Seat 2:', 'Seat 3:', 'Seat 4 (Opt):')
+            slot_lbl = QLabel(f'<b>{seat_titles[idx]}</b>')
+            slot_lbl.setFixedWidth(84)
+            slot_lbl.setStyleSheet('border:none; font-size:11.5px;')
             row_a.addWidget(slot_lbl)
 
             prov_cb = QComboBox()
-            prov_cb.setToolTip('AI provider for this voice seat (set Slots 2–4 to Blank / Off to exclude)')
+            prov_cb.setToolTip('AI provider for this seat (set Seats 3–4 to Off to exclude)')
             if idx > 0:
-                prov_cb.addItem('— Blank / Off —', '')
+                prov_cb.addItem('— Off —', '')
             for pid_opt, plbl_opt in slot_provider_choices:
                 if idx > 0 and pid_opt == 'auto':
                     continue
                 prov_cb.addItem(plbl_opt, pid_opt)
-            cur_sp = str(s_data.get('provider') or ('auto' if idx == 0 else '')).strip().lower()
+            cur_sp = str(s_data.get('provider') or ('xai' if idx == 0 else '')).strip().lower()
             sp_idx = prov_cb.findData(cur_sp)
             if sp_idx >= 0:
                 prov_cb.setCurrentIndex(sp_idx)
-            prov_cb.setMinimumWidth(0)
-            prov_cb.setMaximumWidth(200)
-            row_a.addWidget(prov_cb, 1)
+            row_a.addWidget(prov_cb, 2)
 
             voice_cb = QComboBox()
-            voice_cb.setMinimumWidth(0)
-            voice_cb.setMaximumWidth(180)
-            voice_cb.setToolTip('Distinct speaking voice for this seat so you recognize who is talking immediately')
+            voice_cb.setToolTip('Distinct speaking voice for this AI seat')
             for vid, vlbl in OPENAI_TTS_VOICES:
-                voice_cb.addItem(vlbl.split('—', 1)[0].strip(), vid)
-            cur_sv = str(s_data.get('voice_name') or 'coral').strip()
+                voice_cb.addItem(f'🗣 {vlbl.split("—", 1)[0].strip()}', vid)
+            cur_sv = str(s_data.get('voice_name') or ('coral', 'ash', 'onyx', 'sage')[idx]).strip()
             sv_idx = voice_cb.findData(cur_sv)
             if sv_idx >= 0:
                 voice_cb.setCurrentIndex(sv_idx)
             row_a.addWidget(voice_cb, 1)
 
-            shape_cb = QComboBox()
-            shape_cb.setMinimumWidth(0)
-            shape_cb.setMaximumWidth(210)
-            shape_cb.setToolTip('3D Avatar geometric shape for this AI seat')
-            for sid, slbl in AVATAR_SHAPES:
-                shape_cb.addItem(slbl, sid)
-            cur_sh = str(s_data.get('avatar_shape') or 'neural_core')
-            sh_i = shape_cb.findData(cur_sh)
-            if sh_i >= 0:
-                shape_cb.setCurrentIndex(sh_i)
-
-            pal_cb = QComboBox()
-            pal_cb.setMinimumWidth(0)
-            pal_cb.setMaximumWidth(210)
-            pal_cb.setToolTip('3D Avatar glow color palette for this AI seat')
-            for pid_c, plbl_c in AVATAR_PALETTES:
-                pal_cb.addItem(plbl_c, pid_c)
-            cur_pal = str(s_data.get('avatar_palette') or 'tulsa_cyan')
-            pal_i = pal_cb.findData(cur_pal)
-            if pal_i >= 0:
-                pal_cb.setCurrentIndex(pal_i)
-            sb_v.addLayout(row_a)
-
-            row_b = QHBoxLayout()
-            row_b.setSpacing(6)
-            spacer_lbl = QLabel('Persona:')
-            spacer_lbl.setFixedWidth(74)
-            spacer_lbl.setStyleSheet('border:none; font-size:11.5px; color:#8b949e;')
-            row_b.addWidget(spacer_lbl)
-
             persona_cb = QComboBox()
-            persona_cb.setMinimumWidth(0)
-            persona_cb.setMaximumWidth(220)
-            persona_cb.setToolTip('Roleplay Persona attached to this AI seat')
-            for pid_p, p_obj in personas_map.items():
-                persona_cb.addItem(str(p_obj.get('label') or pid_p), pid_p)
-            cur_pid = str(s_data.get('persona_id') or 'normal_female').strip()
+            persona_cb.setToolTip('Grounded functional stance at the voice table (defaults to Natural Self; zero fictional roleplay)')
+            for st_id, st_meta in SQUAD_FUNCTIONAL_STANCES.items():
+                persona_cb.addItem(st_meta['label'], st_id)
+            raw_cur_pid = str(s_data.get('persona_id') or 'default').strip()
+            cur_pid = raw_cur_pid if raw_cur_pid in SQUAD_FUNCTIONAL_STANCES else 'default'
             p_idx = persona_cb.findData(cur_pid)
             if p_idx >= 0:
                 persona_cb.setCurrentIndex(p_idx)
-            row_b.addWidget(persona_cb, 2)
-
-            model_ed = QLineEdit(str(s_data.get('model') or ''))
-            model_ed.setMinimumWidth(0)
-            model_ed.setMaximumWidth(120)
-            model_ed.setPlaceholderText('Model (fast)')
-            model_ed.setToolTip('Optional pinned model for this seat (e.g. gpt-6-luna, gpt-6.2-sol, deepseek-chat, gemini-4-hydrogen)')
-            row_b.addWidget(model_ed, 1)
+            row_a.addWidget(persona_cb, 2)
 
             speaker_ed = QLineEdit(str(s_data.get('speaker_name') or ''))
-            speaker_ed.setMinimumWidth(0)
-            speaker_ed.setMaximumWidth(105)
+            speaker_ed.setMaximumWidth(100)
             speaker_ed.setPlaceholderText('Name')
-            speaker_ed.setToolTip('Speaker name used at the table (peers address each other by this name)')
-            row_b.addWidget(speaker_ed, 1)
-            sb_v.addLayout(row_b)
+            speaker_ed.setToolTip('Name this AI uses at the voice table (peers address each other by this name)')
+            row_a.addWidget(speaker_ed, 1)
 
-            row_c = QHBoxLayout()
-            row_c.setSpacing(6)
-            av_lbl = QLabel('3D Avatar:')
-            av_lbl.setFixedWidth(74)
-            av_lbl.setStyleSheet('border:none; font-size:11.5px; color:#8b949e;')
-            row_c.addWidget(av_lbl)
-            row_c.addWidget(shape_cb, 1)
-            row_c.addWidget(pal_cb, 1)
-            sb_v.addLayout(row_c)
+            avatar_pick_btn = QPushButton('🎭')
+            avatar_pick_btn.setFixedWidth(30)
+            avatar_pick_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            avatar_pick_btn.setToolTip('Choose 3D Avatar Shape & Color Glow for this seat')
+            row_a.addWidget(avatar_pick_btn)
+            sb_v.addLayout(row_a)
 
-            def _on_slot_persona_picked(_i=0, _pcb=persona_cb, _provcb=prov_cb, _vcb=voice_cb, _sed=speaker_ed, _shcb=shape_cb, _palcb=pal_cb):
+            # Hidden internal widgets preserved for schema & test compatibility without crowding the 17" screen
+            model_ed = QLineEdit(str(s_data.get('model') or ''), slot_box)
+            model_ed.hide()
+            shape_cb = QComboBox(slot_box)
+            for sid, slbl in AVATAR_SHAPES:
+                shape_cb.addItem(slbl.replace('🎭 ', ''), sid)
+            cur_sh = str(s_data.get('avatar_shape') or ('neural_core', 'tesseract', 'astrolabe', 'mandala')[idx])
+            sh_i = shape_cb.findData(cur_sh)
+            if sh_i >= 0:
+                shape_cb.setCurrentIndex(sh_i)
+            shape_cb.hide()
+
+            pal_cb = QComboBox(slot_box)
+            for pid_c, plbl_c in AVATAR_PALETTES:
+                pal_cb.addItem(plbl_c, pid_c)
+            cur_pal = str(s_data.get('avatar_palette') or ('tulsa_cyan', 'emerald_holo', 'nebula_violet', 'jarvis_amber')[idx])
+            pal_i = pal_cb.findData(cur_pal)
+            if pal_i >= 0:
+                pal_cb.setCurrentIndex(pal_i)
+            pal_cb.hide()
+
+            def _open_slot_avatar_popup(_checked=False, _btn=avatar_pick_btn, _shcb=shape_cb, _palcb=pal_cb):
+                pop = QMenu(_btn)
+                sh_m = pop.addMenu('3D Shape')
+                cur_s_val = str(_shcb.currentData() or '')
+                for i_s in range(_shcb.count()):
+                    s_id = str(_shcb.itemData(i_s) or '')
+                    act_s = sh_m.addAction(('✓ ' if s_id == cur_s_val else '   ') + _shcb.itemText(i_s))
+                    act_s.triggered.connect(lambda _c=False, ii=i_s, cb=_shcb: (cb.setCurrentIndex(ii), _persist_active_voice_squad_from_ui(), self._schedule_autosave()))
+                pl_m = pop.addMenu('Color Glow')
+                cur_p_val = str(_palcb.currentData() or '')
+                for i_p in range(_palcb.count()):
+                    p_id = str(_palcb.itemData(i_p) or '')
+                    act_p = pl_m.addAction(('✓ ' if p_id == cur_p_val else '   ') + _palcb.itemText(i_p))
+                    act_p.triggered.connect(lambda _c=False, ii=i_p, cb=_palcb: (cb.setCurrentIndex(ii), _persist_active_voice_squad_from_ui(), self._schedule_autosave()))
+                pop.exec(_btn.mapToGlobal(QPoint(0, _btn.height() + 2)))
+
+            avatar_pick_btn.clicked.connect(_open_slot_avatar_popup)
+
+            def _on_slot_persona_picked(_i=0):
                 if getattr(self, '_loading_voice_cast_ui', False):
                     return
-                pid_sel = str(_pcb.currentData() or '')
-                p_all = load_voice_personas(self.config_path)
-                p_info = p_all.get(pid_sel)
-                if not p_info:
-                    return
-                prov_sel = str(_provcb.currentData() or '').strip().lower()
-                prov_given = get_provider_given_name(prov_sel, config_path=self.config_path) if (prov_sel and prov_sel != 'auto') else ''
-                _placeholders = {'', 'maya', 'liam', 'chloe', 'ethan', 'elena', 'jack', 'marcus', 'seat 1', 'seat 2', 'seat 3', 'seat 4'}
-                self._loading_voice_cast_ui = True
-                try:
-                    cur_sp = _sed.text().strip()
-                    if prov_given:
-                        _sed.setText(prov_given)
-                    elif cur_sp.lower() in _placeholders:
-                        _sed.setText(str(p_info.get('speaker_name') or cur_sp))
-                    oai_hint = str((p_info.get('voice_hints') or {}).get('openai') or '')
-                    if oai_hint:
-                        vi = _vcb.findData(oai_hint)
-                        if vi >= 0:
-                            _vcb.setCurrentIndex(vi)
-                    shi = _shcb.findData(str(p_info.get('avatar_shape') or 'neural_core'))
-                    if shi >= 0:
-                        _shcb.setCurrentIndex(shi)
-                    pli = _palcb.findData(str(p_info.get('avatar_palette') or 'tulsa_cyan'))
-                    if pli >= 0:
-                        _palcb.setCurrentIndex(pli)
-                finally:
-                    self._loading_voice_cast_ui = False
+                _persist_active_voice_squad_from_ui()
                 self._schedule_autosave()
 
             persona_cb.currentIndexChanged.connect(_on_slot_persona_picked)
 
-            def _sync_slot_enabled(_i=0, _idx=idx, _pcb=prov_cb, _wlist=(model_ed, voice_cb, persona_cb, speaker_ed, shape_cb, pal_cb)):
+            def _sync_slot_enabled(_i=0, _idx=idx, _pcb=prov_cb, _wlist=(model_ed, voice_cb, persona_cb, speaker_ed, avatar_pick_btn, shape_cb, pal_cb)):
                 is_on = (_idx == 0) or bool(str(_pcb.currentData() or '').strip())
                 for w_item in _wlist:
                     w_item.setEnabled(is_on)
@@ -7398,17 +7475,30 @@ class ManageAIsDialog(QDialog):
                     return
                 prov_sel = str(_provcb.currentData() or '').strip().lower()
                 if not prov_sel or prov_sel == 'auto':
+                    _persist_active_voice_squad_from_ui()
                     self._schedule_autosave()
                     return
                 attr = get_provider_attribution(prov_sel, config_path=self.config_path)
+                _fallback_voices = ('coral', 'ash', 'onyx', 'sage')
                 self._loading_voice_cast_ui = True
                 try:
-                    if attr.get('given_name'):
-                        _sed.setText(str(attr['given_name']))
-                    if attr.get('voice_name'):
-                        vi = _vcb.findData(str(attr['voice_name']))
-                        if vi >= 0:
-                            _vcb.setCurrentIndex(vi)
+                    gn = str(attr.get('given_name') or '').strip()
+                    _sed.setText(gn or provider_display_name(prov_sel, config_path=self.config_path).split('(')[0].strip())
+                    picked_v = str(attr.get('voice_name') or _fallback_voices[_idx % 4]).strip()
+                    # Ensure different seats don't accidentally get the exact same voice when building a squad
+                    used_voices = {
+                        str(self._voice_cast_slot_widgets[j]['voice'].currentData() or '')
+                        for j in range(len(self._voice_cast_slot_widgets))
+                        if j != _idx and str(self._voice_cast_slot_widgets[j]['provider'].currentData() or '').strip()
+                    }
+                    if picked_v in used_voices:
+                        for alt_v in ('coral', 'ash', 'onyx', 'sage', 'ballad', 'nova', 'verse'):
+                            if alt_v not in used_voices:
+                                picked_v = alt_v
+                                break
+                    vi = _vcb.findData(picked_v)
+                    if vi >= 0:
+                        _vcb.setCurrentIndex(vi)
                     if attr.get('avatar_shape'):
                         si = _shcb.findData(str(attr['avatar_shape']))
                         if si >= 0:
@@ -7417,15 +7507,20 @@ class ManageAIsDialog(QDialog):
                         pi = _palcb.findData(str(attr['avatar_palette']))
                         if pi >= 0:
                             _palcb.setCurrentIndex(pi)
-                    if attr.get('conversational_mode'):
-                        mi = _pcb.findData(str(attr['conversational_mode']))
-                        if mi >= 0:
-                            _pcb.setCurrentIndex(mi)
+                    # Always default newly selected squad seats to clean Natural Self unless user explicitly picks a stance
+                    def_i = _pcb.findData('default')
+                    if def_i >= 0:
+                        _pcb.setCurrentIndex(def_i)
                 finally:
                     self._loading_voice_cast_ui = False
+                _persist_active_voice_squad_from_ui()
                 self._schedule_autosave()
 
             prov_cb.currentIndexChanged.connect(_on_slot_provider_picked)
+            voice_cb.currentIndexChanged.connect(lambda _i=0: (_persist_active_voice_squad_from_ui() if not getattr(self, '_loading_voice_cast_ui', False) else None))
+            shape_cb.currentIndexChanged.connect(lambda _i=0: (_persist_active_voice_squad_from_ui() if not getattr(self, '_loading_voice_cast_ui', False) else None))
+            speaker_ed.editingFinished.connect(lambda: (_persist_active_voice_squad_from_ui() if not getattr(self, '_loading_voice_cast_ui', False) else None))
+            model_ed.editingFinished.connect(lambda: (_persist_active_voice_squad_from_ui() if not getattr(self, '_loading_voice_cast_ui', False) else None))
             _sync_slot_enabled()
 
             self._voice_cast_slot_widgets.append({
@@ -7439,116 +7534,246 @@ class ManageAIsDialog(QDialog):
             })
             sq_cont_lay.addWidget(slot_box)
 
-        def _insert_selected_profile_into_squad_seat():
-            prof_id = str(self.squad_insert_profile_combo.currentData() or 'single_standard_gemini')
-            seat_idx = int(self.squad_insert_seat_combo.currentData() or 0)
-            p_obj = self._voice_profiles_data.get(prof_id) or {}
-            if not (0 <= seat_idx < len(self._voice_cast_slot_widgets)):
-                return
-            sw = self._voice_cast_slot_widgets[seat_idx]
-            prov_target = str(p_obj.get('provider') or '').strip().lower()
-            if not prov_target or prov_target == 'auto':
-                default_seat_provs = ('openai', 'gemini', 'deepseek', 'qwen')
-                prov_target = default_seat_provs[seat_idx % len(default_seat_provs)]
-            p_i = sw['provider'].findData(prov_target)
-            if p_i >= 0:
-                sw['provider'].setCurrentIndex(p_i)
-            from palace_config import resolve_model_for_thinking_range
-            m_id, _tk, _sh = resolve_model_for_thinking_range(
-                prov_target,
-                min_tick=int(p_obj.get('min_thinking_tick', 3)),
-                max_tick=int(p_obj.get('max_thinking_tick', 4)),
-                lock_single_model=bool(p_obj.get('lock_single_model', False)),
-            )
-            sw['model'].setText(m_id)
-            self._schedule_autosave()
+        self.voice_squad_save_status = QLabel('✓ Squads appear in the main Speech (▾) menu and 3D Voice Stage top bar.')
+        self.voice_squad_save_status.setStyleSheet('font-size: 11px; color: #8b949e;')
+        sq_cont_lay.addWidget(self.voice_squad_save_status)
+        qc_lay.addWidget(self.voice_squad_controls_container)
 
-        insert_prof_btn.clicked.connect(_insert_selected_profile_into_squad_seat)
+        def _squad_roster_short(slots_list: list[dict]) -> str:
+            names: list[str] = []
+            for sl in (slots_list or [])[:4]:
+                p = str(sl.get('provider') or '').strip().lower()
+                if not p or p in {'none', 'off', 'blank'}:
+                    continue
+                if p == 'xai':
+                    names.append('Grok')
+                elif p == 'openai':
+                    names.append('OpenAI')
+                elif p == 'gemini':
+                    names.append('Gemini')
+                elif p == 'anthropic':
+                    names.append('Claude')
+                elif p == 'auto':
+                    names.append('Auto')
+                else:
+                    names.append(p.title())
+            return ' + '.join(names)
 
-        # Mode Menu Preset Manager row
-        preset_row = QHBoxLayout()
-        preset_row.setSpacing(6)
-        self.voice_preset_manage_combo = QComboBox()
-        self.voice_preset_manage_combo.setMinimumWidth(0)
-        self.voice_preset_manage_combo.setMaximumWidth(340)
-        self.voice_preset_manage_combo.setToolTip('Multi-Agent Voice Squads (includes OpenRouter Multi-AI Demo Squad by default)')
-        save_preset_btn = QPushButton('+ Save Squad…')
-        save_preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        save_preset_btn.setToolTip('Save the current 2–4 AI Squad lineup as a named Multi-Agent Voice Squad')
-        del_preset_btn = QPushButton('🗑 Remove')
-        del_preset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        del_preset_btn.setToolTip('Remove selected custom Multi-Agent Voice Squad (built-in Demo Squad remains available)')
-
-        def _refresh_voice_preset_combo():
-            cur_d = str(self.voice_preset_manage_combo.currentData() or '')
+        def _refresh_voice_preset_combo(select_slug: str | None = None):
+            self._voice_squads_data = load_voice_squads(self.config_path)
+            target_d = select_slug or str(self.voice_preset_manage_combo.currentData() or self._active_edit_voice_squad_id or '')
+            if target_d not in self._voice_squads_data:
+                target_d = next(iter(self._voice_squads_data), 'grok_openai_gemini')
             self.voice_preset_manage_combo.blockSignals(True)
             self.voice_preset_manage_combo.clear()
-            self.voice_preset_manage_combo.addItem(
-                '👥 OpenRouter Multi-AI Demo Squad (3 AIs: OpenAI + Gemini + DeepSeek) [Default Demo]',
-                'openrouter_demo',
-            )
-            presets = load_voice_settings(self.config_path).get('voice_mode_presets') or {}
-            for k_p, v_p in presets.items():
-                if not bool(v_p.get('multi_ai_voice_enabled', False)) and k_p.startswith('solo_'):
-                    continue
-                tag = '' if v_p.get('is_builtin') else ' [Custom]'
-                self.voice_preset_manage_combo.addItem(f"👥 {v_p.get('label', k_p)}{tag}", k_p)
-            idx_p = self.voice_preset_manage_combo.findData(cur_d)
+            for k_sq, v_sq in self._voice_squads_data.items():
+                lbl_sq = str(v_sq.get('label') or k_sq).strip()
+                roster_txt = _squad_roster_short(list(v_sq.get('slots') or []))
+                disp_item = f'👥 {lbl_sq}  [{roster_txt}]' if (roster_txt and roster_txt.lower() not in lbl_sq.lower()) else f'👥 {lbl_sq}'
+                self.voice_preset_manage_combo.addItem(disp_item, k_sq)
+            idx_p = self.voice_preset_manage_combo.findData(target_d)
             if idx_p >= 0:
                 self.voice_preset_manage_combo.setCurrentIndex(idx_p)
             self.voice_preset_manage_combo.blockSignals(False)
+            del_preset_btn.setEnabled(len(self._voice_squads_data) > 1)
 
-        def _save_cast_as_mode_preset():
-            lbl, ok = QInputDialog.getText(
-                self,
-                'Save Multi-Agent Voice Squad',
-                'Squad name for Multi-Agent Voice Squads dropdown:',
-                text='My Custom Voice Squad',
-            )
-            if not ok or not lbl.strip():
+        def _load_voice_squad_into_ui(slug: str):
+            sq_obj = (self._voice_squads_data or {}).get(slug)
+            if not isinstance(sq_obj, dict):
                 return
-            clean_lbl = lbl.strip()
-            slug = re.sub(r'[^a-zA-Z0-9_-]+', '_', clean_lbl.lower()).strip('_') or 'custom_squad'
+            self._active_edit_voice_squad_id = slug
+            self._loading_voice_cast_ui = True
+            try:
+                self.voice_squad_name_edit.setText(str(sq_obj.get('label') or slug))
+                vol_v = max(2, min(4, int(sq_obj.get('max_volleys', 3) or 3)))
+                vi = self.multi_ai_volleys_combo.findData(vol_v)
+                if vi >= 0:
+                    self.multi_ai_volleys_combo.setCurrentIndex(vi)
+                slots_sq = list(sq_obj.get('slots') or [])
+                for idx_s, sw in enumerate(self._voice_cast_slot_widgets[:4]):
+                    sd = slots_sq[idx_s] if idx_s < len(slots_sq) else {}
+                    sp = str(sd.get('provider') or ('' if idx_s > 0 else 'xai')).strip().lower()
+                    pi = sw['provider'].findData(sp)
+                    if pi >= 0:
+                        sw['provider'].setCurrentIndex(pi)
+                    vi_s = sw['voice'].findData(str(sd.get('voice_name') or ('coral', 'ash', 'onyx', 'sage')[idx_s]))
+                    if vi_s >= 0:
+                        sw['voice'].setCurrentIndex(vi_s)
+                    raw_st = str(sd.get('persona_id') or 'default').strip()
+                    st_key = raw_st if raw_st in SQUAD_FUNCTIONAL_STANCES else 'default'
+                    pe_i = sw['persona'].findData(st_key)
+                    if pe_i >= 0:
+                        sw['persona'].setCurrentIndex(pe_i)
+                    sw['model'].setText(str(sd.get('model') or ''))
+                    sw['speaker'].setText(str(sd.get('speaker_name') or ''))
+                    sh_i = sw['shape'].findData(str(sd.get('avatar_shape') or 'neural_core'))
+                    if sh_i >= 0:
+                        sw['shape'].setCurrentIndex(sh_i)
+                    pl_i = sw['palette'].findData(str(sd.get('avatar_palette') or 'tulsa_cyan'))
+                    if pl_i >= 0:
+                        sw['palette'].setCurrentIndex(pl_i)
+                    is_on = (idx_s == 0) or bool(sp)
+                    for k_w in ('model', 'voice', 'persona', 'speaker', 'shape', 'palette'):
+                        sw[k_w].setEnabled(is_on)
+            finally:
+                self._loading_voice_cast_ui = False
+
+        def _persist_active_voice_squad_from_ui(explicit_slug: str | None = None) -> str:
+            if getattr(self, '_loading_voice_cast_ui', False):
+                return self._active_edit_voice_squad_id
+            cur_slug = explicit_slug or str(self.voice_preset_manage_combo.currentData() or self._active_edit_voice_squad_id or 'custom_voice_squad').strip()
             slots_now = _collect_voice_slots_payload()
-            save_voice_mode_preset(
-                slug,
+            active_provs = [s for s in slots_now if str(s.get('provider') or '').strip()]
+            if len(active_provs) < 2 and len(slots_now) >= 2:
+                # Ensure a Voice Squad always has at least 2 active seats
+                slots_now[1]['provider'] = 'openai' if str(slots_now[0].get('provider') or '') != 'openai' else 'gemini'
+            clean_lbl = self.voice_squad_name_edit.text().strip()
+            if not clean_lbl:
+                clean_lbl = _squad_roster_short(slots_now) or 'Custom Voice Squad'
+                self.voice_squad_name_edit.setText(clean_lbl)
+            squads_all = dict(load_voice_squads(self.config_path))
+            prev_entry = dict(squads_all.get(cur_slug) or {})
+            prev_entry.update({
+                'id': cur_slug,
+                'label': clean_lbl,
+                'description': f"Multi-AI Voice Squad ({_squad_roster_short(slots_now)})",
+                'slots': slots_now,
+                'members': [
+                    {
+                        'slot': i + 1,
+                        'profile_id': 'single_standard_gpt',
+                        'provider': str(s.get('provider') or ''),
+                        'persona_id': str(s.get('persona_id') or 'default'),
+                    }
+                    for i, s in enumerate(slots_now)
+                    if str(s.get('provider') or '').strip()
+                ],
+                'max_volleys': int(self.multi_ai_volleys_combo.currentData() or 3),
+                'memory_depth': str(prev_entry.get('memory_depth') or 'moderate'),
+                'memory_palace_access': True,
+                'user_profile_access': True,
+            })
+            squads_all[cur_slug] = prev_entry
+            self._voice_squads_data = save_voice_squads(squads_all, config_path=self.config_path)
+            self._active_edit_voice_squad_id = cur_slug
+            _refresh_voice_preset_combo(select_slug=cur_slug)
+            parent_w = self.parent()
+            if parent_w is not None and hasattr(parent_w, '_rebuild_audio_menu'):
+                parent_w._rebuild_audio_menu()
+            return cur_slug
+
+        self._persist_active_voice_squad_from_ui = _persist_active_voice_squad_from_ui
+
+        def _on_voice_squad_combo_selected(_idx: int = 0):
+            if getattr(self, '_loading_voice_cast_ui', False):
+                return
+            chosen_slug = str(self.voice_preset_manage_combo.currentData() or '').strip()
+            if not chosen_slug:
+                return
+            _load_voice_squad_into_ui(chosen_slug)
+            save_voice_settings(
                 {
-                    'label': clean_lbl,
-                    'multi_ai_voice_enabled': True,
-                    'active_voice_persona': str(slots_now[0].get('persona_id') or 'normal_female'),
-                    'max_volleys': int(self.multi_ai_volleys_combo.currentData() or 3),
-                    'slots': slots_now,
+                    'active_voice_squad': chosen_slug,
+                    'voice_cast_slots': _collect_voice_slots_payload(),
                 },
                 config_path=self.config_path,
             )
-            _refresh_voice_preset_combo()
-            idx_n = self.voice_preset_manage_combo.findData(slug)
-            if idx_n >= 0:
-                self.voice_preset_manage_combo.setCurrentIndex(idx_n)
+            self._schedule_autosave()
+
+        def _create_new_voice_squad():
+            if not self.multi_ai_voice_check.isChecked():
+                self.multi_ai_voice_check.setChecked(True)
+            existing = load_voice_squads(self.config_path)
+            base_slug = 'custom_voice_squad'
+            n_i = 1
+            while f'{base_slug}_{n_i}' in existing:
+                n_i += 1
+            new_slug = f'{base_slug}_{n_i}'
+            default_trio = [dict(s) for s in DEFAULT_VOICE_SQUADS['grok_openai_gemini']['slots']]
+            for idx_t, s_t in enumerate(default_trio):
+                p_t = str(s_t.get('provider') or '').strip().lower()
+                if p_t:
+                    gn_t = get_provider_given_name(p_t, config_path=self.config_path)
+                    if gn_t:
+                        s_t['speaker_name'] = gn_t
+            new_lbl = f'Grok + OpenAI + Gemini #{n_i}' if n_i > 1 else 'Grok + OpenAI + Gemini'
+            existing[new_slug] = {
+                'id': new_slug,
+                'label': new_lbl,
+                'description': 'Custom 3-AI Voice Squad (Grok + OpenAI + Gemini)',
+                'slots': default_trio,
+                'max_volleys': 3,
+                'memory_depth': 'moderate',
+            }
+            self._voice_squads_data = save_voice_squads(existing, config_path=self.config_path)
+            _refresh_voice_preset_combo(select_slug=new_slug)
+            _load_voice_squad_into_ui(new_slug)
+            self.voice_squad_name_edit.setFocus()
+            self.voice_squad_name_edit.selectAll()
+            self.voice_squad_save_status.setStyleSheet('font-size: 11px; color: #22c55e; font-weight: 600;')
+            self.voice_squad_save_status.setText(f'✓ Created "{new_lbl}" — type any name above and customize your seats.')
+            self._schedule_autosave()
+
+        def _save_voice_squad_clicked():
+            if not self.multi_ai_voice_check.isChecked():
+                self.multi_ai_voice_check.setChecked(True)
+            saved_slug = _persist_active_voice_squad_from_ui()
+            save_voice_settings(
+                {
+                    'active_voice_squad': saved_slug,
+                    'multi_ai_voice_enabled': True,
+                    'multi_ai_max_volleys': int(self.multi_ai_volleys_combo.currentData() or 3),
+                    'voice_cast_slots': _collect_voice_slots_payload(),
+                },
+                config_path=self.config_path,
+            )
+            lbl_now = self.voice_squad_name_edit.text().strip() or saved_slug
+            self.voice_squad_save_status.setStyleSheet('font-size: 11px; color: #22c55e; font-weight: 600;')
+            self.voice_squad_save_status.setText(f'✓ Saved "{lbl_now}" — ready in Speech (▾) menu and Voice Stage!')
+            self._set_apply_dirty_state(False, f'✓ Voice Squad "{lbl_now}" saved')
+
+        def _start_squad_voice_chat_now():
+            if not self.multi_ai_voice_check.isChecked():
+                self.multi_ai_voice_check.setChecked(True)
+            saved_slug = _persist_active_voice_squad_from_ui()
+            _save_current_voice_fields()
+            parent_w = self.parent()
+            self.accept()
+            if parent_w is not None and hasattr(parent_w, '_activate_voice_squad'):
+                parent_w._activate_voice_squad(saved_slug, auto_start_live_voice=True)
+                if hasattr(parent_w, '_maybe_open_voice_avatar_for_live_voice'):
+                    parent_w._maybe_open_voice_avatar_for_live_voice()
 
         def _delete_custom_voice_preset():
             pid_del = str(self.voice_preset_manage_combo.currentData() or '').strip()
-            if not pid_del or pid_del in DEFAULT_VOICE_MODE_PRESETS or pid_del == 'openrouter_demo':
+            if not pid_del:
                 return
-            delete_voice_mode_preset(pid_del, config_path=self.config_path)
-            _refresh_voice_preset_combo()
+            remaining = delete_voice_squad(pid_del, config_path=self.config_path)
+            self._voice_squads_data = remaining
+            nxt_slug = next(iter(remaining), 'grok_openai_gemini')
+            _refresh_voice_preset_combo(select_slug=nxt_slug)
+            _load_voice_squad_into_ui(nxt_slug)
+            self.voice_squad_save_status.setStyleSheet('font-size: 11px; color: #eab308;')
+            self.voice_squad_save_status.setText(f'🗑 Removed squad — switched to "{remaining[nxt_slug].get("label", nxt_slug)}".')
+            self._schedule_autosave()
 
-        _refresh_voice_preset_combo()
-        save_preset_btn.clicked.connect(_save_cast_as_mode_preset)
+        _refresh_voice_preset_combo(select_slug=init_sq_id)
+        _load_voice_squad_into_ui(init_sq_id)
+        self.voice_preset_manage_combo.currentIndexChanged.connect(_on_voice_squad_combo_selected)
+        self.voice_squad_name_edit.editingFinished.connect(lambda: (_persist_active_voice_squad_from_ui(), self._schedule_autosave()))
+        new_squad_btn.clicked.connect(_create_new_voice_squad)
+        save_preset_btn.clicked.connect(_save_voice_squad_clicked)
+        start_squad_now_btn.clicked.connect(_start_squad_voice_chat_now)
         del_preset_btn.clicked.connect(_delete_custom_voice_preset)
-        preset_row.addWidget(QLabel('Saved Squads:'))
-        preset_row.addWidget(self.voice_preset_manage_combo, 1)
-        preset_row.addWidget(save_preset_btn)
-        preset_row.addWidget(del_preset_btn)
-        sq_cont_lay.addLayout(preset_row)
-        qc_lay.addWidget(self.voice_squad_controls_container)
 
         def _sync_multi_agent_squad_gate(enabled: bool):
             en = bool(enabled)
             self.voice_squad_controls_container.setEnabled(en)
             self.multi_ai_volleys_combo.setEnabled(en)
+            if hasattr(self, 'multi_ai_free_flow_check'):
+                self.multi_ai_free_flow_check.setEnabled(en)
             if hasattr(self, 'open_voice_squads_tab_btn'):
-                self.open_voice_squads_tab_btn.setEnabled(en)
+                self.open_voice_squads_tab_btn.setEnabled(True)
             if hasattr(self, 'main_multi_ai_voice_check') and self.main_multi_ai_voice_check.isChecked() != en:
                 self.main_multi_ai_voice_check.blockSignals(True)
                 self.main_multi_ai_voice_check.setChecked(en)
@@ -7694,18 +7919,6 @@ class ManageAIsDialog(QDialog):
                 if pi >= 0:
                     self.persona_editor_combo.setCurrentIndex(pi)
                 self.persona_editor_combo.blockSignals(False)
-
-                for sw in getattr(self, '_voice_cast_slot_widgets', []):
-                    cb = sw['persona']
-                    prev_slot_p = str(cb.currentData() or '')
-                    cb.blockSignals(True)
-                    cb.clear()
-                    for pid_p, p_obj in all_p.items():
-                        cb.addItem(str(p_obj.get('label') or pid_p), pid_p)
-                    si = cb.findData(prev_slot_p)
-                    if si >= 0:
-                        cb.setCurrentIndex(si)
-                    cb.blockSignals(False)
             finally:
                 self._loading_persona_editor = False
 
@@ -9808,34 +10021,24 @@ class ManageAIsDialog(QDialog):
         right_lay.addWidget(self.squad_use_palace_check)
         right_lay.addWidget(self.squad_use_profile_check)
 
-        # Role / Persona attached directly to Single-AI Profiles + compact Voice "Customize" toggle
+        # Voice Mode overrides attached to Single-AI Profiles (Natural Self by default; 1-on-1 Persona Override off by default with warning)
         self.squad_role_section = QWidget(right_card)
         role_sec_lay = QVBoxLayout(self.squad_role_section)
         role_sec_lay.setContentsMargins(0, 4, 0, 4)
         role_sec_lay.setSpacing(6)
-        role_form = QFormLayout()
-        role_form.setContentsMargins(0, 0, 0, 0)
-        self.squad_persona_combo = QComboBox()
-        self.squad_persona_combo.setToolTip('Optional Role / Persona attached to this Single-AI Profile (applies to Text and carries into Voice by default)')
-        try:
-            from voice_service import load_voice_personas
-            _all_personas_p = load_voice_personas(self.config_path)
-        except Exception:
-            _all_personas_p = {'default': {'label': 'Default — Balanced, Direct & Natural'}}
-        for _pid, _pmeta in _all_personas_p.items():
-            self.squad_persona_combo.addItem(str(_pmeta.get('label') or _pid), _pid)
-        role_form.addRow('Role / Persona:', self.squad_persona_combo)
-        role_sec_lay.addLayout(role_form)
+        self.squad_persona_combo = QComboBox(self.squad_role_section)
+        self.squad_persona_combo.addItem('Natural Self (Default)', 'default')
+        self.squad_persona_combo.hide()
 
         vc_toggle_row = QHBoxLayout()
         vc_toggle_row.setContentsMargins(0, 2, 0, 0)
         vc_toggle_row.setSpacing(8)
-        self.squad_voice_custom_check = QCheckBox('Customize')
+        self.squad_voice_custom_check = QCheckBox('Customize Voice Mode Settings')
         self.squad_voice_custom_check.setToolTip(
-            'Customize a separate profile for Voice Mode only (thinking range, memory depth, persona/role & voice)'
+            'Customize Voice Mode settings for this Single-AI Profile (thinking range, memory depth, speaking voice, and optional 1-on-1 persona override)'
         )
         vc_toggle_row.addWidget(self.squad_voice_custom_check, 0)
-        vc_hint = QLabel('Voice Mode override (collapsed unless customized)')
+        vc_hint = QLabel('Defaults to Natural Self (collapsed unless customized)')
         vc_hint.setObjectName('muted')
         vc_hint.setStyleSheet('font-size: 11px; color: #8b949e;')
         vc_toggle_row.addWidget(vc_hint, 1)
@@ -9854,16 +10057,57 @@ class ManageAIsDialog(QDialog):
         vcp_lay.addWidget(self.squad_voice_memory_slider)
         vcp_form = QFormLayout()
         vcp_form.setContentsMargins(0, 0, 0, 0)
-        self.squad_voice_persona_combo = QComboBox()
-        self.squad_voice_persona_combo.setToolTip('Voice-only Persona / Identity & Role (overrides Text role only when speaking)')
-        for _pid, _pmeta in _all_personas_p.items():
-            self.squad_voice_persona_combo.addItem(str(_pmeta.get('label') or _pid), _pid)
-        vcp_form.addRow('Voice Persona / Role:', self.squad_voice_persona_combo)
         self.squad_voice_tts_edit = QLineEdit()
-        self.squad_voice_tts_edit.setPlaceholderText('Auto / Default (e.g. Aoede, Kore, Puck, ash, coral)')
+        self.squad_voice_tts_edit.setPlaceholderText('Auto / Default (e.g. Ara, Rex, ash, coral, Puck)')
         self.squad_voice_tts_edit.setToolTip('Optional specific TTS speaking voice for this profile when in Voice Mode')
         vcp_form.addRow('Voice / TTS Speaker:', self.squad_voice_tts_edit)
         vcp_lay.addLayout(vcp_form)
+
+        # Optional 1-on-1 Persona / Roleplay Override (STRICTLY OFF BY DEFAULT + HONEST SPEED / CLASH WARNING)
+        self.squad_voice_roleplay_check = QCheckBox('Enable Custom Persona / Roleplay Override (1-on-1 Voice Only — Off by Default)')
+        self.squad_voice_roleplay_check.setChecked(False)
+        self.squad_voice_roleplay_check.setToolTip(
+            'Leave unticked (Recommended) so the AI speaks naturally as itself with lowest delay.\n'
+            'Tick only if you want a specialized 1-on-1 conversational stance or custom persona.'
+        )
+        vcp_lay.addWidget(self.squad_voice_roleplay_check)
+
+        self.squad_voice_roleplay_warn_lbl = QLabel(
+            '⚠ <b>Note:</b> Custom roleplay/persona prompts can increase response delay, add theatrical filler, '
+            'and reduce technical directness. Automatically bypassed in Multi-AI Voice Squads to prevent clash.'
+        )
+        self.squad_voice_roleplay_warn_lbl.setWordWrap(True)
+        self.squad_voice_roleplay_warn_lbl.setTextFormat(Qt.TextFormat.RichText)
+        self.squad_voice_roleplay_warn_lbl.setStyleSheet(
+            'background: rgba(234, 179, 8, 0.10); color: #fde047; border: 1px solid rgba(234, 179, 8, 0.35); '
+            'border-radius: 6px; padding: 6px 8px; font-size: 11px;'
+        )
+        vcp_lay.addWidget(self.squad_voice_roleplay_warn_lbl)
+
+        self.squad_voice_persona_row = QWidget(self.squad_voice_custom_panel)
+        vp_row_lay = QFormLayout(self.squad_voice_persona_row)
+        vp_row_lay.setContentsMargins(0, 0, 0, 0)
+        self.squad_voice_persona_combo = QComboBox()
+        self.squad_voice_persona_combo.setToolTip('Choose a grounded 1-on-1 conversational stance or user-saved custom persona')
+        try:
+            from voice_service import PRACTICAL_SOLO_PERSONA_IDS as _PRAC_IDS, load_voice_personas as _lvp_solo
+            _all_personas_p = _lvp_solo(self.config_path)
+        except Exception:
+            _PRAC_IDS = ('candid', 'debate_partner', 'socratic_tutor', 'executive_brief')
+            _all_personas_p = {}
+        for _pid in _PRAC_IDS:
+            if _pid in _all_personas_p:
+                self.squad_voice_persona_combo.addItem(str(_all_personas_p[_pid].get('label') or _pid), _pid)
+        # Preserve any user-created custom personas without exposing built-in GF/BF presets
+        for _pid, _pmeta in _all_personas_p.items():
+            if _pid in _PRAC_IDS or _pid in {'default', 'normal_female', 'normal_male', 'relationship_gf', 'relationship_bf'}:
+                continue
+            if not bool(_pmeta.get('is_builtin', False)):
+                self.squad_voice_persona_combo.addItem(f"{_pmeta.get('label') or _pid} [Custom]", _pid)
+        vp_row_lay.addRow('1-on-1 Persona Option:', self.squad_voice_persona_combo)
+        self.squad_voice_persona_row.hide()
+        vcp_lay.addWidget(self.squad_voice_persona_row)
+
         self.squad_voice_custom_panel.hide()
         role_sec_lay.addWidget(self.squad_voice_custom_panel)
         right_lay.addWidget(self.squad_role_section)
@@ -10097,7 +10341,12 @@ class ManageAIsDialog(QDialog):
                 'voice_max_thinking_tick': v_lo if v_locked else v_hi,
                 'voice_lock_single_model': v_locked,
                 'voice_memory_depth': str(self.squad_voice_memory_slider.current_slug() or 'moderate'),
-                'voice_persona_id': str(self.squad_voice_persona_combo.currentData() or 'default'),
+                'voice_roleplay_enabled': bool(self.squad_voice_roleplay_check.isChecked()) if (kind == 'single' and v_custom_on) else False,
+                'voice_persona_id': (
+                    str(self.squad_voice_persona_combo.currentData() or 'default')
+                    if (kind == 'single' and v_custom_on and self.squad_voice_roleplay_check.isChecked())
+                    else 'default'
+                ),
                 'voice_tts_voice': self.squad_voice_tts_edit.text().strip(),
             }
             self._squads_data[key] = saved_entry
@@ -10271,7 +10520,10 @@ class ManageAIsDialog(QDialog):
                 self.squad_voice_thinking_slider.set_values(v_lo, v_hi, bool(sq.get('voice_lock_single_model', False)))
                 v_md = str(sq.get('voice_memory_depth') or ('moderate' if depth == 'standard' else depth)).strip().lower()
                 self.squad_voice_memory_slider.set_slug(v_md if v_md in {'short', 'moderate', 'deep', 'unlimited'} else 'moderate')
-                vp_idx = self.squad_voice_persona_combo.findData(str(sq.get('voice_persona_id') or sq.get('persona_id') or 'default'))
+                v_rp_on = bool(sq.get('voice_roleplay_enabled', False)) and vc_on
+                self.squad_voice_roleplay_check.setChecked(v_rp_on)
+                self.squad_voice_persona_row.setVisible(v_rp_on)
+                vp_idx = self.squad_voice_persona_combo.findData(str(sq.get('voice_persona_id') or 'candid'))
                 self.squad_voice_persona_combo.setCurrentIndex(vp_idx if vp_idx >= 0 else 0)
                 self.squad_voice_tts_edit.setText(str(sq.get('voice_tts_voice') or ''))
                 inc = set(sq.get('providers') or [])
@@ -10535,8 +10787,15 @@ class ManageAIsDialog(QDialog):
         self.squad_persona_combo.currentIndexChanged.connect(_persist_profile_change)
         def _on_voice_custom_toggled(checked: bool):
             self.squad_voice_custom_panel.setVisible(bool(checked))
+            if not checked and hasattr(self, 'squad_voice_roleplay_check'):
+                self.squad_voice_roleplay_check.setChecked(False)
+                self.squad_voice_persona_row.hide()
+            _persist_profile_change()
+        def _on_voice_roleplay_toggled(checked: bool):
+            self.squad_voice_persona_row.setVisible(bool(checked))
             _persist_profile_change()
         self.squad_voice_custom_check.toggled.connect(_on_voice_custom_toggled)
+        self.squad_voice_roleplay_check.toggled.connect(_on_voice_roleplay_toggled)
         self.squad_voice_thinking_slider.range_changed.connect(_persist_profile_change)
         self.squad_voice_memory_slider.depth_changed.connect(_persist_profile_change)
         self.squad_voice_persona_combo.currentIndexChanged.connect(_persist_profile_change)
@@ -13256,6 +13515,8 @@ class ManageAIsDialog(QDialog):
                 )
             if hasattr(self, '_flush_active_persona_save') and callable(self._flush_active_persona_save):
                 self._flush_active_persona_save()
+            if hasattr(self, '_persist_active_voice_squad_from_ui') and callable(self._persist_active_voice_squad_from_ui):
+                self._persist_active_voice_squad_from_ui()
             if hasattr(self, '_collect_voice_payload'):
                 from voice_service import save_voice_settings
                 save_voice_settings(self._collect_voice_payload(), config_path=self.config_path)
@@ -16249,21 +16510,90 @@ class PalaceWindow(QMainWindow):
         input_act.triggered.connect(_toggle_voice_input)
         menu.addAction(input_act)
 
-        multi_act = QAction('👥 Multi-Voice Group Chat (Experimental)', menu)
-        multi_act.setCheckable(True)
-        multi_act.setChecked(multi_voice_active)
-        multi_act.setToolTip(
-            'Start the active voice squad and open the Voice Control Screen.'
-        )
-        multi_act.triggered.connect(_toggle_multi_voice)
-        menu.addAction(multi_act)
-
-        # Keep the four modes mutually exclusive while allowing the active
+        # Keep the solo/input modes mutually exclusive while allowing the active
         # mode to be clicked again to stop voice and microphone capture.
         mode_group = QActionGroup(grok_act)
         mode_group.setExclusionPolicy(QActionGroup.ExclusionPolicy.ExclusiveOptional)
-        for mode_act in (grok_act, two_way_act, input_act, multi_act):
+        for mode_act in (grok_act, two_way_act, input_act):
             mode_group.addAction(mode_act)
+
+        _prov_short_map = {
+            'xai': 'Grok',
+            'grok': 'Grok',
+            'openai': 'OpenAI',
+            'gemini': 'Gemini',
+            'deepseek': 'DeepSeek',
+            'anthropic': 'Claude',
+            'claude': 'Claude',
+            'mistral': 'Mistral',
+            'qwen': 'Qwen',
+            'groq': 'Groq',
+            'cerebras': 'Cerebras',
+            'cohere': 'Cohere',
+            'ollama': 'Ollama',
+            'openrouter': 'OpenRouter',
+        }
+        squad_menu_title = '✓ 👥 Multi-AI Voice Squads ▸' if multi_voice_active else '👥 Multi-AI Voice Squads ▸'
+        squad_menu = menu.addMenu(squad_menu_title)
+        squad_menu.setToolTipsVisible(True)
+        if multi_voice_active:
+            stop_sq_act = QAction('⏹ Stop Multi-AI Voice Chat', squad_menu)
+            stop_sq_act.triggered.connect(_toggle_multi_voice)
+            squad_menu.addAction(stop_sq_act)
+            squad_menu.addSeparator()
+        for sq_id, sq_meta in v_squads.items():
+            raw_sq_lbl = str(sq_meta.get('label') or sq_id).strip()
+            sq_provs = [
+                _prov_short_map.get(str(s.get('provider') or '').strip().lower(), str(s.get('provider') or '').strip().title())
+                for s in (sq_meta.get('slots') or [])
+                if str(s.get('provider') or '').strip()
+            ]
+            # Clean legacy dated demo titles whose slots no longer match their hardcoded bracket suffix
+            if sq_id == 'openrouter_demo' and ('GPT-6.2' in raw_sq_lbl or 'Multi-AI Voice Demo' in raw_sq_lbl) and sq_provs:
+                raw_sq_lbl = f"{' + '.join(sq_provs)} Trio"
+            sq_lbl = raw_sq_lbl.replace('&', '&&')
+            has_provs_in_title = ('(' in raw_sq_lbl) or any(p.lower() in raw_sq_lbl.lower() for p in sq_provs)
+            roster_tag = f"  ({' + '.join(sq_provs)})" if (sq_provs and not has_provs_in_title) else ''
+            sq_act = QAction(f'{sq_lbl}{roster_tag}', squad_menu)
+            sq_act.setCheckable(True)
+            sq_act.setChecked(multi_voice_active and (sq_id == cur_v_squad))
+            sq_act.setToolTip(str(sq_meta.get('description') or f'Start Multi-AI Voice Chat with {raw_sq_lbl}'))
+            sq_act.triggered.connect(
+                lambda _c=False, sid=sq_id: (
+                    self._activate_voice_squad(sid, auto_start_live_voice=True),
+                    self._maybe_open_voice_avatar_for_live_voice(),
+                )
+            )
+            squad_menu.addAction(sq_act)
+        squad_menu.addSeparator()
+        free_flow_now = bool(v_cfg.get('multi_ai_free_flow', False))
+        ff_act = QAction('🔄 Free-Flow AI Discussion (AIs Reply to Each Other)', squad_menu)
+        ff_act.setCheckable(True)
+        ff_act.setChecked(free_flow_now)
+        ff_act.setToolTip(
+            'Let the AIs naturally answer each other’s questions and keep conversing across rounds without waiting for you to initiate every turn.\n'
+            'Speak anytime to jump in (auto-pauses after 3 rounds).'
+        )
+        ff_act.triggered.connect(
+            lambda checked=False: (
+                save_voice_settings({'multi_ai_free_flow': bool(checked)}, config_path=self.config_path),
+                setattr(self, '_free_flow_auto_rounds', 0),
+                self._apply_voice_avatar_settings(),
+                self.show_notice(
+                    '🔄 Free-Flow AI Discussion ON — AIs can now converse directly with each other (speak anytime to jump in).'
+                    if checked
+                    else '🔄 Free-Flow AI Discussion OFF — 1 volley per human turn.'
+                ),
+            )
+        )
+        squad_menu.addAction(ff_act)
+
+        manage_sq_act = QAction('＋ New / Edit Voice Squads…', squad_menu)
+        manage_sq_act.setToolTip('Create, name, and customize Multi-AI Voice Squads (e.g. Grok + OpenAI + Gemini)')
+        manage_sq_act.triggered.connect(
+            lambda checked=False: self.open_manage_ais('Voice Cast & Multi-AI')
+        )
+        squad_menu.addAction(manage_sq_act)
 
         menu.addSeparator()
         delivery_menu = menu.addMenu('Voice Input Delivery ▸')
@@ -18427,10 +18757,26 @@ class PalaceWindow(QMainWindow):
         if getattr(self, '_talk_only_mode', False):
             if cur_pill_ss != clean_pill_ss:
                 self.ai_pill_button.setStyleSheet(clean_pill_ss)
-            self.ai_pill_button.setText('🎙️ Talk ▾')
-            self.ai_pill_button.setToolTip(
-                'Talk Mode Only active — 1 fast voice AI, zero council/tools/delegation (click to switch modes)'
-            )
+            try:
+                from voice_service import load_voice_settings as _lvs_pill
+                _vc_p = _lvs_pill(self.config_path)
+                _is_multi_p = bool(_vc_p.get('multi_ai_voice_enabled', False))
+            except Exception:
+                _vc_p = {}
+                _is_multi_p = False
+            if _is_multi_p and self.current_squad_label:
+                _short_sq = str(self.current_squad_label).split('(')[0].strip()
+                if len(_short_sq) > 26:
+                    _short_sq = _short_sq[:24] + '…'
+                self.ai_pill_button.setText(f'{_short_sq} ▾')
+                self.ai_pill_button.setToolTip(
+                    f'Multi-AI Voice Squad active ({self.current_squad_label}) — click to switch Voice Squads or modes'
+                )
+            else:
+                self.ai_pill_button.setText('🎙️ Talk ▾')
+                self.ai_pill_button.setToolTip(
+                    'Talk Mode active — click to switch Voice Profiles, Voice Squads, or return to Text Mode'
+                )
             return
         active_names = [n for n, en in self.provider_states.items() if en is True]
         active_count = len(active_names)
@@ -18632,6 +18978,11 @@ class PalaceWindow(QMainWindow):
                     dsq_badge = 'ALL'
             if dsq_id.lower() in existing_sq_ids or dsq_label.lower() in existing_sq_labels:
                 continue
+            # Skip redundant [2-AI] / [3-AI] / [ALL] dynamic presets when shown_squads already has a matching squad count
+            if dsq_badge == 'ALL' and any(bool(sv.get('use_all_configured', False)) or sk == 'squad_all_configured' for sk, sv in shown_squads):
+                continue
+            if dsq_badge in {'2-AI', '3-AI'} and any(len(list(sv.get('providers') or [])) == len(dsq_provs) for _sk, sv in shown_squads):
+                continue
             dsq_title = f'[{dsq_badge}] {dsq_label}' if dsq_badge and f'[{dsq_badge}]' not in dsq_label.upper() else dsq_label
             dsq_menu_txt = _esc_amp(f'[{dsq_badge}]  {dsq_label}' if dsq_badge and f'[{dsq_badge}]' not in dsq_label.upper() else dsq_label)
             dsq_models = dict(dsq.get('models') or {})
@@ -18708,9 +19059,8 @@ class PalaceWindow(QMainWindow):
                 solo_tier_presets = []
             if solo_tier_presets:
                 solo_prov_disp = provider_display_name(active_solo_prov, config_path=self.config_path)
-                tier_sub_hdr = QAction(_esc_amp(f'  {solo_prov_disp} — Solo Preset Tiers'), menu)
-                tier_sub_hdr.setEnabled(False)
-                menu.addAction(tier_sub_hdr)
+                tier_sub_menu = menu.addMenu(_esc_amp(f'⚡  {solo_prov_disp} — Solo Preset Tiers'))
+                tier_sub_menu.setToolTipsVisible(True)
                 cur_solo_tier = str(getattr(self, '_active_solo_tier_key', 'flagship') or 'flagship').strip().lower()
                 for sp in solo_tier_presets:
                     if not isinstance(sp, dict):
@@ -18731,14 +19081,14 @@ class PalaceWindow(QMainWindow):
                     model_tag = f'  ({model_summary})' if model_summary else ''
                     is_active_tier = (not cur_squad_norm) and (cur_solo_tier == sp_tier.lower())
                     prefix_mark = '✓ ' if is_active_tier else '    '
-                    sp_act = QAction(sw_icon, _esc_amp(f'{prefix_mark}{sp_label}{badge_tag}{model_tag}'), menu)
+                    sp_act = QAction(sw_icon, _esc_amp(f'{prefix_mark}{sp_label}{badge_tag}{model_tag}'), tier_sub_menu)
                     if sp_desc:
                         sp_act.setToolTip(f'{solo_prov_disp} · {sp_label}{badge_tag}: {sp_desc}')
                     sp_act.triggered.connect(
                         lambda _checked=False, p=active_solo_prov, tk=sp_tier, dg=sp_dg, mo=sp_model:
                         self._select_single_provider(p, tier_key=tk, dual_gear_mode=dg, model_override=mo)
                     )
-                    menu.addAction(sp_act)
+                    tier_sub_menu.addAction(sp_act)
                 menu.addSeparator()
 
         for name in all_names:
@@ -18812,7 +19162,8 @@ class PalaceWindow(QMainWindow):
             mem_d = str(eff_v.get('memory_depth') or 'moderate').strip().lower()
             provs_sq = list(sq_prof.get('providers') or [])
             prov = str(provs_sq[0] if provs_sq else (prof.get('provider') or 'auto')).strip().lower() or 'auto'
-            pers_id = str(eff_v.get('persona_id') or 'default').strip() or 'default'
+            rp_on = bool(eff_v.get('voice_roleplay_enabled', False))
+            pers_id = (str(eff_v.get('persona_id') or 'default').strip() or 'default') if rp_on else 'default'
             custom_tts_voice = str(eff_v.get('tts_voice') or '').strip()
             mem_palace_ok = bool(sq_prof.get('use_memory_palace', True))
             user_prof_ok = bool(sq_prof.get('use_user_profile', True))
@@ -18824,7 +19175,8 @@ class PalaceWindow(QMainWindow):
                 max_t = min_t
             mem_d = str(prof.get('memory_depth') or 'moderate').strip().lower()
             prov = str(prof.get('provider') or 'auto').strip().lower() or 'auto'
-            pers_id = str(prof.get('persona_id') or 'default').strip() or 'default'
+            rp_on = bool(prof.get('voice_roleplay_enabled', False))
+            pers_id = (str(prof.get('persona_id') or 'default').strip() or 'default') if rp_on else 'default'
             custom_tts_voice = str(prof.get('voice_name') or '').strip()
             mem_palace_ok = bool(prof.get('memory_palace_access', True))
             user_prof_ok = bool(prof.get('user_profile_access', True))
@@ -18855,6 +19207,7 @@ class PalaceWindow(QMainWindow):
             'voice_model_override': '',
             'auto_model_tiering': (not lock_m and min_t < max_t),
             'active_voice_persona': pers_id,
+            'voice_roleplay_enabled': rp_on,
             'voice_cast_slots': slots,
         }
         if custom_tts_voice:
@@ -18885,8 +19238,15 @@ class PalaceWindow(QMainWindow):
         squads = load_voice_squads(self.config_path)
         sq = squads.get(squad_id)
         if not isinstance(sq, dict):
-            self._activate_talk_only_mode(auto_start_live_voice=auto_start_live_voice)
-            return
+            sq = next(iter(squads.values()), None)
+            if not isinstance(sq, dict):
+                self._activate_talk_only_mode(auto_start_live_voice=auto_start_live_voice)
+                return
+            squad_id = str(sq.get('id') or squad_id)
+        # If a single-AI Grok Realtime WebSocket session is running, tear it down so LiveAudioSession + Multi-AI Quorum takes over cleanly.
+        cur_sess = getattr(self, '_active_voice_session', None)
+        if cur_sess is not None and getattr(cur_sess, 'is_direct_realtime', False):
+            self.stop_all_voice_modes(exit_talk_only=False)
         self._temp_voice_agent_override = ''
         if getattr(self, '_voice_companion', None) is not None:
             self._voice_companion.temp_provider_override = ''
@@ -18894,6 +19254,8 @@ class PalaceWindow(QMainWindow):
         updates: dict[str, Any] = {
             'active_voice_squad': squad_id,
             'multi_ai_voice_enabled': True,
+            'voice_roleplay_enabled': False,
+            'grok_direct_voice_mode': False,
             'multi_ai_max_volleys': max(2, min(4, int(sq.get('max_volleys', 3) or 3))),
             'voice_memory_depth': str(sq.get('memory_depth') or 'moderate').strip().lower(),
             'voice_memory_palace_access': bool(sq.get('memory_palace_access', True)),
@@ -18904,6 +19266,7 @@ class PalaceWindow(QMainWindow):
         self.current_squad_label = f'👥 {sq.get("label", squad_id)}'
         self._refresh_voice_bar_pills()
         self._apply_voice_avatar_settings()
+        self._rebuild_audio_menu()
         self._activate_talk_only_mode(auto_start_live_voice=auto_start_live_voice)
         self.show_notice(f'👥 Multi-Agent Voice Squad active: {sq.get("label", squad_id)}')
 
@@ -18915,6 +19278,12 @@ class PalaceWindow(QMainWindow):
         clean_p = (provider_slug or '').strip().lower()
         if not clean_p:
             return
+        try:
+            from voice_service import load_voice_settings as _lvs_fly, save_voice_settings as _svs_fly
+            if bool(_lvs_fly(self.config_path).get('multi_ai_voice_enabled', False)):
+                _svs_fly({'multi_ai_voice_enabled': False}, config_path=self.config_path)
+        except Exception:
+            pass
         if clean_p == 'auto':
             self._temp_voice_agent_override = ''
             if getattr(self, '_voice_companion', None) is not None:
@@ -19001,30 +19370,52 @@ class PalaceWindow(QMainWindow):
             menu.exec(QCursor.pos())
 
     def _show_stage_fast_agent_menu(self, anchor_widget: QWidget | None = None):
-        from palace_config import resolve_model_for_thinking_range
+        from palace_config import VOICE_MEMORY_DEPTH_STOPS, load_voice_profiles, load_voice_squads, resolve_model_for_thinking_range
         from voice_service import load_voice_settings
 
         v_cfg = load_voice_settings(self.config_path)
+        v_squads = load_voice_squads(self.config_path) or {}
+        v_profiles = load_voice_profiles(self.config_path) or {}
+        multi_on = bool(v_cfg.get('multi_ai_voice_enabled', False))
+        cur_squad = str(v_cfg.get('active_voice_squad') or 'grok_openai_gemini')
+        cur_prof = str(v_cfg.get('active_voice_profile') or 'single_standard_gemini')
         min_t = max(1, min(6, int(v_cfg.get('voice_min_thinking_tick', 3) or 3)))
         max_t = max(min_t, min(6, int(v_cfg.get('voice_max_thinking_tick', max(min_t, 4)) or max(min_t, 4))))
         lock_m = bool(v_cfg.get('voice_lock_single_model', False))
         cur_p, _cur_m, _pill = self._active_brain_and_model_summary()
         temp_ov = str(getattr(self, '_temp_voice_agent_override', '') or '').strip().lower()
+        live_on = bool(getattr(self, '_talk_only_mode', False) or (hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked()))
 
         parent_w = anchor_widget.window() if isinstance(anchor_widget, QWidget) else self
         menu = QMenu(parent_w)
         menu.setToolTipsVisible(True)
         menu.setStyleSheet(
             'QMenu { background: #141824; color: #f0f6fc; border: 1.5px solid #818cf8; padding: 6px; border-radius: 9px; } '
-            'QMenu::item { padding: 7px 14px; border-radius: 5px; font-size: 12.5px; } '
+            'QMenu::item { padding: 6px 14px; border-radius: 5px; font-size: 12.5px; } '
             'QMenu::item:selected { background: #1e293b; color: #a5b4fc; }'
         )
-        hdr = menu.addAction('⚡ Fast On-the-Fly AI Switch (Keeps Memory && Voice Settings)')
-        hdr.setEnabled(False)
+
+        sq_hdr = menu.addAction('👥 Multi-AI Voice Squads (2–4 AIs Together)')
+        sq_hdr.setEnabled(False)
+        for sid, smeta in v_squads.items():
+            slbl = str(smeta.get('label') or sid).replace('&', '&&')
+            s_act = QAction(f'👥  {slbl}', menu)
+            s_act.setCheckable(True)
+            s_act.setChecked(multi_on and (sid == cur_squad))
+            s_act.setToolTip(str(smeta.get('description') or ''))
+            s_act.triggered.connect(lambda _c=False, s_id=sid: self._activate_voice_squad(s_id, auto_start_live_voice=live_on))
+            menu.addAction(s_act)
+
+        edit_sq_act = QAction('＋ New / Edit Voice Squads…', menu)
+        edit_sq_act.triggered.connect(lambda: self.open_manage_ais('Voice Cast & Multi-AI'))
+        menu.addAction(edit_sq_act)
+
         menu.addSeparator()
+        hdr = menu.addAction('⚡ Single AI — Fast Switch')
+        hdr.setEnabled(False)
 
         cred = CredentialStore()
-        candidate_provs = ('gemini', 'openai', 'qwen', 'deepseek', 'mistral', 'groq', 'cohere', 'cerebras', 'xai')
+        candidate_provs = ('xai', 'openai', 'gemini', 'deepseek', 'qwen', 'mistral', 'groq', 'cohere', 'cerebras')
         for pk in candidate_provs:
             has_k = False
             try:
@@ -19035,26 +19426,37 @@ class PalaceWindow(QMainWindow):
             _m_min, _t1, s_min = resolve_model_for_thinking_range(pk, min_t, min_t, lock_single_model=True)
             _m_max, _t2, s_max = resolve_model_for_thinking_range(pk, max_t, max_t, lock_single_model=True)
             range_lbl = s_min if (lock_m or min_t == max_t or s_min == s_max) else f'{s_min} → {s_max}'
-            key_tag = '' if has_k else '  (add key in Settings)'
+            key_tag = '' if has_k else '  (needs key)'
             act = QAction(f'{provider_icon(pk)}  {dn}   ·   {range_lbl}{key_tag}', menu)
             act.setCheckable(True)
-            act.setChecked(pk == cur_p)
-            act.setToolTip(
-                f'Switch immediately to {dn} ({range_lbl}) for this chat session without changing your Profile\'s '
-                f'Memory Depth or Min–Max Thinking settings (non-sticky).'
-            )
+            act.setChecked((not multi_on) and (pk == cur_p))
+            act.setToolTip(f'Switch immediately to solo {dn} ({range_lbl})')
             act.triggered.connect(lambda _c=False, p_slug=pk: self._set_on_the_fly_voice_agent(p_slug))
             menu.addAction(act)
 
-        if temp_ov:
+        if v_profiles:
+            prof_sub = menu.addMenu('🎙️ Single-AI Saved Profiles ▸')
+            prof_sub.setToolTipsVisible(True)
+            prof_sub.setStyleSheet(menu.styleSheet())
+            depth_labels = {s['slug']: s.get('short_label', s['slug'].title()) for s in VOICE_MEMORY_DEPTH_STOPS}
+            for pid, pmeta in v_profiles.items():
+                plbl = str(pmeta.get('label') or pid).replace('&', '&&')
+                d_slug = str(pmeta.get('memory_depth') or 'moderate')
+                d_short = depth_labels.get(d_slug, d_slug.title())
+                p_act = QAction(f'{plbl}  [{d_short}]', prof_sub)
+                p_act.setCheckable(True)
+                p_act.setChecked((not multi_on) and (pid == cur_prof))
+                p_act.triggered.connect(lambda _c=False, p_id=pid: self._activate_voice_profile(p_id, auto_start_live_voice=live_on))
+                prof_sub.addAction(p_act)
+
+        if temp_ov and not multi_on:
             menu.addSeparator()
             rst_act = QAction('↺ Return to Saved Profile Default Agent', menu)
             rst_act.triggered.connect(lambda: self._set_on_the_fly_voice_agent('auto'))
             menu.addAction(rst_act)
 
         menu.addSeparator()
-        cog_act = QAction('⚙ Change Min–Max Thinking Slider or Save in Settings…', menu)
-        cog_act.setToolTip('Open Settings → Voice & Audio to adjust the Min–Max Thinking Slider or save changes permanently')
+        cog_act = QAction('⚙ Voice & Squad Settings…', menu)
         cog_act.triggered.connect(lambda: self.open_manage_ais('Voice & Audio'))
         menu.addAction(cog_act)
 
@@ -25118,18 +25520,35 @@ class PalaceWindow(QMainWindow):
             except Exception:
                 pass
 
+        self._avatar_speaking_lock = False
+        self._voice_listen_handoff_active = False
         self._voice_session_gen = int(getattr(self, '_voice_session_gen', 0)) + 1
+        self._free_flow_auto_rounds = 0
         if hasattr(self, '_pending_quorum_beats'):
             self._pending_quorum_beats.clear()
         self._barge_badge_until = time.monotonic() + 0.9
-        if hasattr(self, 'voice_level_badge'):
-            self.voice_level_badge.setText('⚡ Interrupted — listening…')
-            self.voice_level_badge.setStyleSheet(
-                'font-family: Consolas, monospace; font-size: 11px; font-weight: 700; color: #eab308; '
-                'background: #29230f; border: 1px solid #eab308; border-radius: 6px; padding: 3px 7px;'
-            )
-            self.voice_level_badge.show()
-        self.show_notice('⚡ Speech interrupted — listening…')
+
+        def _apply_barge_ui():
+            if hasattr(self, '_free_flow_timer') and self._free_flow_timer is not None:
+                self._free_flow_timer.stop()
+            if hasattr(self, 'voice_level_badge'):
+                self.voice_level_badge.setText('⚡ Interrupted — listening…')
+                self.voice_level_badge.setStyleSheet(
+                    'font-family: Consolas, monospace; font-size: 11px; font-weight: 700; color: #eab308; '
+                    'background: #29230f; border: 1px solid #eab308; border-radius: 6px; padding: 3px 7px;'
+                )
+                self.voice_level_badge.show()
+            self.show_notice('⚡ Speech interrupted — listening…')
+
+        app_inst = QApplication.instance()
+        if (
+            app_inst is not None
+            and QThread.currentThread() != app_inst.thread()
+            and hasattr(self, '_ui_call_signal')
+        ):
+            self._ui_call_signal.emit(_apply_barge_ui)
+        else:
+            _apply_barge_ui()
 
     def _active_brain_and_model_summary(self) -> tuple[str, str, str]:
         """Return `(provider_slug, concrete_model_id, formatted_pill_text)` for the active Voice or Chat AI."""
@@ -25151,6 +25570,22 @@ class PalaceWindow(QMainWindow):
         if active_v_sess is not None and getattr(active_v_sess, 'active', False) and getattr(active_v_sess, 'is_direct_realtime', False):
             return 'xai', 'grok-voice-3.0', '𝕏 Grok · Voice 3.0 Realtime ▾'
         if talk_only or live_on:
+            from palace_config import _coerce_safe_bool as _sb_bm, load_voice_squads as _lvs_bm
+            if _sb_bm(v_cfg.get('multi_ai_voice_enabled', False), False):
+                sq_map = _lvs_bm(self.config_path) or {}
+                sq_id = str(v_cfg.get('active_voice_squad') or next(iter(sq_map), 'grok_openai_gemini'))
+                sq_meta = sq_map.get(sq_id) or {}
+                sq_provs = [
+                    ('Grok' if str(s.get('provider') or '') == 'xai' else ('OpenAI' if str(s.get('provider') or '') == 'openai' else str(s.get('provider') or '').title()))
+                    for s in (sq_meta.get('slots') or v_cfg.get('voice_cast_slots') or [])
+                    if str(s.get('provider') or '').strip()
+                ]
+                shown_p = str(getattr(self, '_last_voice_brain_provider', '') or '').strip().lower()
+                eff_p = shown_p if (shown_p and shown_p not in {'local', 'fallback', 'injected'}) else (
+                    str((sq_meta.get('slots') or [{}])[0].get('provider') or 'xai').strip().lower() or 'xai'
+                )
+                roster_short = ' + '.join(sq_provs[:4]) if sq_provs else str(sq_meta.get('label') or 'Voice Squad').split('(')[0].strip()
+                return eff_p, 'multi_squad', f'👥 Squad: {roster_short} ▾'
             temp_ov = str(getattr(self, '_temp_voice_agent_override', '') or '').strip().lower()
             shown_p = str(getattr(self, '_last_voice_brain_provider', '') or '').strip().lower()
             cfg_p = str(v_cfg.get('voice_llm_provider') or 'auto').strip().lower()
@@ -25261,36 +25696,45 @@ class PalaceWindow(QMainWindow):
                 )
             win_av = getattr(self, '_voice_avatar_window', None)
             if win_av is not None and hasattr(win_av, 'top_profile_pill_btn'):
-                # Left pill = single active AI model (+ given name if set)
-                _av_ai = model_pill_txt
-                actual_m = ''
-                if (
-                    str(getattr(self, '_last_voice_brain_provider', '') or '').strip().lower() == _sum_p
-                    and str(getattr(self, '_last_voice_brain_model_pill', '') or '') == model_pill_txt
-                ):
-                    # Pill text match invalidates the stored model after a manual AI/tier switch
-                    actual_m = str(getattr(self, '_last_voice_brain_model', '') or '').strip()
-                if actual_m:
-                    actual_short = format_short_model_version(_sum_p, actual_m)
-                    _av_auto = ' (Auto)' if ('→' in model_pill_txt or bool(v_cfg.get('auto_model_tiering', False))) else ''
-                    _av_dn = provider_display_name(_sum_p, config_path=self.config_path).split('(')[0].strip()
-                    _av_ai = f'{provider_icon(_sum_p)} {_av_dn} · {actual_short}{_av_auto} ▾'
-                elif '→' in _av_ai and '·' in _av_ai:
-                    _p_left, _m_right = _av_ai.split('·', 1)
-                    # [ISOLATED_LEGACY_AUDIO_2026_12]
-                    # _m_single = _m_right.split('→')[-1].strip()
-                    _m_single = _m_right.split('→')[0].strip() + ' (Auto) ▾'
-                    _av_ai = f'{_p_left.strip()} · {_m_single}'
-                _av_gn = ''
-                try:
-                    _av_gn = str(get_provider_attribution(_sum_p, config_path=self.config_path).get('given_name') or '').strip()
-                except Exception:
+                if bool(v_cfg.get('multi_ai_voice_enabled', False)):
+                    from palace_config import load_voice_squads as _lvs_sq_pill
+                    _sq_all = _lvs_sq_pill(self.config_path) or {}
+                    _sq_id = str(v_cfg.get('active_voice_squad') or 'grok_openai_gemini')
+                    _sq_m = _sq_all.get(_sq_id) or {}
+                    _sq_short = str(_sq_m.get('label') or _sq_id).split('(')[0].strip()
+                    if len(_sq_short) > 26:
+                        _sq_short = _sq_short[:24] + '…'
+                    win_av.top_profile_pill_btn.setText(f'👥 {_sq_short} ▾')
+                    win_av.top_profile_pill_btn.setToolTip('Active Multi-AI Voice Squad — click to switch Voice Squads or jump to Single-AI Voice.')
+                else:
+                    # Left pill = single active AI model (+ given name if set)
+                    _av_ai = model_pill_txt
+                    actual_m = ''
+                    if (
+                        str(getattr(self, '_last_voice_brain_provider', '') or '').strip().lower() == _sum_p
+                        and str(getattr(self, '_last_voice_brain_model_pill', '') or '') == model_pill_txt
+                    ):
+                        # Pill text match invalidates the stored model after a manual AI/tier switch
+                        actual_m = str(getattr(self, '_last_voice_brain_model', '') or '').strip()
+                    if actual_m:
+                        actual_short = format_short_model_version(_sum_p, actual_m)
+                        _av_auto = ' (Auto)' if ('→' in model_pill_txt or bool(v_cfg.get('auto_model_tiering', False))) else ''
+                        _av_dn = provider_display_name(_sum_p, config_path=self.config_path).split('(')[0].strip()
+                        _av_ai = f'{provider_icon(_sum_p)} {_av_dn} · {actual_short}{_av_auto} ▾'
+                    elif '→' in _av_ai and '·' in _av_ai:
+                        _p_left, _m_right = _av_ai.split('·', 1)
+                        _m_single = _m_right.split('→')[0].strip() + ' (Auto) ▾'
+                        _av_ai = f'{_p_left.strip()} · {_m_single}'
                     _av_gn = ''
-                _av_no_icon = _av_ai.lstrip('𝕏✦⚡🧠🌐 ').strip()
-                _av_dup_gn = bool(_av_gn) and (_av_gn.lower() in _av_no_icon.split('·')[0].lower())
-                _av_lbl = f'{_av_gn} · {_av_ai}' if (_av_gn and not _av_dup_gn) else _av_ai
-                win_av.top_profile_pill_btn.setText(f'🧠 {_av_lbl}')
-                win_av.top_profile_pill_btn.setToolTip('Reasoning Agent (🧠): switch AI or edit its personality live.')
+                    try:
+                        _av_gn = str(get_provider_attribution(_sum_p, config_path=self.config_path).get('given_name') or '').strip()
+                    except Exception:
+                        _av_gn = ''
+                    _av_no_icon = _av_ai.lstrip('𝕏✦⚡🧠🌐 ').strip()
+                    _av_dup_gn = bool(_av_gn) and (_av_gn.lower() in _av_no_icon.split('·')[0].lower())
+                    _av_lbl = f'{_av_gn} · {_av_ai}' if (_av_gn and not _av_dup_gn) else _av_ai
+                    win_av.top_profile_pill_btn.setText(f'🧠 {_av_lbl}')
+                    win_av.top_profile_pill_btn.setToolTip('Voice AI / Squad Switcher — switch between Single AIs and Multi-AI Voice Squads live.')
                 win_av.top_profile_pill_btn.adjustSize()
 
         if hasattr(self, 'voice_tts_btn'):
@@ -25307,8 +25751,9 @@ class PalaceWindow(QMainWindow):
                         _sp_short = _sp_short[:12] + '…'
             except Exception:
                 _sp_short = ''
-            _engine_lbl = f'⚠ 🔊 Engine: {short} ▾' if tts_fell_back else f'🔊 Engine: {short} ▾'
-            _voice_lbl = f'🗣 Voice: {_sp_short or "Default"} ▾'
+            _is_multi_bar = bool(v_cfg.get('multi_ai_voice_enabled', False))
+            _engine_lbl = f'⚠ 🔊 {short} ▾' if tts_fell_back else f'🔊 {short} ▾'
+            _voice_lbl = '🗣 Per-Seat Voices ▾' if _is_multi_bar else f'🗣 {_sp_short or "Default"} ▾'
             self.voice_tts_btn.setToolTip('Speaking Voice (🔊): switch engine, speaker, speed, mood, or test voice live.')
             if tts_fell_back:
                 self.voice_tts_btn.setText(_engine_lbl)
@@ -25908,6 +26353,71 @@ class PalaceWindow(QMainWindow):
             'QMenu::item { padding: 6px 14px; border-radius: 5px; font-size: 12.5px; } '
             'QMenu::item:selected { background: #232938; }'
         )
+        from palace_config import _coerce_safe_bool as _sb_vc, load_voice_squads as _lvs_vc, save_voice_squads as _svs_vc
+        if _sb_vc(v_cfg.get('multi_ai_voice_enabled', False), False):
+            from voice_service import resolve_slot_tts_voice, speak_agent_response
+            hdr = menu.addAction(
+                f'🗣 Per-Seat {TTS_ENGINE_SHORT_LABELS.get(eff_eng, eff_eng.title())} Voices (2 clicks — or click any AI name on Stage)'
+            )
+            hdr.setEnabled(False)
+            menu.addSeparator()
+            slots_now = [dict(s) for s in (v_cfg.get('voice_cast_slots') or []) if isinstance(s, dict)]
+            _prov_short = {'xai': 'Grok', 'grok': 'Grok', 'openai': 'OpenAI', 'gemini': 'Gemini', 'deepseek': 'DeepSeek', 'anthropic': 'Claude', 'mistral': 'Mistral'}
+
+            def _save_slot_voice_pick(s_idx: int, picked_vid: str, sp_disp: str):
+                cur_vs = load_voice_settings(self.config_path)
+                sl_list = [dict(s) for s in (cur_vs.get('voice_cast_slots') or []) if isinstance(s, dict)]
+                if 0 <= s_idx < len(sl_list):
+                    sl_list[s_idx]['voice_name'] = picked_vid
+                    save_voice_settings({'voice_cast_slots': sl_list}, config_path=self.config_path)
+                    sq_id = str(cur_vs.get('active_voice_squad') or '').strip()
+                    sq_map = _lvs_vc(self.config_path)
+                    if sq_id and sq_id in sq_map:
+                        sq_map[sq_id]['slots'] = [dict(s) for s in sl_list]
+                        _svs_vc(sq_map, config_path=self.config_path)
+                self._refresh_voice_bar_pills()
+                self._apply_voice_avatar_settings()
+                self.show_notice(f'🗣 {sp_disp} voice set to {picked_vid}')
+                try:
+                    speak_agent_response(
+                        f"Hi, this is {sp_disp.split('(')[0].strip()}.",
+                        config_path=self.config_path,
+                        voice_override=picked_vid,
+                    )
+                except Exception:
+                    pass
+
+            for s_idx, sl in enumerate(slots_now[:4]):
+                sp_prov = str(sl.get('provider') or '').strip().lower()
+                if s_idx > 0 and (not sp_prov or sp_prov in {'none', 'off', 'blank'}):
+                    continue
+                sp_nm = str(sl.get('speaker_name') or f'Seat {s_idx + 1}').strip()
+                eng_nm = _prov_short.get(sp_prov, sp_prov.title()) if sp_prov else ''
+                sp_title = f'{sp_nm} ({eng_nm})' if (eng_nm and eng_nm.lower() not in sp_nm.lower()) else sp_nm
+                raw_v = str(sl.get('voice_name') or 'coral').strip()
+                eff_v = resolve_slot_tts_voice(eff_eng, raw_v, v_cfg) or raw_v
+                seat_sub = menu.addMenu(f'🗣 {sp_title} — {eff_v}')
+                for vid, display_lbl in eng_voices:
+                    va = QAction(display_lbl, seat_sub)
+                    va.setCheckable(True)
+                    va.setChecked(vid.lower() == eff_v.lower() or vid.lower() == raw_v.lower())
+                    va.triggered.connect(lambda _c=False, idx_v=s_idx, v_val=vid, st=sp_title: _save_slot_voice_pick(idx_v, v_val, st))
+                    seat_sub.addAction(va)
+            menu.addSeparator()
+            more_eng_act = QAction('🔊 Switch Speech Engine (More Male/Female Voices)…', menu)
+            more_eng_act.triggered.connect(lambda: self._show_voice_tts_menu(anchor_widget))
+            menu.addAction(more_eng_act)
+            target_w = anchor_widget if isinstance(anchor_widget, QWidget) else getattr(self, 'voice_character_btn', None)
+            if isinstance(target_w, QWidget):
+                pos = target_w.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 4))
+                if pos.y() < 40:
+                    pos = target_w.mapToGlobal(QPoint(0, target_w.height() + 4))
+            else:
+                from PySide6.QtGui import QCursor
+                pos = QCursor.pos()
+            menu.exec(pos)
+            return
+
         hdr = menu.addAction(
             f'🗣 {TTS_ENGINE_SHORT_LABELS.get(eff_eng, eff_eng.title())} Voices — updates automatically when Engine changes'
         )
@@ -26515,25 +27025,60 @@ class PalaceWindow(QMainWindow):
 
         def _on_stage_settings(updates: dict):
             try:
+                from palace_config import load_voice_squads, save_voice_squads
                 from voice_service import load_voice_settings, save_voice_settings
                 clean_upd = dict(updates or {})
-                if 'voice_avatar_shape' in clean_upd or 'voice_avatar_palette' in clean_upd:
-                    cur_v = load_voice_settings(self.config_path)
-                    slots = [dict(s) for s in (cur_v.get('voice_cast_slots') or []) if isinstance(s, dict)]
-                    if slots:
+                slot_av_upd = clean_upd.pop('slot_avatar_update', None)
+                apply_all_sh = bool(clean_upd.pop('apply_shape_all_slots', False))
+                apply_all_pl = bool(clean_upd.pop('apply_palette_all_slots', False))
+                cur_v = load_voice_settings(self.config_path)
+                slots = [dict(s) for s in (cur_v.get('voice_cast_slots') or []) if isinstance(s, dict)]
+                slots_dirty = False
+                if isinstance(slot_av_upd, dict) and slots:
+                    t_idx = int(slot_av_upd.get('slot_index', 0) or 0)
+                    if 0 <= t_idx < len(slots):
+                        if 'avatar_shape' in slot_av_upd:
+                            slots[t_idx]['avatar_shape'] = str(slot_av_upd['avatar_shape'])
+                            slots_dirty = True
+                        if 'avatar_palette' in slot_av_upd:
+                            slots[t_idx]['avatar_palette'] = str(slot_av_upd['avatar_palette'])
+                            slots_dirty = True
+                if ('voice_avatar_shape' in clean_upd or 'voice_avatar_palette' in clean_upd) and slots:
+                    targets = range(len(slots)) if (apply_all_sh or apply_all_pl) else (0,)
+                    for ti in targets:
                         if 'voice_avatar_shape' in clean_upd:
-                            slots[0]['avatar_shape'] = str(clean_upd['voice_avatar_shape'])
+                            slots[ti]['avatar_shape'] = str(clean_upd['voice_avatar_shape'])
+                            slots_dirty = True
                         if 'voice_avatar_palette' in clean_upd:
-                            slots[0]['avatar_palette'] = str(clean_upd['voice_avatar_palette'])
-                        clean_upd['voice_cast_slots'] = slots
-                save_voice_settings(clean_upd, config_path=self.config_path)
+                            slots[ti]['avatar_palette'] = str(clean_upd['voice_avatar_palette'])
+                            slots_dirty = True
+                if slots_dirty:
+                    clean_upd['voice_cast_slots'] = slots
+                    if bool(cur_v.get('multi_ai_voice_enabled', False)):
+                        act_sq_id = str(cur_v.get('active_voice_squad') or '').strip()
+                        sq_all = load_voice_squads(self.config_path)
+                        if act_sq_id and act_sq_id in sq_all:
+                            sq_all[act_sq_id]['slots'] = [dict(s) for s in slots]
+                            save_voice_squads(sq_all, config_path=self.config_path)
+                if clean_upd:
+                    save_voice_settings(clean_upd, config_path=self.config_path)
                 if (
                     'conversation_pace' in clean_upd
                     and getattr(self, '_active_voice_session', None) is not None
                     and hasattr(self._active_voice_session, 'set_conversation_pace')
                 ):
                     self._active_voice_session.set_conversation_pace(str(clean_upd['conversation_pace']))
+                if 'multi_ai_free_flow' in clean_upd:
+                    self._free_flow_auto_rounds = 0
+                    self.show_notice(
+                        '🔄 Free-Flow ON — AIs can keep conversing with each other (speak anytime to jump in).'
+                        if bool(clean_upd['multi_ai_free_flow'])
+                        else '🔄 Free-Flow OFF — 1 round per human turn.'
+                    )
+                    if not bool(clean_upd['multi_ai_free_flow']) and hasattr(self, '_free_flow_timer') and self._free_flow_timer is not None:
+                        self._free_flow_timer.stop()
                 self._apply_voice_avatar_settings()
+                self._rebuild_audio_menu()
             except Exception:
                 pass
 
@@ -26547,7 +27092,13 @@ class PalaceWindow(QMainWindow):
         win.mute_toggled.connect(_on_stage_mute)
         win.stop_speaking_requested.connect(self._stop_avatar_speech_only)
         win.end_talk_requested.connect(lambda: self.stop_all_voice_modes(notice='Talk Mode / Live Voice ended.'))
-        win.open_settings_requested.connect(lambda: self.open_manage_ais('Audio & Microphone'))
+        win.open_settings_requested.connect(
+            lambda: self.open_manage_ais(
+                'Voice Cast & Multi-AI'
+                if bool(load_voice_settings(self.config_path).get('multi_ai_voice_enabled', False))
+                else 'Audio & Microphone'
+            )
+        )
         win.return_to_chat_requested.connect(self._return_from_voice_avatar_to_chat)
         if hasattr(win, 'profile_menu_requested'):
             win.profile_menu_requested.connect(
@@ -26561,15 +27112,236 @@ class PalaceWindow(QMainWindow):
             win.voice_character_menu_requested.connect(
                 lambda w=win: self._show_voice_character_menu(getattr(w, 'top_voice_pill_btn', None))
             )
+        if hasattr(win, 'voice_menu_requested'):
+            win.voice_menu_requested.connect(
+                lambda s_idx, w=win: self._show_selected_slot_voice_menu(int(s_idx), getattr(w, 'dock_voice_btn', None))
+            )
+        if hasattr(win, 'slot_selected'):
+            win.slot_selected.connect(lambda s_idx: setattr(self, '_selected_voice_slot_index', int(s_idx)))
+        if hasattr(win, 'slot_quick_menu_requested'):
+            win.slot_quick_menu_requested.connect(
+                lambda s_idx, g_pos, w=win: self._show_stage_slot_quick_popup(int(s_idx), g_pos, w)
+            )
         self._voice_avatar_window = win
         return win
 
+    def _show_selected_slot_voice_menu(self, slot_index: int, anchor_widget=None) -> None:
+        """Flat 2-click voice picker for the selected AI seat across all ready TTS engines (~30+ voices) with instant spoken preview."""
+        from palace_config import load_voice_squads, save_voice_squads
+        from voice_service import (
+            TTS_ENGINES,
+            TTS_ENGINE_SHORT_LABELS,
+            is_tts_engine_ready,
+            list_voices_for_engine,
+            load_voice_settings,
+            parse_engine_voice_spec,
+            resolve_effective_tts_engine,
+            resolve_slot_tts_voice,
+            save_voice_settings,
+            speak_agent_response,
+        )
+        from credential_store import CredentialStore
+
+        v_cfg = load_voice_settings(self.config_path)
+        slots = [dict(s) for s in (v_cfg.get('voice_cast_slots') or []) if isinstance(s, dict)]
+        if not (0 <= slot_index < len(slots)):
+            slot_index = 0
+        if not slots:
+            return
+        sl = slots[slot_index]
+        sp_nm = str(sl.get('speaker_name') or f'Seat {slot_index + 1}').strip()
+        sp_prov = str(sl.get('provider') or '').strip().lower()
+        _p_map = {'xai': 'Grok', 'grok': 'Grok', 'openai': 'OpenAI', 'gemini': 'Gemini', 'deepseek': 'DeepSeek', 'anthropic': 'Claude', 'mistral': 'Mistral'}
+        eng_tag = _p_map.get(sp_prov, sp_prov.title()) if sp_prov else ''
+        sp_disp = f'{sp_nm} ({eng_tag})' if (eng_tag and eng_tag.lower() not in sp_nm.lower()) else sp_nm
+
+        raw_spec = str(sl.get('voice_name') or 'coral').strip()
+        spec_eng, spec_v = parse_engine_voice_spec(raw_spec)
+        global_eng = resolve_effective_tts_engine(str(v_cfg.get('tts_engine') or 'auto'))
+        eff_cur_eng = spec_eng or (global_eng if global_eng != 'auto' else 'openai')
+        eff_cur_v = resolve_slot_tts_voice(eff_cur_eng, spec_v, v_cfg) or spec_v
+
+        cred = CredentialStore()
+        ready_engines = [
+            (eid, TTS_ENGINE_SHORT_LABELS.get(eid, eid.title()))
+            for eid, _ in TTS_ENGINES
+            if eid != 'auto' and is_tts_engine_ready(eid, credential_store=cred)
+        ]
+
+        parent_w = getattr(self, '_voice_avatar_window', None) or self
+        menu = QMenu(parent_w if isinstance(parent_w, QWidget) else self)
+        menu.setToolTipsVisible(True)
+        menu.setStyleSheet(
+            'QMenu { background: #161922; color: #e6edf3; border: 1px solid #38e8ff; padding: 6px; border-radius: 9px; } '
+            'QMenu::item { padding: 6px 14px; border-radius: 5px; font-size: 12.5px; } '
+            'QMenu::item:selected { background: #232938; }'
+        )
+        hdr = menu.addAction(f'🗣 {sp_disp} — Current: {TTS_ENGINE_SHORT_LABELS.get(eff_cur_eng, eff_cur_eng)} · {eff_cur_v}')
+        hdr.setEnabled(False)
+        menu.addSeparator()
+
+        def _pick_engine_voice(picked_eng: str, picked_vid: str):
+            full_spec = f'{picked_eng}:{picked_vid}'
+            latest_v = load_voice_settings(self.config_path)
+            sl_list = [dict(s) for s in (latest_v.get('voice_cast_slots') or []) if isinstance(s, dict)]
+            if 0 <= slot_index < len(sl_list):
+                sl_list[slot_index]['voice_name'] = full_spec
+                save_voice_settings({'voice_cast_slots': sl_list}, config_path=self.config_path)
+                sq_id = str(latest_v.get('active_voice_squad') or '').strip()
+                sq_all = load_voice_squads(self.config_path)
+                if sq_id and sq_id in sq_all:
+                    sq_all[sq_id]['slots'] = [dict(s) for s in sl_list]
+                    save_voice_squads(sq_all, config_path=self.config_path)
+            self._refresh_voice_bar_pills()
+            self._apply_voice_avatar_settings()
+            e_short = TTS_ENGINE_SHORT_LABELS.get(picked_eng, picked_eng)
+            self.show_notice(f'🗣 {sp_disp} voice → {e_short} ({picked_vid})')
+            try:
+                speak_agent_response(
+                    f"Hi Brett, this is {sp_nm}.",
+                    config_path=self.config_path,
+                    voice_override=full_spec,
+                )
+            except Exception:
+                pass
+
+        # Show current engine's voices flat right at the top (2 clicks!), plus submenus for every other ready voice engine (~30+ voices total)
+        cur_voices = list_voices_for_engine(eff_cur_eng)
+        for vid, v_lbl in cur_voices:
+            va = QAction(v_lbl, menu)
+            va.setCheckable(True)
+            va.setChecked(vid.lower() == eff_cur_v.lower())
+            va.triggered.connect(lambda _c=False, pe=eff_cur_eng, pv=vid: _pick_engine_voice(pe, pv))
+            menu.addAction(va)
+
+        other_engines = [(eid, elbl) for eid, elbl in ready_engines if eid != eff_cur_eng]
+        if other_engines:
+            menu.addSeparator()
+            for eid, elbl in other_engines:
+                e_voices = list_voices_for_engine(eid)
+                if not e_voices:
+                    continue
+                sub = menu.addMenu(f'🔊 {elbl} ({len(e_voices)} voices)')
+                for vid, v_lbl in e_voices:
+                    va = QAction(v_lbl, sub)
+                    va.setCheckable(True)
+                    va.setChecked(spec_eng == eid and vid.lower() == eff_cur_v.lower())
+                    va.triggered.connect(lambda _c=False, pe=eid, pv=vid: _pick_engine_voice(pe, pv))
+                    sub.addAction(va)
+
+        if isinstance(anchor_widget, QWidget):
+            pos = anchor_widget.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 4))
+            if pos.y() < 40:
+                pos = anchor_widget.mapToGlobal(QPoint(0, anchor_widget.height() + 4))
+        else:
+            from PySide6.QtGui import QCursor
+            pos = QCursor.pos()
+        menu.exec(pos)
+
+    def _show_stage_slot_quick_popup(self, slot_index: int, global_pos: QPoint, stage_win=None) -> None:
+        """2-click popup when clicking any AI's name pill or orb on Stage: Voice listed flat + Avatar Shape + Color Glow!"""
+        from palace_config import load_voice_squads, save_voice_squads
+        from voice_service import (
+            TTS_ENGINE_SHORT_LABELS,
+            list_voices_for_engine,
+            load_voice_settings,
+            resolve_effective_tts_engine,
+            resolve_slot_tts_voice,
+            save_voice_settings,
+            speak_agent_response,
+        )
+        from voice_visualizer import AVATAR_PALETTES, AVATAR_SHAPES
+
+        v_cfg = load_voice_settings(self.config_path)
+        slots = [dict(s) for s in (v_cfg.get('voice_cast_slots') or []) if isinstance(s, dict)]
+        if not (0 <= slot_index < len(slots)):
+            return
+        sl = slots[slot_index]
+        cur_eng = resolve_effective_tts_engine(str(v_cfg.get('tts_engine') or 'auto'))
+        eff_eng = cur_eng if cur_eng != 'auto' else 'openai'
+        eng_voices = list_voices_for_engine(eff_eng)
+        sp_nm = str(sl.get('speaker_name') or f'Seat {slot_index + 1}').strip()
+        sp_prov = str(sl.get('provider') or '').strip().lower()
+        _p_map = {'xai': 'Grok', 'grok': 'Grok', 'openai': 'OpenAI', 'gemini': 'Gemini', 'deepseek': 'DeepSeek', 'anthropic': 'Claude', 'mistral': 'Mistral'}
+        eng_tag = _p_map.get(sp_prov, sp_prov.title()) if sp_prov else ''
+        sp_disp = f'{sp_nm} ({eng_tag})' if (eng_tag and eng_tag.lower() not in sp_nm.lower()) else sp_nm
+        raw_v = str(sl.get('voice_name') or 'coral').strip()
+        eff_v = resolve_slot_tts_voice(eff_eng, raw_v, v_cfg) or raw_v
+
+        parent_w = stage_win if isinstance(stage_win, QWidget) else self
+        menu = QMenu(parent_w)
+        menu.setStyleSheet(
+            'QMenu { background: #161922; color: #e6edf3; border: 1px solid #38e8ff; padding: 6px; border-radius: 9px; } '
+            'QMenu::item { padding: 6px 14px; border-radius: 5px; font-size: 12.5px; } '
+            'QMenu::item:selected { background: #232938; }'
+        )
+
+        def _persist_slot_change(field: str, val: str, preview_voice: bool = False):
+            latest_v = load_voice_settings(self.config_path)
+            sl_list = [dict(s) for s in (latest_v.get('voice_cast_slots') or []) if isinstance(s, dict)]
+            if 0 <= slot_index < len(sl_list):
+                sl_list[slot_index][field] = val
+                save_voice_settings({'voice_cast_slots': sl_list}, config_path=self.config_path)
+                sq_id = str(latest_v.get('active_voice_squad') or '').strip()
+                sq_all = load_voice_squads(self.config_path)
+                if sq_id and sq_id in sq_all:
+                    sq_all[sq_id]['slots'] = [dict(s) for s in sl_list]
+                    save_voice_squads(sq_all, config_path=self.config_path)
+            self._refresh_voice_bar_pills()
+            self._apply_voice_avatar_settings()
+            if preview_voice:
+                self.show_notice(f'🗣 {sp_disp} voice → {val}')
+                try:
+                    speak_agent_response(
+                        f"Hi, I'm {sp_nm}.",
+                        config_path=self.config_path,
+                        voice_override=val,
+                    )
+                except Exception:
+                    pass
+
+        hdr = menu.addAction(f'🗣 {sp_disp} — Speaking Voice ({TTS_ENGINE_SHORT_LABELS.get(eff_eng, eff_eng.title())})')
+        hdr.setEnabled(False)
+        for vid, v_lbl in eng_voices:
+            va = QAction(v_lbl, menu)
+            va.setCheckable(True)
+            va.setChecked(vid.lower() == eff_v.lower() or vid.lower() == raw_v.lower())
+            va.triggered.connect(lambda _c=False, v_val=vid: _persist_slot_change('voice_name', v_val, preview_voice=True))
+            menu.addAction(va)
+
+        menu.addSeparator()
+        cur_sh = str(sl.get('avatar_shape') or 'neural_core')
+        sh_sub = menu.addMenu('🎭 3D Avatar Shape')
+        for sid, slabel in AVATAR_SHAPES:
+            sa = QAction(slabel, sh_sub)
+            sa.setCheckable(True)
+            sa.setChecked(sid == cur_sh)
+            sa.triggered.connect(lambda _c=False, s_val=sid: _persist_slot_change('avatar_shape', s_val))
+            sh_sub.addAction(sa)
+
+        cur_pl = str(sl.get('avatar_palette') or 'tulsa_cyan')
+        pl_sub = menu.addMenu('🎨 Avatar Color Glow')
+        for pid, plabel in AVATAR_PALETTES:
+            pa = QAction(plabel, pl_sub)
+            pa.setCheckable(True)
+            pa.setChecked(pid == cur_pl)
+            pa.triggered.connect(lambda _c=False, p_val=pid: _persist_slot_change('avatar_palette', p_val))
+            pl_sub.addAction(pa)
+
+        menu.exec(global_pos)
+
     def _stop_avatar_speech_only(self):
+        self._free_flow_auto_rounds = 99
+        if hasattr(self, '_free_flow_timer') and self._free_flow_timer is not None:
+            self._free_flow_timer.stop()
+        if hasattr(self, '_pending_quorum_beats'):
+            self._pending_quorum_beats.clear()
         try:
             from voice_service import stop_speaking
             stop_speaking()
         except Exception:
             pass
+        self._avatar_speaking_lock = False
         self._sync_voice_avatar_status(state='listening')
 
     def _apply_voice_avatar_settings(self, *, reapply_windowed: bool = False):
@@ -26600,10 +27372,17 @@ class PalaceWindow(QMainWindow):
             from palace_config import _coerce_safe_bool as _sb_av
             multi_on = _sb_av(v_cfg.get('multi_ai_voice_enabled', False), False)
             if multi_on:
-                sq_id = str(v_cfg.get('active_voice_squad') or 'openrouter_demo')
+                sq_id = str(v_cfg.get('active_voice_squad') or 'grok_openai_gemini')
                 sq_meta = v_squads.get(sq_id) or {}
+                sq_provs = [
+                    ('Grok' if str(s.get('provider') or '') == 'xai' else ('OpenAI' if str(s.get('provider') or '') == 'openai' else str(s.get('provider') or '').title()))
+                    for s in (sq_meta.get('slots') or v_cfg.get('voice_cast_slots') or [])
+                    if str(s.get('provider') or '').strip()
+                ]
                 sq_short = str(sq_meta.get('label') or sq_id).split('(')[0].strip()
-                prof_pill = f'👥 Squad: {sq_short} ▾'
+                if 'Multi-AI Voice Demo' in sq_short and sq_provs:
+                    sq_short = ' + '.join(sq_provs)
+                prof_pill = f'👥 {sq_short} ▾'
             else:
                 pr_id = str(v_cfg.get('active_voice_profile') or 'single_standard_gemini')
                 pr_meta = v_profiles.get(pr_id) or {}
@@ -26636,8 +27415,11 @@ class PalaceWindow(QMainWindow):
                 show_activity=bool(v_cfg.get('voice_avatar_show_activity', True)),
                 cartoon_config=v_cfg.get('cartoon_avatar_config'),
                 conversation_pace=str(v_cfg.get('conversation_pace') or 'natural'),
-                model_pill_text=f'🔊 Speech: {_av_tts_short} ▾',
-                profile_pill_text=f'🧠 {_av_ai_disp}',
+                multi_ai_active=bool(multi_on),
+                multi_ai_free_flow=bool(v_cfg.get('multi_ai_free_flow', False)),
+                model_pill_text=f'🔊 {_av_tts_short} ▾',
+                profile_pill_text=(prof_pill if multi_on else f'🧠 {_av_ai_disp}'),
+                voice_pill_text=('🗣 Per-Seat ▾' if multi_on else None),
             )
             raw_slots = list(v_cfg.get('voice_cast_slots') or [])
             cast_avatars: list[dict[str, Any]] = []
@@ -26688,10 +27470,26 @@ class PalaceWindow(QMainWindow):
                     if not multi_on
                     else str(sl.get('avatar_palette') or v_cfg.get('voice_avatar_palette') or 'tulsa_cyan')
                 )
+                _prov_tag_map = {
+                    'xai': 'Grok', 'grok': 'Grok', 'openai': 'OpenAI', 'gemini': 'Gemini',
+                    'deepseek': 'DeepSeek', 'anthropic': 'Claude', 'claude': 'Claude',
+                    'mistral': 'Mistral', 'qwen': 'Qwen', 'groq': 'Groq', 'cerebras': 'Cerebras',
+                }
+                eng_tag = _prov_tag_map.get(eff_sp, eff_sp.title()) if eff_sp else ''
+                if multi_on and eng_tag and eng_tag.lower() not in shown_sp_name.lower():
+                    stage_sp_label = f'{shown_sp_name} ({eng_tag})'
+                else:
+                    stage_sp_label = shown_sp_name
+                from voice_service import SQUAD_FUNCTIONAL_STANCES
+                stance_lbl = (
+                    SQUAD_FUNCTIONAL_STANCES.get(pid, {}).get('label', '')
+                    if (multi_on and pid != 'default')
+                    else ('' if multi_on else str(p_meta.get('label') or ''))
+                )
                 cast_avatars.append({
                     'slot_index': idx,
-                    'speaker_name': shown_sp_name,
-                    'persona_label': str(p_meta.get('label') or ''),
+                    'speaker_name': stage_sp_label,
+                    'persona_label': stance_lbl,
                     'avatar_shape': slot_shape,
                     'avatar_palette': slot_palette,
                     'provider_color': sl_col,
@@ -26774,7 +27572,12 @@ class PalaceWindow(QMainWindow):
 
     def stop_all_voice_modes(self, *, exit_talk_only: bool = True, notice: str = '') -> None:
         """Atomically stop all microphone capture, voice playback, and in-flight VoiceCompanion callbacks."""
+        self._avatar_speaking_lock = False
+        self._voice_listen_handoff_active = False
         self._voice_session_gen = int(getattr(self, '_voice_session_gen', 0)) + 1
+        self._free_flow_auto_rounds = 0
+        if hasattr(self, '_free_flow_timer') and self._free_flow_timer is not None:
+            self._free_flow_timer.stop()
         if hasattr(self, '_pending_quorum_beats'):
             self._pending_quorum_beats.clear()
         sess = getattr(self, '_active_voice_session', None)
@@ -27381,11 +28184,26 @@ class PalaceWindow(QMainWindow):
         from voice_service import strip_expressive_vocal_tags
         clean_disp_reply = strip_expressive_vocal_tags(disp_reply) or disp_reply
         clean_caption_reply = strip_expressive_vocal_tags(spoken_reply) or spoken_reply
+        _is_multi_turn = False
+        try:
+            from palace_config import _coerce_safe_bool as _sb_mt
+            from voice_service import load_voice_settings as _lvs_mt
+            _is_multi_turn = _sb_mt(_lvs_mt(self.config_path).get('multi_ai_voice_enabled', False), False)
+        except Exception:
+            pass
+        _eng_disp = ''
+        if valid_prov:
+            _eng_disp = 'Grok' if valid_prov in {'xai', 'grok'} else ('OpenAI' if valid_prov == 'openai' else provider_display_name(valid_prov, config_path=self.config_path).split('(')[0].strip())
+        _speaker_with_eng = (
+            f'{speaker_name} ({_eng_disp})'
+            if (_is_multi_turn and speaker_name and _eng_disp and _eng_disp.lower() not in speaker_name.lower())
+            else (speaker_name or _eng_disp)
+        )
         self._apply_voice_avatar_settings()
         self._avatar_speaking_lock = bool(speak_aloud and os.environ.get('QT_QPA_PLATFORM') != 'offscreen')
         self._sync_voice_avatar_status(
             state='speaking' if speak_aloud else 'listening',
-            caption=f'{speaker_name}: {clean_caption_reply[:120]}' if speaker_name else clean_caption_reply[:135],
+            caption=f'{_speaker_with_eng}: {clean_caption_reply[:120]}' if _speaker_with_eng else clean_caption_reply[:135],
             has_visual_reply=False,
         )
 
@@ -27402,14 +28220,14 @@ class PalaceWindow(QMainWindow):
             req_disp = provider_display_name(req_p, config_path=self.config_path) if req_p and req_p != 'auto' else 'Thinking AI'
             st_msg = f'Status: {req_disp} failed ({fb_reason[:110]}).'
             self.append_status_message(st_msg, severity='error', icon_prefix='⚠ 🧠', force=True, render=False)
-        elif prev_p and valid_prov and prev_p != valid_prov:
+        elif (not _is_multi_turn) and prev_p and valid_prov and prev_p != valid_prov:
             st_msg = f'Status: Thinking AI switched from {provider_display_name(prev_p, config_path=self.config_path)} to {provider_display_name(valid_prov, config_path=self.config_path)}.'
             self.append_status_message(st_msg, severity='info', icon_prefix='⇄ 🧠', force=True, render=False)
             self.show_notice(f'⇄ 🧠 Thinking AI: {provider_display_name(prev_p, config_path=self.config_path)} → {provider_display_name(valid_prov, config_path=self.config_path)}')
 
         shown_reply = (
-            f'🗣️ **{speaker_name}:** {clean_disp_reply}'
-            if speaker_name and not clean_disp_reply.lstrip().startswith('🗣️')
+            f'🗣️ **{_speaker_with_eng}:** {clean_disp_reply}'
+            if _speaker_with_eng and not clean_disp_reply.lstrip().startswith('🗣️')
             else clean_disp_reply
         )
         asst_idx = self.append_message(
@@ -27459,6 +28277,12 @@ class PalaceWindow(QMainWindow):
             def _on_tts_err(err_m: str, g=req_gen):
                 def _apply_err():
                     if g != int(getattr(self, '_voice_session_gen', 0)):
+                        try:
+                            from voice_service import is_speaking as _is_sp_err
+                            if not getattr(self, '_pending_quorum_beats', None) and not _is_sp_err(cooldown_sec=0.05):
+                                self._avatar_speaking_lock = False
+                        except Exception:
+                            pass
                         return
                     self._avatar_speaking_lock = False
                     self.show_notice(f'🔇 Voice playback failed: {err_m}')
@@ -27478,10 +28302,21 @@ class PalaceWindow(QMainWindow):
                 self._ui_call_signal.emit(_apply_err)
 
             def _wrapped_tts_finished(orig_cb=on_tts_finished, g=req_gen):
-                if g == int(getattr(self, '_voice_session_gen', 0)) and not getattr(self, '_pending_quorum_beats', None):
-                    self._avatar_speaking_lock = False
-                if orig_cb is not None:
-                    orig_cb()
+                def _apply_done():
+                    if g == int(getattr(self, '_voice_session_gen', 0)):
+                        if not getattr(self, '_pending_quorum_beats', None):
+                            self._avatar_speaking_lock = False
+                    else:
+                        try:
+                            from voice_service import is_speaking as _is_sp_fin
+                            if not getattr(self, '_pending_quorum_beats', None) and not _is_sp_fin(cooldown_sec=0.05):
+                                self._avatar_speaking_lock = False
+                        except Exception:
+                            pass
+                    if orig_cb is not None:
+                        orig_cb()
+
+                self._ui_call_signal.emit(_apply_done)
 
             started_audio = speak_agent_response(
                 spoken_reply,
@@ -27538,22 +28373,80 @@ class PalaceWindow(QMainWindow):
             return
         pending = getattr(self, '_pending_quorum_beats', None)
         if not pending:
-            self._sync_voice_avatar_status(state='listening')
+            if not getattr(self, '_voice_threads', None):
+                self._sync_voice_avatar_status(state='listening')
             return
         item = pending.pop(0)
         self._deliver_voice_quorum_beat_item(item, req_gen=req_gen)
 
+    def _enqueue_progressive_quorum_beat(
+        self,
+        beat: Any,
+        *,
+        beat_idx: int,
+        user_disp: str,
+        raw_user_for_store: str,
+        req_gen: int,
+        talk_only: bool,
+        append_user_msg: bool,
+    ) -> None:
+        """Deliver Seat 1 immediately and queue Seats 2..N seamlessly as they finish generating."""
+        if req_gen != int(getattr(self, '_voice_session_gen', 0)):
+            return
+        if beat is None or not str(getattr(beat, 'spoken_reply', '') or '').strip():
+            return
+        if not hasattr(self, '_pending_quorum_beats'):
+            self._pending_quorum_beats = []
+        if beat_idx == 0:
+            self._pending_quorum_beats.clear()
+        saved_mems = self._save_voice_memories(
+            list(getattr(beat, 'memory_saves', None) or []),
+            author=getattr(beat, 'provider_used', '') or 'voice_companion',
+        )
+        disp = beat.spoken_reply
+        if saved_mems:
+            badges = ' · '.join(f'🧠 Saved: "{m["summary"]}"' for m in saved_mems)
+            disp = f'{disp}\n\n{badges}'
+        item = {
+            'decision': beat,
+            'user_disp': user_disp,
+            'raw_user_for_store': raw_user_for_store if beat_idx == 0 else '[Table Quorum Peer Reply]',
+            'disp_reply': disp,
+            'append_user_msg': bool(append_user_msg and beat_idx == 0),
+            'persist_exchange': bool(talk_only or getattr(beat, 'action', 'chat') != 'delegate'),
+        }
+        try:
+            from voice_service import is_speaking as _is_sp_now
+            sp_now = bool(_is_sp_now(cooldown_sec=0.05))
+        except Exception:
+            sp_now = False
+        if (not sp_now) and (not self._pending_quorum_beats) and bool(getattr(self, '_avatar_speaking_lock', False)):
+            self._avatar_speaking_lock = False
+        currently_talking = bool(getattr(self, '_avatar_speaking_lock', False)) or sp_now
+        if currently_talking or self._pending_quorum_beats:
+            self._pending_quorum_beats.append(item)
+        else:
+            self._deliver_voice_quorum_beat_item(item, req_gen=req_gen)
+
     def _deliver_voice_quorum_beat_item(self, item: dict[str, Any], *, req_gen: int) -> int:
         dec = item['decision']
-        pending = getattr(self, '_pending_quorum_beats', [])
-        on_done = None
-        if pending:
-            on_done = lambda g=req_gen: QTimer.singleShot(250, lambda: self._advance_quorum_after_tts(g))
-        else:
-            on_done = lambda g=req_gen: QTimer.singleShot(
-                50,
-                lambda: self._sync_voice_avatar_status(state='listening') if g == int(getattr(self, '_voice_session_gen', 0)) else None,
-            )
+
+        def _on_beat_tts_done(g=req_gen):
+            if g != int(getattr(self, '_voice_session_gen', 0)):
+                return
+            # Evaluate _pending_quorum_beats dynamically at TTS completion time so beats that arrived while Seat 1 was speaking always play!
+            if getattr(self, '_pending_quorum_beats', None):
+                QTimer.singleShot(180, lambda: self._advance_quorum_after_tts(g))
+            else:
+                # Always schedule Free-Flow check once final beat audio ends (even if worker thread cleanup fires 50ms later)
+                QTimer.singleShot(
+                    90,
+                    lambda: (
+                        self._sync_voice_avatar_status(state='listening'),
+                        self._maybe_schedule_free_flow_followup(g),
+                    ) if g == int(getattr(self, '_voice_session_gen', 0)) else None,
+                )
+
         # [VOICE_SPEEDUP_v0.96j] Skip duplicate speak_agent_response() when StreamingSpeechQueue already spoke this beat.
         # Revert note: set already_streamed = False to always use non-streaming speak_agent_response().
         already_streamed = bool(getattr(dec, '_stream_tts_handled', False))
@@ -27567,8 +28460,157 @@ class PalaceWindow(QMainWindow):
             append_user_msg=bool(item.get('append_user_msg', False)),
             persist_exchange=bool(item.get('persist_exchange', True)),
             speak_aloud=(not already_streamed),
-            on_tts_finished=on_done,
+            on_tts_finished=_on_beat_tts_done,
         )
+
+    def _maybe_schedule_free_flow_followup(self, req_gen: int) -> None:
+        """When Free-Flow AI Discussion is ON, schedule an organic AI-to-AI continuation round after 1.25s if the human hasn't started talking."""
+        if req_gen != int(getattr(self, '_voice_session_gen', 0)):
+            return
+        try:
+            from palace_config import _coerce_safe_bool as _sb_ff
+            from voice_service import load_voice_settings as _lvs_ff
+            v_cfg = _lvs_ff(self.config_path)
+            if not _sb_ff(v_cfg.get('multi_ai_voice_enabled', False), False):
+                return
+            listen_active = bool(getattr(self, '_voice_listen_handoff_active', False))
+            if not listen_active and not _sb_ff(v_cfg.get('multi_ai_free_flow', False), False):
+                return
+            max_auto_rounds = max(1, min(10, int(v_cfg.get('multi_ai_free_flow_max_rounds', 6) or 6)))
+            if listen_active:
+                max_auto_rounds = max(25, max_auto_rounds)
+        except Exception:
+            return
+        live_active = bool(getattr(self, '_talk_only_mode', False)) or bool(
+            hasattr(self, 'live_voice_button') and self.live_voice_button.isChecked()
+        )
+        if not live_active:
+            return
+        cur_auto = int(getattr(self, '_free_flow_auto_rounds', 0) or 0)
+        if cur_auto >= max_auto_rounds:
+            return
+        if not hasattr(self, '_free_flow_timer') or self._free_flow_timer is None:
+            self._free_flow_timer = QTimer(self)
+            self._free_flow_timer.setSingleShot(True)
+        else:
+            self._free_flow_timer.stop()
+            try:
+                self._free_flow_timer.timeout.disconnect()
+            except Exception:
+                pass
+        self._free_flow_timer.timeout.connect(lambda g=req_gen: self._launch_free_flow_followup_round(g))
+        self._free_flow_timer.start(1100)
+
+    def _launch_free_flow_followup_round(self, req_gen: int) -> None:
+        if req_gen != int(getattr(self, '_voice_session_gen', 0)):
+            return
+        if getattr(self, '_voice_threads', None) or getattr(self, '_pending_quorum_beats', None):
+            # Previous round or audio beat still draining — check again shortly instead of dropping Free-Flow!
+            QTimer.singleShot(900, lambda g=req_gen: self._maybe_schedule_free_flow_followup(g))
+            return
+        live_sess = getattr(self, '_active_voice_session', None)
+        if live_sess is not None and bool(getattr(live_sess, '_speech_detected', False)):
+            # Might be brief room noise/reverb — retry in 1.5s; if real human speech arrives, _on_vw_transcript_ready resets us cleanly
+            QTimer.singleShot(1500, lambda g=req_gen: self._maybe_schedule_free_flow_followup(g))
+            return
+        try:
+            from palace_config import _coerce_safe_bool as _sb_ff2
+            from voice_service import is_speaking as _is_sp_ff, load_voice_settings as _lvs_ff2
+            if _is_sp_ff(cooldown_sec=0.05):
+                QTimer.singleShot(700, lambda g=req_gen: self._maybe_schedule_free_flow_followup(g))
+                return
+            v_cfg = _lvs_ff2(self.config_path)
+            listen_active = bool(getattr(self, '_voice_listen_handoff_active', False))
+            if not (_sb_ff2(v_cfg.get('multi_ai_voice_enabled', False), False) and (listen_active or _sb_ff2(v_cfg.get('multi_ai_free_flow', False), False))):
+                return
+            max_auto_rounds = max(1, min(10, int(v_cfg.get('multi_ai_free_flow_max_rounds', 6) or 6)))
+            if listen_active:
+                max_auto_rounds = max(25, max_auto_rounds)
+        except Exception:
+            return
+        cur_auto = int(getattr(self, '_free_flow_auto_rounds', 0) or 0)
+        if cur_auto >= max_auto_rounds:
+            return
+        vc = self._get_voice_companion()
+        if vc is None or not getattr(vc, '_history', None):
+            return
+        self._free_flow_auto_rounds = cur_auto + 1
+        allow_mem = self._context_memory_enabled()
+        self._sync_voice_avatar_status(state='thinking', caption='🔄 AIs continuing discussion…')
+        worker = VoiceCompanionWorker(
+            None,
+            vc,
+            text_input='[Continue the live AI-to-AI table discussion]',
+            companion_enabled=True,
+            talk_only=True,
+            memory_context='',
+            allow_memory_write=allow_mem,
+            session_gen=req_gen,
+            memory_db_path=self._memory_db_path(),
+            include_palace_code=False,
+            autonomous_followup=True,
+            listen_handoff=listen_active,
+            parent=self,
+        )
+        worker.turn_seq = int(getattr(self, '_voice_turn_seq', 0) or 0)
+        self._voice_threads.append(worker)
+
+        def _cleanup_ff(_w=worker, g=req_gen):
+            try:
+                if _w in self._voice_threads:
+                    self._voice_threads.remove(_w)
+            except Exception:
+                pass
+            _w.deleteLater()
+            if not self._voice_threads and not getattr(self, '_pending_quorum_beats', None) and not getattr(self, '_avatar_speaking_lock', False):
+                self._maybe_schedule_free_flow_followup(g)
+
+        def _on_ff_beat(beat_obj, _disp_t: str, beat_idx: int, g=req_gen):
+            if g != int(getattr(self, '_voice_session_gen', 0)):
+                return
+            if worker.turn_seq and worker.turn_seq != int(getattr(self, '_voice_turn_seq', worker.turn_seq)):
+                return
+            if live_sess is not None and bool(getattr(live_sess, '_speech_detected', False)):
+                return
+            self._enqueue_progressive_quorum_beat(
+                beat_obj,
+                beat_idx=int(beat_idx),
+                user_disp='[Table Quorum Peer Reply]',
+                raw_user_for_store='[Table Quorum Peer Reply]',
+                req_gen=g,
+                talk_only=True,
+                append_user_msg=False,
+            )
+
+        def _on_ff_done(decision_payload, _tr: str, g=req_gen, can_write=allow_mem):
+            if g != int(getattr(self, '_voice_session_gen', 0)):
+                return
+            if worker.turn_seq and worker.turn_seq != int(getattr(self, '_voice_turn_seq', worker.turn_seq)):
+                return
+            beats = list(decision_payload) if isinstance(decision_payload, (list, tuple)) else ([decision_payload] if decision_payload else [])
+            valid_b = [b for b in beats if b is not None and str(getattr(b, 'spoken_reply', '') or '').strip()]
+            if not valid_b:
+                # AIs naturally reached a resting point ([PASS]) — stop auto-continuing until the human speaks next
+                self._free_flow_auto_rounds = 99
+                if not getattr(self, '_pending_quorum_beats', None) and not getattr(self, '_avatar_speaking_lock', False):
+                    self._sync_voice_avatar_status(state='listening', caption='Listening…')
+                return
+            self._deliver_voice_quorum_decisions(
+                valid_b,
+                user_disp='[Table Quorum Peer Reply]',
+                raw_user_for_store='[Table Quorum Peer Reply]',
+                raw_user_for_profile='',
+                req_gen=g,
+                talk_only=True,
+                append_user_msg=False,
+                allow_mem_write=can_write,
+            )
+
+        if hasattr(worker, 'beat_ready'):
+            worker.beat_ready.connect(_on_ff_beat)
+        worker.completed.connect(_on_ff_done)
+        worker.finished.connect(_cleanup_ff)
+        worker.start()
 
     def _deliver_voice_quorum_decisions(
         self,
@@ -27582,10 +28624,15 @@ class PalaceWindow(QMainWindow):
         append_user_msg: bool,
         allow_mem_write: bool,
     ) -> list[Any]:
-        beats = list(decisions_raw) if isinstance(decisions_raw, (list, tuple)) else [decisions_raw]
-        beats = [b for b in beats if b is not None and str(getattr(b, 'spoken_reply', '') or '').strip()]
+        all_raw_beats = list(decisions_raw) if isinstance(decisions_raw, (list, tuple)) else [decisions_raw]
+        all_valid_beats = [b for b in all_raw_beats if b is not None and str(getattr(b, 'spoken_reply', '') or '').strip()]
+        beats = [b for b in all_valid_beats if not bool(getattr(b, '_progressive_delivered', False))]
         if not beats:
-            return []
+            if all_valid_beats and allow_mem_write:
+                self._schedule_voice_profile_evolution(raw_user_for_profile, all_valid_beats)
+            if not getattr(self, '_pending_quorum_beats', None) and not getattr(self, '_avatar_speaking_lock', False):
+                self._sync_voice_avatar_status(state='listening')
+            return all_valid_beats
         if not hasattr(self, '_pending_quorum_beats'):
             self._pending_quorum_beats = []
         self._pending_quorum_beats.clear()
@@ -27866,6 +28913,13 @@ class PalaceWindow(QMainWindow):
             if getattr(self, '_active_streaming_speech_owner', None) is worker:
                 self._active_streaming_speech_owner = None
             worker.deleteLater()
+            if (
+                req_gen == int(getattr(self, '_voice_session_gen', 0))
+                and not self._voice_threads
+                and not getattr(self, '_pending_quorum_beats', None)
+                and not getattr(self, '_avatar_speaking_lock', False)
+            ):
+                self._maybe_schedule_free_flow_followup(req_gen)
 
         def _on_vw_noise_skipped(raw_noise: str, gen=req_gen):
             if gen != int(getattr(self, '_voice_session_gen', 0)):
@@ -27886,6 +28940,18 @@ class PalaceWindow(QMainWindow):
                 return
             # Only supersede older in-flight voice turns AFTER STT confirms real non-filler speech
             # (prevents a trailing background noise/filler clip from silently killing a real turn)
+            self._free_flow_auto_rounds = 0
+            try:
+                from voice_companion import detect_listen_handoff as _dlh
+                _is_handoff, _handoff_lead = _dlh(clean_txt)
+            except Exception:
+                _is_handoff, _handoff_lead = False, ''
+            self._voice_listen_handoff_active = bool(_is_handoff and not input_only_turn and comp_on)
+            if self._voice_listen_handoff_active:
+                _lead_note = f' ({_handoff_lead} leading)' if _handoff_lead else ''
+                self.show_notice(f'🎙 Listen & Lead active{_lead_note} — AIs will keep talking until you chime in.')
+            if hasattr(self, '_free_flow_timer') and self._free_flow_timer is not None:
+                self._free_flow_timer.stop()
             self._voice_turn_seq = int(getattr(self, '_voice_turn_seq', 0)) + 1
             turn_seq_box[0] = self._voice_turn_seq
             worker.turn_seq = self._voice_turn_seq
@@ -27918,6 +28984,32 @@ class PalaceWindow(QMainWindow):
             if (not input_only_turn) and comp_on and disp_clean:
                 self.append_message('user', f'🎙 {disp_clean}', render=True)
                 user_bubble_posted[0] = True
+
+        def _on_vw_beat_ready(beat_obj, disp_transcript: str, beat_idx: int, gen=req_gen, input_only_turn=is_input_only, barge_cand=is_barge_candidate):
+            if gen != int(getattr(self, '_voice_session_gen', 0)) or input_only_turn:
+                return
+            if turn_seq_box[0] and turn_seq_box[0] != int(getattr(self, '_voice_turn_seq', turn_seq_box[0])):
+                return
+            if beat_idx == 0 and barge_cand and is_speaking(cooldown_sec=0.0):
+                stop_speaking()
+                self._avatar_speaking_lock = False
+                if hasattr(self, '_pending_quorum_beats'):
+                    self._pending_quorum_beats.clear()
+            u_txt = f'🎙 {heard_disp_box[0] or disp_transcript}'
+            self._enqueue_progressive_quorum_beat(
+                beat_obj,
+                beat_idx=int(beat_idx),
+                user_disp=u_txt,
+                raw_user_for_store=u_txt,
+                req_gen=gen,
+                talk_only=talk_only,
+                append_user_msg=(not user_bubble_posted[0]),
+            )
+            if int(beat_idx) == 0:
+                user_bubble_posted[0] = True
+
+        if hasattr(worker, 'beat_ready'):
+            worker.beat_ready.connect(_on_vw_beat_ready)
 
         def _on_vw_done(decision_payload, transcript: str, gen=req_gen, can_write=allow_mem_write, input_only_turn=is_input_only, auto_silent_turn=is_auto_send_silent, barge_cand=is_barge_candidate):
             if gen != int(getattr(self, '_voice_session_gen', 0)):
@@ -32471,6 +33563,21 @@ class PalaceWindow(QMainWindow):
                 self.copy_button.setEnabled(True)
                 self.status_label.setText('🎙️ Talk Mode Only · Replied')
 
+            def _on_talk_beat(beat_obj, _disp_t: str, beat_idx: int, q_text=question, gen=req_gen):
+                if gen != int(getattr(self, '_voice_session_gen', 0)):
+                    return
+                self._enqueue_progressive_quorum_beat(
+                    beat_obj,
+                    beat_idx=int(beat_idx),
+                    user_disp=q_text,
+                    raw_user_for_store=q_text,
+                    req_gen=gen,
+                    talk_only=True,
+                    append_user_msg=False,
+                )
+
+            if hasattr(worker, 'beat_ready'):
+                worker.beat_ready.connect(_on_talk_beat)
             worker.completed.connect(_on_talk_done)
             worker.failed.connect(lambda err, g=req_gen: (
                 (self.show_notice(f'Talk Mode notice: {err}'),

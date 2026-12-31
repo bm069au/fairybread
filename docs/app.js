@@ -1102,7 +1102,7 @@ async function autoUpdateLatestRelease() {
     const cleanTag = rawTag.replace(/-beta$/i, '');
 
     // Never downgrade if fetched release tag is older than the currently published baseline
-    const currentSiteVersion = 'v1.0.0.b';
+    const currentSiteVersion = 'v1.0.0.c';
     if (compareVersionTags(cleanTag, currentSiteVersion) < 0) {
       return;
     }

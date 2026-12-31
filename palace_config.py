@@ -277,7 +277,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "1.0.0"
-FAIRYBREAD_VERSION = "1.0.0.b"
+FAIRYBREAD_VERSION = "1.0.0.c"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -2599,14 +2599,113 @@ DEFAULT_VOICE_PROFILES: dict[str, dict[str, Any]] = {
 
 # Built-in Multi-Agent Voice Squads (Optional; Voice Mode defaults to fast Single-AI)
 DEFAULT_VOICE_SQUADS: dict[str, dict[str, Any]] = {
+    "grok_openai_gemini": {
+        "id": "grok_openai_gemini",
+        "label": "Grok + OpenAI + Gemini Trio",
+        "description": "3-AI voice conversation with xAI Grok, OpenAI GPT, and Google Gemini (each speaking naturally with its own distinct voice).",
+        "members": [
+            {"slot": 1, "profile_id": "single_standard_gpt", "provider": "xai", "persona_id": "default"},
+            {"slot": 2, "profile_id": "single_standard_gpt", "provider": "openai", "persona_id": "default"},
+            {"slot": 3, "profile_id": "single_standard_gemini", "provider": "gemini", "persona_id": "default"},
+        ],
+        "slots": [
+            {
+                "slot": 1,
+                "provider": "xai",
+                "model": "",
+                "persona_id": "default",
+                "speaker_name": "Nova",
+                "voice_name": "coral",
+                "avatar_shape": "neural_core",
+                "avatar_palette": "tulsa_cyan",
+            },
+            {
+                "slot": 2,
+                "provider": "openai",
+                "model": "",
+                "persona_id": "default",
+                "speaker_name": "Ash",
+                "voice_name": "ash",
+                "avatar_shape": "tesseract",
+                "avatar_palette": "emerald_holo",
+            },
+            {
+                "slot": 3,
+                "provider": "gemini",
+                "model": "",
+                "persona_id": "default",
+                "speaker_name": "Max",
+                "voice_name": "onyx",
+                "avatar_shape": "astrolabe",
+                "avatar_palette": "nebula_violet",
+            },
+            {
+                "slot": 4,
+                "provider": "",
+                "model": "",
+                "persona_id": "default",
+                "speaker_name": "",
+                "voice_name": "sage",
+                "avatar_shape": "mandala",
+                "avatar_palette": "jarvis_amber",
+            },
+        ],
+        "memory_depth": "moderate",
+        "memory_palace_access": True,
+        "user_profile_access": True,
+        "max_volleys": 3,
+        "is_builtin": True,
+    },
     "openrouter_demo": {
         "id": "openrouter_demo",
-        "label": "Multi-AI Voice Demo (GPT-6.2/6.3 + Gemini 4 + DeepSeek)",
-        "description": "Optional 3-agent voice table demo (OpenAI GPT-6.2/6.3 + Google Gemini 4 + DeepSeek V4 Pro).",
+        "label": "OpenAI + Gemini + DeepSeek Trio",
+        "description": "3-AI voice conversation with OpenAI GPT, Google Gemini, and DeepSeek (each with its own distinct voice).",
         "members": [
             {"slot": 1, "profile_id": "single_standard_gpt", "provider": "openai", "persona_id": "default"},
-            {"slot": 2, "profile_id": "single_standard_gemini", "provider": "gemini", "persona_id": "debate_partner"},
-            {"slot": 3, "profile_id": "single_standard_gpt", "provider": "deepseek", "persona_id": "the_friend"},
+            {"slot": 2, "profile_id": "single_standard_gemini", "provider": "gemini", "persona_id": "default"},
+            {"slot": 3, "profile_id": "single_standard_gpt", "provider": "deepseek", "persona_id": "default"},
+        ],
+        "slots": [
+            {
+                "slot": 1,
+                "provider": "openai",
+                "model": "",
+                "persona_id": "default",
+                "speaker_name": "Ash",
+                "voice_name": "ash",
+                "avatar_shape": "tesseract",
+                "avatar_palette": "emerald_holo",
+            },
+            {
+                "slot": 2,
+                "provider": "gemini",
+                "model": "",
+                "persona_id": "default",
+                "speaker_name": "Max",
+                "voice_name": "onyx",
+                "avatar_shape": "astrolabe",
+                "avatar_palette": "nebula_violet",
+            },
+            {
+                "slot": 3,
+                "provider": "deepseek",
+                "model": "",
+                "persona_id": "default",
+                "speaker_name": "Jack",
+                "voice_name": "ballad",
+                "avatar_shape": "torus_knot",
+                "avatar_palette": "tulsa_cyan",
+            },
+            {
+                "slot": 4,
+                "provider": "",
+                "model": "",
+                "persona_id": "default",
+                "speaker_name": "",
+                "voice_name": "sage",
+                "avatar_shape": "mandala",
+                "avatar_palette": "jarvis_amber",
+            },
         ],
         "memory_depth": "moderate",
         "memory_palace_access": True,
@@ -2731,8 +2830,8 @@ def _normalize_voice_squad_entry(slug: str, raw: dict[str, Any]) -> dict[str, An
         "label": slug.replace("_", " ").title(),
         "description": "",
         "members": [
-            {"slot": 1, "profile_id": "single_standard_gpt", "provider": "openai", "persona_id": "default"},
-            {"slot": 2, "profile_id": "single_standard_gemini", "provider": "gemini", "persona_id": "debate_partner"},
+            {"slot": 1, "profile_id": "single_standard_gpt", "provider": "xai", "persona_id": "default"},
+            {"slot": 2, "profile_id": "single_standard_gpt", "provider": "openai", "persona_id": "the_friend"},
         ],
         "memory_depth": "moderate",
         "memory_palace_access": True,
@@ -2744,10 +2843,7 @@ def _normalize_voice_squad_entry(slug: str, raw: dict[str, Any]) -> dict[str, An
     base["id"] = slug
     base["label"] = str(base.get("label") or slug).strip() or slug
     base["description"] = str(base.get("description") or "").strip()
-    raw_members = base.get("members")
-    members: list[dict[str, Any]] = []
-    # Single source of truth (mirrors voice_service.py `_legacy_vp_map`) so retired legacy
-    # voice profiles normalize to the exact same modern profile IDs in every code path.
+
     _legacy_profile_map: dict[str, str] = {
         "light_fast": "single_budget_gpt55",
         "rocket_scientist": "single_standard_gpt",
@@ -2755,22 +2851,53 @@ def _normalize_voice_squad_entry(slug: str, raw: dict[str, Any]) -> dict[str, An
         "moderate_unlimited": "single_standard_gemini",
         "": "single_standard_gemini",
     }
-    if isinstance(raw_members, list):
-        for idx, m in enumerate(raw_members[:4]):
-            if not isinstance(m, dict):
-                continue
-            prov = str(m.get("provider") or "").strip().lower()
-            if not prov or prov in {"none", "off"}:
-                continue
-            _raw_profile_id = str(m.get("profile_id") or "").strip()
+    _default_seat_voices = ("coral", "ash", "onyx", "sage")
+    _default_seat_shapes = ("neural_core", "tesseract", "astrolabe", "mandala")
+    _default_seat_palettes = ("tulsa_cyan", "emerald_holo", "nebula_violet", "jarvis_amber")
+    _default_seat_personas = ("default", "default", "default", "default")
+
+    raw_slots = base.get("slots") if isinstance(base.get("slots"), list) else None
+    raw_members = base.get("members") if isinstance(base.get("members"), list) else None
+    slots_out: list[dict[str, Any]] = []
+    members: list[dict[str, Any]] = []
+
+    source_items = raw_slots if raw_slots else (raw_members or [])
+    for idx in range(4):
+        item = source_items[idx] if (idx < len(source_items) and isinstance(source_items[idx], dict)) else {}
+        prov = str(item.get("provider") or "").strip().lower()
+        if prov in {"none", "off", "blank"}:
+            prov = ""
+        pid = str(item.get("persona_id") or _default_seat_personas[idx]).strip() or _default_seat_personas[idx]
+        v_nm = str(item.get("voice_name") or _default_seat_voices[idx]).strip() or _default_seat_voices[idx]
+        sp_nm = str(item.get("speaker_name") or (prov.upper() if prov == "xai" else (prov.title() if prov else f"AI {idx + 1}"))).strip()
+        sh = str(item.get("avatar_shape") or _default_seat_shapes[idx]).strip().lower() or _default_seat_shapes[idx]
+        pal = str(item.get("avatar_palette") or _default_seat_palettes[idx]).strip().lower() or _default_seat_palettes[idx]
+        mdl = str(item.get("model") or "").strip()
+        slots_out.append({
+            "slot": idx + 1,
+            "provider": prov,
+            "model": mdl,
+            "persona_id": pid,
+            "speaker_name": sp_nm,
+            "voice_name": v_nm,
+            "avatar_shape": sh,
+            "avatar_palette": pal,
+        })
+        if prov:
+            _raw_profile_id = str(item.get("profile_id") or "").strip()
             members.append({
                 "slot": len(members) + 1,
                 "profile_id": _legacy_profile_map.get(_raw_profile_id, _raw_profile_id or "single_standard_gemini"),
                 "provider": prov,
-                "persona_id": str(m.get("persona_id") or ("default" if idx == 0 else "the_friend")).strip() or "default",
+                "persona_id": pid,
             })
+
     if len(members) < 2:
-        members = [dict(x) for x in DEFAULT_VOICE_SQUADS["openrouter_demo"]["members"]]
+        fallback_sq = DEFAULT_VOICE_SQUADS["grok_openai_gemini"]
+        slots_out = [dict(x) for x in fallback_sq["slots"]]
+        members = [dict(x) for x in fallback_sq["members"]]
+
+    base["slots"] = slots_out
     base["members"] = members
     md = str(base.get("memory_depth") or "moderate").strip().lower()
     if md not in {"short", "moderate", "deep", "unlimited"}:
@@ -2787,12 +2914,14 @@ def _normalize_voice_squad_entry(slug: str, raw: dict[str, Any]) -> dict[str, An
 
 
 def load_voice_squads(config_path: Path = CONFIG_PATH) -> dict[str, dict[str, Any]]:
-    """Load Multi-Agent Voice Squads (2+ AIs talking together)."""
+    """Load Multi-Agent Voice Squads (2+ AIs talking together), auto-including any custom multi-AI presets saved under voice_mode_presets."""
     data = _read_raw_config(config_path)
     raw = data.get("voice_squads")
+    deleted = set(data.get("deleted_builtin_voice_squads") or [])
     out: dict[str, dict[str, Any]] = {
         k: _normalize_voice_squad_entry(k, v)
         for k, v in DEFAULT_VOICE_SQUADS.items()
+        if k not in deleted
     }
     if isinstance(raw, dict):
         for k, val in raw.items():
@@ -2802,6 +2931,25 @@ def load_voice_squads(config_path: Path = CONFIG_PATH) -> dict[str, dict[str, An
             if not slug:
                 continue
             out[slug] = _normalize_voice_squad_entry(slug, val)
+    # Auto-bridge custom Multi-AI presets saved earlier in voice_settings.voice_mode_presets so user squads never vanish.
+    raw_vs = data.get("voice_settings")
+    raw_presets = raw_vs.get("voice_mode_presets") if isinstance(raw_vs, dict) else None
+    if isinstance(raw_presets, dict):
+        for k, val in raw_presets.items():
+            if not isinstance(val, dict):
+                continue
+            slug = str(k).strip()
+            if not slug or slug in out or slug in {"duo_sparring", "trio_quorum"} or slug.startswith("solo_"):
+                continue
+            if bool(val.get("is_builtin")):
+                continue
+            if not bool(val.get("multi_ai_voice_enabled", False)) and not isinstance(val.get("slots"), list):
+                continue
+            out[slug] = _normalize_voice_squad_entry(slug, val)
+    if not out:
+        out["grok_openai_gemini"] = _normalize_voice_squad_entry(
+            "grok_openai_gemini", DEFAULT_VOICE_SQUADS["grok_openai_gemini"]
+        )
     return out
 
 
@@ -2818,12 +2966,41 @@ def save_voice_squads(
         if not slug:
             continue
         cleaned[slug] = _normalize_voice_squad_entry(slug, val)
-    for bi_k, bi_v in DEFAULT_VOICE_SQUADS.items():
-        if bi_k not in cleaned:
-            cleaned[bi_k] = _normalize_voice_squad_entry(bi_k, bi_v)
+    deleted_builtins = [k for k in DEFAULT_VOICE_SQUADS if k not in cleaned]
+    if not cleaned:
+        cleaned["grok_openai_gemini"] = _normalize_voice_squad_entry(
+            "grok_openai_gemini", DEFAULT_VOICE_SQUADS["grok_openai_gemini"]
+        )
+        deleted_builtins = [k for k in DEFAULT_VOICE_SQUADS if k != "grok_openai_gemini"]
     data["voice_squads"] = cleaned
+    data["deleted_builtin_voice_squads"] = deleted_builtins
     _write_raw_config(data, config_path)
     return load_voice_squads(config_path)
+
+
+def delete_voice_squad(
+    squad_id: str,
+    config_path: Path = CONFIG_PATH,
+) -> dict[str, dict[str, Any]]:
+    """Delete a Multi-Agent Voice Squad (and remove any mirrored legacy voice_mode_preset with the same ID)."""
+    sid = str(squad_id or "").strip()
+    if not sid:
+        return load_voice_squads(config_path)
+    current = load_voice_squads(config_path)
+    if len(current) <= 1 and sid in current:
+        return current
+    current.pop(sid, None)
+    data = _read_raw_config(config_path)
+    raw_vs = data.get("voice_settings")
+    if isinstance(raw_vs, dict) and isinstance(raw_vs.get("voice_mode_presets"), dict):
+        if sid in raw_vs["voice_mode_presets"]:
+            raw_vs = dict(raw_vs)
+            mp = dict(raw_vs["voice_mode_presets"])
+            mp.pop(sid, None)
+            raw_vs["voice_mode_presets"] = mp
+            data["voice_settings"] = raw_vs
+            _write_raw_config(data, config_path)
+    return save_voice_squads(current, config_path=config_path)
 
 
 def _copy_default_squads() -> dict[str, dict[str, Any]]:
@@ -2939,6 +3116,7 @@ def _normalize_squad_entry(slug: str, val: dict[str, Any]) -> dict[str, Any]:
     if v_depth not in {"short", "moderate", "deep", "unlimited"}:
         v_depth = "moderate"
     v_persona_id = str(val.get("voice_persona_id") or persona_id).strip() or "default"
+    v_roleplay_enabled = bool(val.get("voice_roleplay_enabled", False))
     v_tts_voice = str(val.get("voice_tts_voice") or "").strip()
     return {
         "label": str(val.get("label") or slug).strip(),
@@ -2970,6 +3148,7 @@ def _normalize_squad_entry(slug: str, val: dict[str, Any]) -> dict[str, Any]:
         "voice_lock_single_model": v_lock,
         "voice_memory_depth": v_depth,
         "voice_persona_id": v_persona_id,
+        "voice_roleplay_enabled": v_roleplay_enabled,
         "voice_tts_voice": v_tts_voice,
     }
 
@@ -3012,12 +3191,15 @@ def get_effective_voice_settings_for_profile(profile: dict[str, Any]) -> dict[st
         v_md = str(p.get("voice_memory_depth") or "moderate").strip().lower()
         if v_md not in {"short", "moderate", "deep", "unlimited"}:
             v_md = "moderate"
+        v_rp_on = _safe_bool(p.get("voice_roleplay_enabled"), False)
+        eff_pid = str(p.get("voice_persona_id") or p.get("persona_id") or "default").strip() or "default"
         return {
             "min_thinking_tick": lo,
             "max_thinking_tick": hi,
             "lock_single_model": locked,
             "memory_depth": v_md,
-            "persona_id": str(p.get("voice_persona_id") or p.get("persona_id") or "default").strip() or "default",
+            "persona_id": eff_pid if v_rp_on else "default",
+            "voice_roleplay_enabled": v_rp_on,
             "tts_voice": str(p.get("voice_tts_voice") or "").strip(),
             "customized": True,
         }
@@ -3033,7 +3215,8 @@ def get_effective_voice_settings_for_profile(profile: dict[str, Any]) -> dict[st
         "max_thinking_tick": hi,
         "lock_single_model": locked,
         "memory_depth": v_depth,
-        "persona_id": str(p.get("persona_id") or "default").strip() or "default",
+        "persona_id": "default",
+        "voice_roleplay_enabled": False,
         "tts_voice": "",
         "customized": False,
     }

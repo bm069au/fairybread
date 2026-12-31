@@ -342,10 +342,44 @@ DEFAULT_CARTOON_AVATAR_CONFIG: dict[str, Any] = {
     "facial_hair": "none",        # "none" | "stubble" | "beard"
 }
 
+# Grounded functional stances for Multi-AI Voice Squad seats (1-sentence cognitive roles — zero fictional roleplay)
+SQUAD_FUNCTIONAL_STANCES: dict[str, dict[str, str]] = {
+    "default": {
+        "label": "Natural Self (Default)",
+        "instruction": "Speak naturally and directly as yourself with clear, grounded conversational substance.",
+    },
+    "analyst": {
+        "label": "Analyst & Fact-Checker",
+        "instruction": "Focus on concrete facts, cause-and-effect logic, evidence, and overlooked trade-offs.",
+    },
+    "devils_advocate": {
+        "label": "Devil's Advocate / Critic",
+        "instruction": "Pressure-test assumptions, challenge groupthink respectfully, and point out hidden risks or counter-angles.",
+    },
+    "builder": {
+        "label": "Pragmatic Builder",
+        "instruction": "Focus on practical execution, clean architecture, and concrete actionable next steps.",
+    },
+    "brainstormer": {
+        "label": "Creative Brainstormer",
+        "instruction": "Bring fresh lateral angles, unexpected connections, and constructive possibilities.",
+    },
+}
+
+# Practical 1-on-1 Voice personas that LLMs execute cleanly without awkward mimicry (excludes GF/BF/flirty presets)
+PRACTICAL_SOLO_PERSONA_IDS: tuple[str, ...] = (
+    "candid",
+    "debate_partner",
+    "socratic_tutor",
+    "executive_brief",
+    "therapist_reflective",
+    "the_friend",
+)
+
 BUILTIN_VOICE_PERSONAS: dict[str, dict[str, Any]] = {
     "default": {
         "id": "default",
-        "label": "Default — Balanced, Direct & Natural",
+        "label": "Natural Self — Balanced, Direct & Grounded (Default)",
         "speaker_name": "",
         "gender": "neutral",
         "voice_hints": {"openai": "ash", "gemini": "Puck", "deepgram": "flux-cole-en", "groq": "daniel"},
@@ -359,6 +393,37 @@ BUILTIN_VOICE_PERSONAS: dict[str, dict[str, Any]] = {
             "Use your assigned Fairybread name naturally as your identity when addressed, without reciting canned bio lines. "
             "Skip filler preambles, corporate pleasantries, and hollow flattery; engage directly with the substance, logic, or humor of what the user raised. "
             "Keep spoken replies crisp, natural, and well-paced."
+        ),
+    },
+    "socratic_tutor": {
+        "id": "socratic_tutor",
+        "label": "Socratic Tutor & Coach (Step-by-Step Clarity)",
+        "speaker_name": "",
+        "gender": "neutral",
+        "voice_hints": {"openai": "sage", "gemini": "Kore", "deepgram": "flux-sienna-en", "groq": "diana"},
+        "avatar_shape": "astrolabe",
+        "avatar_palette": "emerald_holo",
+        "evolve_user_profile": True,
+        "is_builtin": True,
+        "blueprint": (
+            "Guide the user clearly step by step like a sharp, patient tutor or coach. "
+            "Break complex mechanisms into intuitive mental models, check understanding with one focused question when helpful, "
+            "and stay concise and practical without lecturing or patronizing."
+        ),
+    },
+    "executive_brief": {
+        "id": "executive_brief",
+        "label": "Executive Briefing (Ultra-Concise & High-Signal)",
+        "speaker_name": "",
+        "gender": "neutral",
+        "voice_hints": {"openai": "ash", "gemini": "Orus", "deepgram": "flux-donovan-en", "groq": "daniel"},
+        "avatar_shape": "tesseract",
+        "avatar_palette": "tulsa_cyan",
+        "evolve_user_profile": True,
+        "is_builtin": True,
+        "blueprint": (
+            "Deliver crisp, high-signal spoken answers immediately: lead with the bottom line, state the key trade-off or action in 1–2 tight sentences, "
+            "and omit all small talk, preamble, and repetition."
         ),
     },
     "candid": {
@@ -520,43 +585,43 @@ BUILTIN_VOICE_PERSONAS: dict[str, dict[str, Any]] = {
 DEFAULT_VOICE_CAST_SLOTS: list[dict[str, Any]] = [
     {
         "slot": 1,
-        "provider": "auto",
+        "provider": "xai",
         "model": "",
-        "persona_id": "normal_female",
-        "speaker_name": "Maya",
+        "persona_id": "default",
+        "speaker_name": "Nova",
         "voice_name": "coral",
         "avatar_shape": "neural_core",
         "avatar_palette": "tulsa_cyan",
     },
     {
         "slot": 2,
-        "provider": "gemini",
+        "provider": "openai",
         "model": "",
-        "persona_id": "debate_partner",
-        "speaker_name": "Marcus",
-        "voice_name": "onyx",
+        "persona_id": "default",
+        "speaker_name": "Ash",
+        "voice_name": "ash",
         "avatar_shape": "tesseract",
-        "avatar_palette": "jarvis_amber",
+        "avatar_palette": "emerald_holo",
     },
     {
         "slot": 3,
-        "provider": "deepseek",
+        "provider": "gemini",
         "model": "",
-        "persona_id": "the_friend",
-        "speaker_name": "Jack",
-        "voice_name": "ballad",
-        "avatar_shape": "torus_knot",
-        "avatar_palette": "emerald_holo",
+        "persona_id": "default",
+        "speaker_name": "Max",
+        "voice_name": "onyx",
+        "avatar_shape": "astrolabe",
+        "avatar_palette": "nebula_violet",
     },
     {
         "slot": 4,
         "provider": "",
         "model": "",
-        "persona_id": "therapist_reflective",
-        "speaker_name": "Elena",
+        "persona_id": "default",
+        "speaker_name": "",
         "voice_name": "sage",
         "avatar_shape": "mandala",
-        "avatar_palette": "nebula_violet",
+        "avatar_palette": "jarvis_amber",
     },
 ]
 
@@ -809,6 +874,8 @@ DEFAULT_VOICE_SETTINGS: dict[str, Any] = {
     "active_voice_persona": "normal_female",
     "multi_ai_voice_enabled": False,
     "multi_ai_max_volleys": 3,
+    "multi_ai_free_flow": False,
+    "multi_ai_free_flow_max_rounds": 6,
     "voice_cast_slots": [dict(s) for s in DEFAULT_VOICE_CAST_SLOTS],
     "voice_mode_presets": {k: dict(v) for k, v in DEFAULT_VOICE_MODE_PRESETS.items()},
     "custom_voice_personas": {},
@@ -1332,8 +1399,14 @@ def load_voice_settings(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
     merged["voice_memory_depth"] = v_md
     merged["voice_memory_palace_access"] = bool(raw.get("voice_memory_palace_access", True))
     merged["voice_user_profile_access"] = bool(raw.get("voice_user_profile_access", True))
-    merged["active_voice_persona"] = str(raw.get("active_voice_persona") or "normal_female").strip() or "normal_female"
+    merged["active_voice_persona"] = str(raw.get("active_voice_persona") or "default").strip() or "default"
+    merged["voice_roleplay_enabled"] = bool(raw.get("voice_roleplay_enabled", False))
     merged["multi_ai_voice_enabled"] = bool(raw.get("multi_ai_voice_enabled", False))
+    merged["multi_ai_free_flow"] = bool(raw.get("multi_ai_free_flow", False))
+    try:
+        merged["multi_ai_free_flow_max_rounds"] = max(1, min(10, int(raw.get("multi_ai_free_flow_max_rounds", 6) or 6)))
+    except (TypeError, ValueError):
+        merged["multi_ai_free_flow_max_rounds"] = 6
     try:
         merged["multi_ai_max_volleys"] = max(1, min(6, int(raw.get("multi_ai_max_volleys", 3) or 3)))
     except (TypeError, ValueError):
@@ -1536,6 +1609,7 @@ def delete_voice_mode_preset(
 
 
 _VOICE_GENDER_MAP = {
+    "ara": "female", "eve": "female", "rex": "male", "sal": "male",
     "coral": "female", "sage": "female", "nova": "female", "shimmer": "female", "marin": "female",
     "ash": "male", "ballad": "male", "verse": "male", "onyx": "male", "cedar": "male", "alloy": "neutral",
     "kore": "female", "aoede": "female", "zephyr": "female", "leda": "female",
@@ -1543,6 +1617,89 @@ _VOICE_GENDER_MAP = {
     "autumn": "female", "diana": "female", "hannah": "female",
     "austin": "male", "daniel": "male", "troy": "male",
 }
+
+_XAI_DISTINCT_VOICE_MAP = {
+    "coral": "Ara",
+    "nova": "Ara",
+    "marin": "Ara",
+    "sage": "Eve",
+    "shimmer": "Eve",
+    "kore": "Ara",
+    "aoede": "Eve",
+    "zephyr": "Ara",
+    "leda": "Eve",
+    "ash": "Rex",
+    "verse": "Rex",
+    "puck": "Rex",
+    "onyx": "Sal",
+    "ballad": "Sal",
+    "cedar": "Sal",
+    "charon": "Sal",
+    "fenrir": "Rex",
+    "orus": "Sal",
+}
+
+_GEMINI_DISTINCT_VOICE_MAP = {
+    "coral": "Aoede",
+    "nova": "Zephyr",
+    "marin": "Kore",
+    "sage": "Leda",
+    "shimmer": "Leda",
+    "ara": "Aoede",
+    "eve": "Leda",
+    "ash": "Puck",
+    "verse": "Orus",
+    "rex": "Fenrir",
+    "onyx": "Charon",
+    "ballad": "Fenrir",
+    "cedar": "Orus",
+    "sal": "Charon",
+}
+
+_GROQ_DISTINCT_VOICE_MAP = {
+    "coral": "autumn",
+    "nova": "diana",
+    "marin": "hannah",
+    "sage": "diana",
+    "shimmer": "hannah",
+    "ara": "autumn",
+    "eve": "diana",
+    "ash": "daniel",
+    "verse": "austin",
+    "rex": "troy",
+    "onyx": "daniel",
+    "ballad": "austin",
+    "cedar": "troy",
+    "sal": "daniel",
+}
+
+_DEEPGRAM_DISTINCT_VOICE_MAP = {
+    "coral": "flux-sienna-en",
+    "nova": "flux-brooke-en",
+    "marin": "flux-elise-en",
+    "sage": "flux-haley-en",
+    "shimmer": "flux-bree-en",
+    "ara": "flux-sienna-en",
+    "eve": "flux-elise-en",
+    "ash": "flux-cole-en",
+    "verse": "flux-bruce-en",
+    "rex": "flux-marcus-en",
+    "onyx": "flux-cliff-en",
+    "ballad": "flux-jack-en",
+    "cedar": "flux-wade-en",
+    "sal": "flux-conor-en",
+}
+
+
+def parse_engine_voice_spec(raw_spec: str) -> tuple[str, str]:
+    """Parse optional 'engine:voice' seat specification (e.g. 'gemini:Fenrir') into (engine, voice)."""
+    s = str(raw_spec or "").strip()
+    if ":" in s:
+        p_eng, p_v = s.split(":", 1)
+        eng_norm = normalize_tts_engine_key(p_eng)
+        if eng_norm in _VALID_ENGINES and eng_norm != "auto" and p_v.strip():
+            return eng_norm, p_v.strip()
+    return "", s
 
 
 def resolve_slot_tts_voice(
@@ -1554,20 +1711,37 @@ def resolve_slot_tts_voice(
 ) -> str:
     """Resolve an explicit slot TTS voice across engines cleanly without mutating global config."""
     eng = (engine or "auto").strip().lower()
-    ov = (voice_override or "").strip()
+    _spec_eng, ov = parse_engine_voice_spec(voice_override)
     if not ov:
         return ""
+    if _spec_eng and _spec_eng == eng:
+        return ov
     ov_low = ov.lower()
     if eng in {"auto", "openai", "openrouter"} and ov_low in _OPENAI_VOICE_IDS:
         return _OPENAI_VOICE_IDS[ov_low]
-    if eng == "xai" and ov_low in _XAI_VOICE_IDS:
-        return _XAI_VOICE_IDS[ov_low]
-    if eng == "gemini" and ov_low in _GEMINI_VOICE_IDS:
-        return _GEMINI_VOICE_IDS[ov_low]
-    if eng == "groq" and ov_low in _GROQ_VOICE_IDS:
-        return _GROQ_VOICE_IDS[ov_low]
-    if eng == "deepgram" and ov_low in _DEEPGRAM_VOICE_IDS:
-        return _DEEPGRAM_VOICE_IDS[ov_low]
+    if eng == "xai":
+        if ov_low in _XAI_VOICE_IDS:
+            return _XAI_VOICE_IDS[ov_low]
+        if ov_low in _XAI_DISTINCT_VOICE_MAP:
+            return _XAI_DISTINCT_VOICE_MAP[ov_low]
+    if eng == "gemini":
+        if ov_low in _GEMINI_VOICE_IDS:
+            return _GEMINI_VOICE_IDS[ov_low]
+        if ov_low in _GEMINI_DISTINCT_VOICE_MAP:
+            return _GEMINI_DISTINCT_VOICE_MAP[ov_low]
+    if eng == "groq":
+        if ov_low in _GROQ_VOICE_IDS:
+            return _GROQ_VOICE_IDS[ov_low]
+        if ov_low in _GROQ_DISTINCT_VOICE_MAP:
+            return _GROQ_DISTINCT_VOICE_MAP[ov_low]
+    if eng == "deepgram":
+        if ov_low in _DEEPGRAM_VOICE_IDS:
+            return _DEEPGRAM_VOICE_IDS[ov_low]
+        if ov_low in _DEEPGRAM_DISTINCT_VOICE_MAP:
+            return _DEEPGRAM_DISTINCT_VOICE_MAP[ov_low]
+    if eng == "deepseek":
+        gender_ds = _VOICE_GENDER_MAP.get(ov_low, "female")
+        return "tide" if gender_ds == "male" else "stella"
 
     # Cross-engine gender/tone fallback so distinct slots stay distinct regardless of active TTS engine
     if persona_id and persona_id in BUILTIN_VOICE_PERSONAS:
@@ -1575,6 +1749,8 @@ def resolve_slot_tts_voice(
         if hint:
             return hint
     gender = _VOICE_GENDER_MAP.get(ov_low, "female")
+    if eng == "xai":
+        return "Rex" if gender == "male" else "Ara"
     if eng == "gemini":
         return "Puck" if gender == "male" else "Aoede"
     if eng == "groq":
@@ -1719,8 +1895,14 @@ def save_voice_settings(
     current["voice_memory_depth"] = v_md
     current["voice_memory_palace_access"] = bool(current.get("voice_memory_palace_access", True))
     current["voice_user_profile_access"] = bool(current.get("voice_user_profile_access", True))
-    current["active_voice_persona"] = str(current.get("active_voice_persona") or "normal_female").strip() or "normal_female"
+    current["active_voice_persona"] = str(current.get("active_voice_persona") or "default").strip() or "default"
+    current["voice_roleplay_enabled"] = bool(current.get("voice_roleplay_enabled", False))
     current["multi_ai_voice_enabled"] = bool(current.get("multi_ai_voice_enabled", False))
+    current["multi_ai_free_flow"] = bool(current.get("multi_ai_free_flow", False))
+    try:
+        current["multi_ai_free_flow_max_rounds"] = max(1, min(10, int(current.get("multi_ai_free_flow_max_rounds", 6) or 6)))
+    except (TypeError, ValueError):
+        current["multi_ai_free_flow_max_rounds"] = 6
     try:
         current["multi_ai_max_volleys"] = max(1, min(6, int(current.get("multi_ai_max_volleys", 3) or 3)))
     except (TypeError, ValueError):
@@ -5856,6 +6038,10 @@ def speak_agent_response(
         provider_id=provider_id,
         config_path=config_path,
     )
+    _spec_eng, _spec_voice = parse_engine_voice_spec(ov_clean)
+    if _spec_eng:
+        engine = _spec_eng
+        ov_clean = _spec_voice
     if ov_clean:
         ov_xai = resolve_slot_tts_voice("xai", ov_clean, cfg, persona_id=persona_id)
         if ov_xai:
@@ -5885,7 +6071,7 @@ def speak_agent_response(
         if ov_sys:
             system_voice = ov_sys
 
-    if provider_id:
+    if provider_id and not (bool(cfg.get("multi_ai_voice_enabled", False)) and voice_source == "explicit_override"):
         try:
             _attr = get_provider_attribution(provider_id, config_path=config_path)
             _vbe = _attr.get("voice_by_engine") or {}
@@ -6003,7 +6189,16 @@ def speak_agent_response(
                         continue
                     try:
                         from xai_realtime_voice import stream_xai_tts_pcm
+                        # Send coherent multi-sentence beat over ONE WebSocket session instead of re-handshaking per sentence,
+                        # and enforce a crisp minimum pacing floor for Sal / Multi-AI group conversation so no speaker sounds sedated!
+                        eff_xai_spd = max(speed, 1.06 if str(xai_voice).lower() == "sal" else (0.98 if bool(cfg.get("multi_ai_voice_enabled", False)) else speed))
+                        xai_merged_chunks: list[str] = []
                         for ch_txt in chunks:
+                            if xai_merged_chunks and len(xai_merged_chunks[-1]) + len(ch_txt) <= 460:
+                                xai_merged_chunks[-1] = f"{xai_merged_chunks[-1]} {ch_txt}".strip()
+                            else:
+                                xai_merged_chunks.append(ch_txt)
+                        for ch_txt in xai_merged_chunks:
                             if cancel_ev.is_set():
                                 break
                             tx_txt, tx_instr = translate_expressive_cues_for_engine(
@@ -6017,7 +6212,7 @@ def speak_agent_response(
                                 api_key=xai_key,
                                 voice=xai_voice,
                                 instructions=tx_instr,
-                                speed=speed,
+                                speed=eff_xai_spd,
                                 cancel_event=cancel_ev,
                             ):
                                 if cancel_ev.is_set():
@@ -7100,6 +7295,10 @@ def start_streaming_speech(
         provider_id=provider_id,
         config_path=config_path,
     )
+    _spec_eng, _spec_voice = parse_engine_voice_spec(ov_clean)
+    if _spec_eng:
+        engine = _spec_eng
+        ov_clean = _spec_voice
     if ov_clean:
         ov_xai = resolve_slot_tts_voice("xai", ov_clean, cfg, persona_id=persona_id)
         if ov_xai:
