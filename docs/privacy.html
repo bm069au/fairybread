@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="canonical" href="https://fairybread.me/privacy.html" />
+  <title>Fairybread — Privacy Policy</title>
+  <style>
+    body { background: #0d1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; line-height: 1.65; margin: 0; padding: 32px 18px; }
+    .wrap { max-width: 860px; margin: 0 auto; background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 32px 36px; }
+    h1 { color: #58a6ff; margin-top: 0; font-size: 1.75rem; }
+    h2 { color: #79c0ff; border-bottom: 1px solid #30363d; padding-bottom: 6px; margin-top: 28px; font-size: 1.15rem; }
+    p, li { color: #c9d1d9; font-size: 0.96rem; }
+    .banner { background: #1f2937; border-left: 4px solid #58a6ff; padding: 12px 16px; border-radius: 6px; margin: 16px 0; }
+    code { background: #11161d; padding: 2px 6px; border-radius: 4px; color: #79c0ff; }
+    a { color: #58a6ff; }
+    footer { margin-top: 32px; font-size: 0.85rem; color: #8b949e; border-top: 1px solid #30363d; padding-top: 16px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Fairybread — Privacy Policy</h1>
+    <p><strong>Last Updated:</strong> 2027-01-01 &middot; <strong>Developer / Publisher:</strong> Brett Martin Moore (<a href="mailto:bm069au@gmail.com">bm069au@gmail.com</a>) &middot; <a href="https://fairybread.me">fairybread.me</a></p>
+    <div class="banner"><strong>Local-First, Zero-Telemetry Architecture:</strong> Fairybread does not create cloud accounts, sell user data, display third-party ads, or upload usage analytics, crash dumps, or telemetry to the developer.</div>
+
+    <h2>1. Local-First Data Storage</h2>
+    <ul>
+      <li><strong>100% Local Data:</strong> Your conversations, Memory Palace database (<code>memory.db</code>), Experimental Mode notes/sandbox files, uploaded attachments, generated images, and app settings remain on your device under <code>%LOCALAPPDATA%\Fairybread</code> / <code>%LOCALAPPDATA%\Palace</code> (or whichever custom local folder/drive you choose in <strong>Settings &rarr; Backup &amp; Restore</strong>).</li>
+      <li><strong>Windows DPAPI Encrypted Credentials:</strong> API keys you enter are encrypted on disk using your Windows user account's <strong>Data Protection API (DPAPI)</strong> inside <code>credentials.json</code>. Password-locked backup archives (<code>.zip</code>) protect exported keys using <strong>PBKDF2-HMAC-SHA256 + AES-256-GCM</strong>.</li>
+    </ul>
+
+    <h2>2. Third-Party AI Providers You Choose (Bring Your Own Key)</h2>
+    <p>Fairybread connects directly from your PC over HTTPS to the third-party AI API providers <strong>you</strong> explicitly configure and enable with your own API keys (for example: Google Gemini, OpenAI, Anthropic, xAI, DeepSeek, Groq, Qwen/DeepInfra, Cohere, Mistral, Cerebras, OpenRouter, Deepgram, or ElevenLabs):</p>
+    <ul>
+      <li><strong>What is sent:</strong> Only the prompt text, relevant local conversation/memory context, and any files or images you explicitly attach for that request are transmitted directly to the active providers' API endpoints.</li>
+      <li><strong>Provider Policies Apply:</strong> Once transmitted to an external AI provider, handling and retention of that API request are governed by that provider's own privacy policy and terms of service. For local Ollama models or Windows native speech/spellcheck, requests stay on your PC.</li>
+      <li><strong>You Stay in Control:</strong> You can toggle providers ON/OFF, use <strong>No-History</strong> mode, remove API keys, or edit/delete your local Memory Palace at any time.</li>
+    </ul>
+
+    <h2>3. Microphone &amp; Speech Features</h2>
+    <ul>
+      <li><strong>Microphone Access:</strong> Fairybread uses your system microphone <strong>only</strong> when you explicitly activate voice dictation or Live Voice Mode. Audio is never recorded or transmitted in the background while voice features are off.</li>
+      <li><strong>Speech Recognition &amp; Synthesis:</strong> Depending on your selected settings in <strong>Settings &rarr; Voice &amp; Audio</strong>, speech audio may be processed locally using Windows speech APIs or transmitted to your configured voice/AI provider solely to fulfill that request.</li>
+    </ul>
+
+    <h2>4. Model Catalog &amp; Pricing Sync</h2>
+    <ul>
+      <li>When enabled in <strong>Settings &rarr; General</strong>, Fairybread periodically fetches a public, static JSON file (<code>https://fairybread.me/feed/catalog.json</code>, cached locally for 6 hours) to keep supported model names and published API token rates accurate.</li>
+      <li>This request uses a standard HTTP <code>GET</code> with <code>User-Agent: Fairybread</code> and sends <strong>zero</strong> personal information, hardware IDs, API keys, or conversation data.</li>
+      <li>For builds distributed via the <strong>Microsoft Store (MSIX)</strong>, application updates are managed exclusively by the Microsoft Store.</li>
+    </ul>
+
+    <h2>5. External Agent Bridge (Local MCP)</h2>
+    <p>If you enable the optional <strong>External Agent Bridge (MCP)</strong> in Settings, Fairybread writes local configuration entries for supported desktop coding/AI apps on your machine. Nothing is shared remotely unless you run those local tools.</p>
+
+    <h2>6. Data Retention, Backups &amp; Uninstallation</h2>
+    <ul>
+      <li><strong>Deleting Data:</strong> You can delete stored files/images inside <strong>Settings &rarr; Backup &amp; Restore</strong>, delete individual discussions, or uninstall Fairybread cleanly at any time via Windows <strong>Installed apps</strong>.</li>
+      <li><strong>Clean Removal:</strong> Uninstalling Fairybread removes the installed application binaries, shortcuts, MCP registrations, and registry entries, and lets you choose whether to keep or erase local user data.</li>
+    </ul>
+
+    <h2>7. Contact</h2>
+    <p>Questions about privacy, data handling, or licensing? Email <strong>Brett Martin Moore</strong> at <a href="mailto:bm069au@gmail.com">bm069au@gmail.com</a>.</p>
+
+    <footer>
+      <a href="https://fairybread.me">Back to Fairybread.me</a> &middot; <a href="terms.html">Terms of Use</a>
+    </footer>
+  </div>
+</body>
+</html>
