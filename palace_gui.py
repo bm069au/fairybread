@@ -13682,6 +13682,14 @@ class PalaceWindow(QMainWindow):
         self.badge_display_mode = str(ui_cfg.get('badge_display_mode', 'icons_only'))
         self.active_theme = str(ui_cfg.get('theme', 'dark') or 'dark')
         self.setWindowTitle('Fairybread — Preview' if demo else 'Fairybread')
+        # Guarantee native Windows title-bar controls: minimize, maximize,
+        # restore and close remain available for the main chat window.
+        self.setWindowFlag(Qt.WindowType.WindowTitleHint, True)
+        self.setWindowFlag(Qt.WindowType.WindowSystemMenuHint, True)
+        self.setWindowFlag(Qt.WindowType.WindowMinimizeButtonHint, True)
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, True)
+        self._chat_pre_fullscreen_maximized = False
         try:
             icon = fairybread_app_qicon()
             self.setWindowIcon(icon)
@@ -13902,6 +13910,53 @@ class PalaceWindow(QMainWindow):
         self.session_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.session_list.customContextMenuRequested.connect(lambda pos: self._show_session_context_menu(self.session_list, pos))
         side.addWidget(self.session_list, 1)
+
+        self.no_history_btn = QPushButton(' History')
+        self.no_history_btn.setIcon(no_history_qicon(False))
+        self.no_history_btn.setIconSize(QSize(14, 14))
+        self.no_history_btn.setFixedHeight(26)
+        self.no_history_btn.setCheckable(True)
+        self.no_history_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.no_history_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.no_history_btn.setToolTip('History & Memory: ON by default (lit up). Click to turn OFF (RED ephemeral mode — does not save history).')
+        self.no_history_btn.setStyleSheet(
+            'QPushButton { background: transparent; color: #58a6ff; border: none; '
+            'padding: 1px 9px; text-align: left; font-weight: 700; font-size: 11px; } '
+            'QPushButton:hover { background: #1f242d; color: #93c5fd; } '
+            'QPushButton:checked { background: #1f242d; color: #ef4444; font-weight: 700; }'
+        )
+        self.no_history_btn.toggled.connect(self._on_no_history_toggled)
+        side.addWidget(self.no_history_btn)
+
+        self.memory_split_frame = QFrame()
+        self.memory_split_frame.setObjectName('memorySplitFrame')
+        self.memory_split_frame.setFixedHeight(26)
+        self.memory_split_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.memory_split_layout = QHBoxLayout(self.memory_split_frame)
+        self.memory_split_layout.setContentsMargins(0, 0, 0, 0)
+        self.memory_split_layout.setSpacing(0)
+
+        self.memory_button = QPushButton('● Memory')
+        self.memory_button.setObjectName('topIconButton')
+        self.memory_button.setFixedHeight(26)
+        self.memory_button.setCheckable(True)
+        self.memory_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.memory_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.memory_split_layout.addWidget(self.memory_button)
+
+        self.memory_split_divider = QFrame()
+        self.memory_split_divider.setObjectName('memorySplitDivider')
+        self.memory_split_divider.setFixedSize(0, 0)
+        self.memory_split_layout.addWidget(self.memory_split_divider)
+
+        self.memory_menu_btn = QPushButton('▾')
+        self.memory_menu_btn.setFixedSize(22, 26)
+        self.memory_menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.memory_split_layout.addWidget(self.memory_menu_btn)
+        self.memory_menu_btn.clicked.connect(self._show_memory_split_menu)
+        side.addWidget(self.memory_split_frame)
+
+        self._refresh_memory_split_button_style()
 
         self.manage_ais_button = QPushButton('⚙ Settings && AIs')
         self.manage_ais_button.setObjectName('settingsButton')
@@ -15443,7 +15498,7 @@ class PalaceWindow(QMainWindow):
 
     @staticmethod
     def _compute_default_window_size(screen=None) -> tuple[int, int]:
-        """Compute a spacious, monitor-aware default window size (~1480x900 on 1080p+, scaled cleanly on smaller screens)."""
+        """Compute a spacious default size proportional to available monitor geometry."""
         if screen is None and QGuiApplication is not None:
             screen = QGuiApplication.primaryScreen()
             if screen is None:
@@ -15451,8 +15506,8 @@ class PalaceWindow(QMainWindow):
                 screen = screens[0] if screens else None
         if screen is not None:
             avail = screen.availableGeometry()
-            target_w = min(1480, max(960, int(avail.width() * 0.86)))
-            target_h = min(920, max(680, int(avail.height() * 0.88)))
+            target_w = max(960, int(avail.width() * 0.86))
+            target_h = max(680, int(avail.height() * 0.88))
             target_w = min(target_w, max(640, avail.width() - 16))
             target_h = min(target_h, max(480, avail.height() - 24))
             return target_w, target_h
@@ -15602,8 +15657,23 @@ class PalaceWindow(QMainWindow):
         if reason in valid_reasons:
             self.restore_from_tray()
 
+    def _toggle_chat_fullscreen(self, checked=False):
+        """Toggle true fullscreen without losing the previous desktop state."""
+        if self.isFullScreen():
+            if getattr(self, '_chat_pre_fullscreen_maximized', False):
+                self.showMaximized()
+            else:
+                self.showNormal()
+            return
+
+        self._chat_pre_fullscreen_maximized = self.isMaximized()
+        self.showFullScreen()
+
     def restore_from_tray(self):
-        self.showNormal()
+        state = self.windowState()
+        if state & Qt.WindowState.WindowMinimized:
+            self.setWindowState(state & ~Qt.WindowState.WindowMinimized)
+        self.show()
         try:
             always_act = bool(load_ui_settings(self.config_path).get('always_activate_when_clicked', True))
         except Exception:
@@ -15983,6 +16053,30 @@ class PalaceWindow(QMainWindow):
         view_menu = menubar.addMenu('View')
         self.view_menu = view_menu
         view_menu.setToolTipsVisible(True)
+
+        self.chat_fullscreen_act = QAction('Toggle Full Screen\tF11', self)
+        self.chat_fullscreen_act.setShortcut(QKeySequence('F11'))
+        self.chat_fullscreen_act.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+        self.chat_fullscreen_act.setToolTip('Enter or leave full screen and restore the previous window state (F11)')
+        self.chat_fullscreen_act.triggered.connect(self._toggle_chat_fullscreen)
+        view_menu.addAction(self.chat_fullscreen_act)
+
+        self.chat_maximize_act = QAction('Maximize Window', self)
+        self.chat_maximize_act.setToolTip('Maximize the Fairybread window')
+        self.chat_maximize_act.triggered.connect(lambda _checked=False: self.showMaximized())
+        view_menu.addAction(self.chat_maximize_act)
+
+        self.chat_restore_act = QAction('Restore Window', self)
+        self.chat_restore_act.setToolTip('Restore the Fairybread window to its normal size')
+        self.chat_restore_act.triggered.connect(lambda _checked=False: self.showNormal())
+        view_menu.addAction(self.chat_restore_act)
+
+        self.chat_minimize_act = QAction('Minimize Window', self)
+        self.chat_minimize_act.setToolTip('Minimize the Fairybread window')
+        self.chat_minimize_act.triggered.connect(lambda _checked=False: self.showMinimized())
+        view_menu.addAction(self.chat_minimize_act)
+
+        view_menu.addSeparator()
         self.theme_menu = view_menu.addMenu('Theme')
         self.theme_menu.setToolTipsVisible(True)
         self._rebuild_theme_menu()
@@ -16177,56 +16271,22 @@ class PalaceWindow(QMainWindow):
 
         self.parked_work_btn = QPushButton('⚠ 0 Parked')
         self.parked_work_btn.setObjectName('parkedWorkButton')
-        self.parked_work_btn.setFixedHeight(24)
+        self.parked_work_btn.setFixedHeight(26)
         self.parked_work_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.parked_work_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.parked_work_btn.setToolTip('View failed or interrupted jobs safely parked in Memory Palace')
         self.parked_work_btn.clicked.connect(self.show_parked_work_dialog)
         self.parked_work_btn.hide()
-        top_dock_layout.addWidget(self.parked_work_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self.no_history_btn = QPushButton(' History')
-        self.no_history_btn.setIcon(no_history_qicon(False))
-        self.no_history_btn.setIconSize(QSize(14, 14))
-        self.no_history_btn.setFixedHeight(24)
-        self.no_history_btn.setCheckable(True)
-        self.no_history_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.no_history_btn.setToolTip('History & Memory: ON by default (lit up). Click to turn OFF (RED ephemeral mode — does not save history).')
-        self.no_history_btn.setStyleSheet(
-            'QPushButton { background: #132238; color: #58a6ff; border: 1px solid #2f81f7; '
-            'padding: 1px 9px; border-radius: 6px; font-weight: 700; font-size: 11px; } '
-            'QPushButton:hover { background: #1a2f4c; color: #93c5fd; } '
-            'QPushButton:checked { background: #2c1517; color: #ef4444; border: 1px solid #ef4444; font-weight: 700; }'
+        self.parked_work_btn.setStyleSheet(
+            'QPushButton#parkedWorkButton { background: transparent; border: none; text-align: left; '
+            'color: #e3b341; padding: 1px 9px; border-radius: 6px; font-weight: 600; font-size: 11px; } '
+            'QPushButton#parkedWorkButton:hover { background: #1f242d; color: #f0c674; }'
         )
-        self.no_history_btn.toggled.connect(self._on_no_history_toggled)
-        top_dock_layout.addWidget(self.no_history_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        if hasattr(self, 'manage_ais_button') and self.manage_ais_button is not None:
+            sidebar_parent = self.manage_ais_button.parentWidget()
+            if sidebar_parent is not None and sidebar_parent.layout() is not None:
+                sidebar_parent.layout().addWidget(self.parked_work_btn)
 
-        self.memory_split_frame = QFrame()
-        self.memory_split_frame.setObjectName('memorySplitFrame')
-        self.memory_split_frame.setFixedHeight(24)
-        self.memory_split_layout = QHBoxLayout(self.memory_split_frame)
-        self.memory_split_layout.setContentsMargins(0, 0, 0, 0)
-        self.memory_split_layout.setSpacing(0)
-
-        self.memory_button = QPushButton('● Memory')
-        self.memory_button.setObjectName('topIconButton')
-        self.memory_button.setFixedHeight(22)
-        self.memory_button.setCheckable(True)
-        self.memory_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.memory_split_layout.addWidget(self.memory_button)
-
-        self.memory_split_divider = QFrame()
-        self.memory_split_divider.setObjectName('memorySplitDivider')
-        self.memory_split_divider.setFixedSize(1, 14)
-        self.memory_split_layout.addWidget(self.memory_split_divider)
-
-        self.memory_menu_btn = QPushButton('▾')
-        self.memory_menu_btn.setFixedSize(22, 22)
-        self.memory_menu_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.memory_split_layout.addWidget(self.memory_menu_btn)
-        self.memory_menu_btn.clicked.connect(self._show_memory_split_menu)
-        top_dock_layout.addWidget(self.memory_split_frame, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self._refresh_memory_split_button_style()
         menubar.setCornerWidget(top_dock_widget, Qt.Corner.TopRightCorner)
 
         left_dock_widget = QWidget(menubar)
@@ -17229,25 +17289,20 @@ class PalaceWindow(QMainWindow):
             total, critical = 0, 0
         if total <= 0:
             btn.setVisible(False)
-            self._refresh_top_dock_geometry()
             return
         btn.setText(f'⚠ {total} Parked')
         if critical > 0:
-            btn.setStyleSheet(
-                'QPushButton { background: #3a1c1e; color: #ff8a80; border: 1px solid #dc3545; '
-                'padding: 1px 9px; border-radius: 6px; font-weight: 700; font-size: 11px; } '
-                'QPushButton:hover { background: #4e2326; color: #ffb3ac; }'
-            )
+            color, hover_color = '#ff8a80', '#ffb3ac'
             btn.setToolTip(f'{total} parked job(s) waiting ({critical} critical Fairybread bug) — click for summary')
         else:
-            btn.setStyleSheet(
-                'QPushButton { background: #342a16; color: #f0b849; border: 1px solid #d29922; '
-                'padding: 1px 9px; border-radius: 6px; font-weight: 700; font-size: 11px; } '
-                'QPushButton:hover { background: #46381d; color: #ffd070; }'
-            )
+            color, hover_color = '#e3b341', '#f0c674'
             btn.setToolTip(f'{total} parked job(s) waiting — click for summary')
+        btn.setStyleSheet(
+            'QPushButton#parkedWorkButton { background: transparent; border: none; text-align: left; '
+            f'color: {color}; padding: 1px 9px; border-radius: 6px; font-weight: 600; font-size: 11px; }} '
+            f'QPushButton#parkedWorkButton:hover {{ background: #1f242d; color: {hover_color}; }}'
+        )
         btn.setVisible(True)
-        self._refresh_top_dock_geometry()
 
     def show_parked_work_dialog(self, parent_widget: QWidget | None = None):
         """Two-step Zero-Loss Parked Work Library viewer (Summary first, Full Record on demand)."""
@@ -17422,7 +17477,7 @@ class PalaceWindow(QMainWindow):
             sum_hdr.setText(f'<b>Parked Work Library</b> ({len(rows)} item{"s" if len(rows) != 1 else ""})')
             self._refresh_parked_work_pill()
             if not rows:
-                empty_lbl = QLabel('No parked jobs waiting. The top-bar alert pill is hidden.')
+                empty_lbl = QLabel('No parked jobs waiting. The Parked Jobs row in the sidebar is hidden.')
                 empty_lbl.setStyleSheet('color:#8b949e; padding:24px; font-size:13px;')
                 cards_lay.addWidget(empty_lbl)
                 cards_lay.addStretch(1)
@@ -23281,32 +23336,31 @@ class PalaceWindow(QMainWindow):
             self.memory_button.setToolTip(
                 'Left-click opens the Shared Memory drawer. Click ▾ to switch Context Memory OFF for lean coding.'
             )
-            bg, hover_bg, fg, bd, div = '#132238', '#1a304d', '#79c0ff', '#2f81f7', '#264e82'
+            hover_bg, fg = '#1f242d', '#79c0ff'
         else:
             self.memory_button.setText('● Memory: Off')
             self.memory_button.setToolTip(
                 'Context & Personal Memory: OFF (Coder Token-Saver — Core Rules Active). '
                 'Click ▾ to turn back ON.'
             )
-            bg, hover_bg, fg, bd, div = '#241e14', '#302617', '#e3b341', '#b08828', '#6e561c'
+            hover_bg, fg = '#2b2410', '#e3b341'
         if hasattr(self, 'memory_split_frame'):
             self.memory_split_frame.setStyleSheet(
-                f'QFrame#memorySplitFrame {{ background: {bg}; border: 1px solid {bd}; border-radius: 6px; }}'
+                'QFrame#memorySplitFrame { background: transparent; border: none; }'
             )
         if hasattr(self, 'memory_split_divider'):
+            self.memory_split_divider.setFixedSize(0, 0)
             self.memory_split_divider.setStyleSheet(
-                f'QFrame#memorySplitDivider {{ background: {div}; border: none; }}'
+                'QFrame#memorySplitDivider { background: transparent; border: none; }'
             )
         self.memory_button.setStyleSheet(
             f'QPushButton {{ background: transparent; color: {fg}; border: none; '
-            'border-top-left-radius: 5px; border-bottom-left-radius: 5px; '
-            'padding: 1px 9px; font-weight: 700; font-size: 11px; } '
+            'padding: 1px 9px; text-align: left; font-weight: 700; font-size: 11px; } '
             f'QPushButton:hover {{ background: {hover_bg}; }} '
             f'QPushButton:checked {{ background: {hover_bg}; color: {fg}; }}'
         )
         self.memory_menu_btn.setStyleSheet(
             f'QPushButton {{ background: transparent; color: {fg}; border: none; '
-            'border-top-right-radius: 5px; border-bottom-right-radius: 5px; '
             'padding: 0px; font-weight: 700; font-size: 11px; } '
             f'QPushButton:hover {{ background: {hover_bg}; }}'
         )
@@ -23352,7 +23406,7 @@ class PalaceWindow(QMainWindow):
             dlg.exec()
 
         menu.addAction('Memory & Context Depth Settings…', _open_memory_settings)
-        menu.popup(self.memory_split_frame.mapToGlobal(QPoint(0, self.memory_split_frame.height())))
+        menu.popup(self.memory_split_frame.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
 
     def _apply_theme_widget_styles(self, t_dict: dict):
         is_light = _is_light_theme(t_dict)
@@ -23366,13 +23420,13 @@ class PalaceWindow(QMainWindow):
         if hasattr(self, 'conversation_title'):
             self.conversation_title.setStyleSheet(f'color: {txt_pri}; font-size: 12.5px; font-weight: 600;')
         if hasattr(self, 'no_history_btn'):
-            on_bg, on_fg, on_bd = ('#ddf4ff', '#0969da', '#54aeff') if is_light else ('#132238', '#58a6ff', '#3b82f6')
-            off_bg, off_fg, off_bd = ('#fee2e2', '#cf222e', '#ef4444') if is_light else ('#2c1517', '#ef4444', '#ef4444')
+            on_fg = '#0969da' if is_light else '#58a6ff'
+            off_fg = '#cf222e' if is_light else '#ef4444'
             self.no_history_btn.setStyleSheet(
-                f'QPushButton {{ background: {on_bg}; color: {on_fg}; border: 1px solid {on_bd}; '
-                f'padding: 4px 9px; border-radius: 6px; font-weight: 700; font-size: 11.5px; }} '
-                f'QPushButton:hover {{ border-color: {on_fg}; }} '
-                f'QPushButton:checked {{ background: {off_bg}; color: {off_fg}; border: 1px solid {off_bd}; font-weight: 700; }}'
+                f'QPushButton {{ background: transparent; color: {on_fg}; border: none; '
+                f'padding: 1px 10px; border-radius: 6px; text-align: left; font-weight: 400; font-size: 12px; }} '
+                f'QPushButton:hover, QPushButton:focus {{ background: {bg_hover}; border: none; }} '
+                f'QPushButton:checked {{ color: {off_fg}; background: transparent; border: none; }}'
             )
         if hasattr(self, 'memory_button'):
             self._refresh_memory_split_button_style()

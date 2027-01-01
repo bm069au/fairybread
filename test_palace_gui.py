@@ -233,6 +233,195 @@ class WindowTests(unittest.TestCase):
         QTest.keyClick(self.window.composer, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
         self.wait_idle()
 
+    def test_sidebar_history_memory_footer_order_and_flat_style(self):
+        win = self.window
+        parent = win.manage_ais_button.parentWidget()
+        self.assertIsNotNone(parent)
+        self.assertIs(win.no_history_btn.parentWidget(), parent)
+        self.assertIs(win.memory_split_frame.parentWidget(), parent)
+        layout = parent.layout()
+        self.assertIsNotNone(layout)
+        history_index = layout.indexOf(win.no_history_btn)
+        memory_index = layout.indexOf(win.memory_split_frame)
+        settings_index = layout.indexOf(win.manage_ais_button)
+        self.assertGreaterEqual(history_index, 0)
+        self.assertEqual(memory_index, history_index + 1)
+        self.assertEqual(settings_index, memory_index + 1)
+        self.assertEqual(win.no_history_btn.text().strip(), 'History')
+        self.assertIn('Memory', win.memory_button.text())
+        self.assertTrue(win.no_history_btn.isCheckable())
+        self.assertTrue(win.memory_button.isCheckable())
+        self.assertEqual(win.memory_split_divider.maximumWidth(), 0)
+        self.assertEqual(win.memory_split_divider.maximumHeight(), 0)
+        win._refresh_memory_split_button_style()
+        for widget in (
+            win.no_history_btn,
+            win.memory_split_frame,
+            win.memory_button,
+            win.memory_menu_btn,
+        ):
+            style = widget.styleSheet()
+            self.assertIn('border: none', style)
+            self.assertIn('background: transparent', style)
+
+    def test_sidebar_parked_jobs_footer_placement_and_refresh(self):
+        from unittest.mock import patch
+
+        win = self.window
+        btn = win.parked_work_btn
+        parent = win.manage_ais_button.parentWidget()
+        self.assertIsNotNone(parent)
+        self.assertIs(btn.parentWidget(), parent)
+        layout = parent.layout()
+        self.assertIsNotNone(layout)
+        settings_index = layout.indexOf(win.manage_ais_button)
+        self.assertGreaterEqual(settings_index, 0)
+        self.assertEqual(layout.indexOf(btn), settings_index + 1)
+        self.assertEqual(layout.indexOf(btn), layout.count() - 1)
+        self.assertEqual(btn.objectName(), 'parkedWorkButton')
+
+        with patch('parked_work_service.counts') as counts:
+            with patch.object(win, '_refresh_top_dock_geometry') as refresh_dock:
+                for total, critical in (
+                    (0, 0),
+                    (3, 0),
+                    (4, 2),
+                    (1, 0),
+                    (0, 0),
+                ):
+                    with self.subTest(total=total, critical=critical):
+                        counts.return_value = (total, critical)
+                        win._refresh_parked_work_pill()
+                        self.assertEqual(btn.isHidden(), total == 0)
+                        self.assertIs(btn.parentWidget(), parent)
+                        self.assertEqual(layout.indexOf(btn), settings_index + 1)
+                        style = btn.styleSheet()
+                        self.assertIn('background: transparent', style)
+                        self.assertIn('border: none', style)
+                        self.assertIn('text-align: left', style)
+                        self.assertNotIn('border: 1px solid', style)
+                        if total:
+                            self.assertEqual(btn.text(), f'⚠ {total} Parked')
+                            if critical:
+                                self.assertIn('#ff8a80', style)
+                                self.assertIn(f'{critical} critical', btn.toolTip())
+                            else:
+                                self.assertIn('#e3b341', style)
+                                self.assertNotIn('critical', btn.toolTip())
+                refresh_dock.assert_not_called()
+
+    def test_sidebar_history_button_synchronizes_privacy(self):
+        win = self.window
+        win.history_toggle.setChecked(True)
+        self.assertFalse(win.no_history_btn.isChecked())
+        win.no_history_btn.click()
+        self.app.processEvents()
+        self.assertTrue(win.no_history_btn.isChecked())
+        self.assertFalse(win.history_toggle.isChecked())
+        self.assertFalse(win.no_history_banner.isHidden())
+        win.no_history_btn.click()
+        self.app.processEvents()
+        self.assertFalse(win.no_history_btn.isChecked())
+        self.assertTrue(win.history_toggle.isChecked())
+        self.assertTrue(win.no_history_banner.isHidden())
+
+    def test_chat_native_window_controls_and_view_actions(self):
+        win = self.window
+        flags = win.windowFlags()
+        for flag in (
+            Qt.WindowType.WindowTitleHint,
+            Qt.WindowType.WindowSystemMenuHint,
+            Qt.WindowType.WindowMinimizeButtonHint,
+            Qt.WindowType.WindowMaximizeButtonHint,
+            Qt.WindowType.WindowCloseButtonHint,
+        ):
+            self.assertTrue(bool(flags & flag), str(flag))
+        actions = win.view_menu.actions()
+        for action in (
+            win.chat_fullscreen_act,
+            win.chat_maximize_act,
+            win.chat_restore_act,
+            win.chat_minimize_act,
+        ):
+            self.assertIn(action, actions)
+            self.assertTrue(action.isEnabled())
+        self.assertEqual(win.chat_fullscreen_act.shortcut().toString(), 'F11')
+        self.assertEqual(
+            win.chat_fullscreen_act.shortcutContext(),
+            Qt.ShortcutContext.WindowShortcut,
+        )
+
+    def test_chat_default_size_scales_on_large_monitors(self):
+        from unittest.mock import Mock
+        screen = Mock()
+        geometry = screen.availableGeometry.return_value
+        for width, height in (
+            (1920, 1080),
+            (2560, 1440),
+            (3440, 1440),
+            (3840, 2160),
+            (5120, 1440),
+        ):
+            with self.subTest(width=width, height=height):
+                geometry.width.return_value = width
+                geometry.height.return_value = height
+                actual = self.window._compute_default_window_size(screen)
+                self.assertEqual(
+                    actual,
+                    (int(width * 0.86), int(height * 0.88)),
+                )
+                self.assertLess(actual[0], width)
+                self.assertLess(actual[1], height)
+        geometry.width.return_value = 1024
+        geometry.height.return_value = 720
+        small = self.window._compute_default_window_size(screen)
+        self.assertLessEqual(small[0], 1024 - 16)
+        self.assertLessEqual(small[1], 720 - 24)
+
+    def test_chat_fullscreen_restores_previous_desktop_state(self):
+        win = self.window
+        try:
+            for maximized in (False, True):
+                with self.subTest(maximized=maximized):
+                    if maximized:
+                        win.showMaximized()
+                    else:
+                        win.showNormal()
+                    self.app.processEvents()
+                    self.assertEqual(win.isMaximized(), maximized)
+                    win.chat_fullscreen_act.trigger()
+                    self.app.processEvents()
+                    self.assertTrue(win.isFullScreen())
+                    self.assertEqual(
+                        win._chat_pre_fullscreen_maximized,
+                        maximized,
+                    )
+                    win.chat_fullscreen_act.trigger()
+                    self.app.processEvents()
+                    self.assertFalse(win.isFullScreen())
+                    self.assertEqual(win.isMaximized(), maximized)
+        finally:
+            win.showNormal()
+            self.app.processEvents()
+
+    def test_chat_tray_restore_preserves_maximized_state(self):
+        win = self.window
+        try:
+            win.showMaximized()
+            self.app.processEvents()
+            win.setWindowState(
+                win.windowState() | Qt.WindowState.WindowMinimized
+            )
+            win.hide()
+            win.restore_from_tray()
+            self.app.processEvents()
+            self.assertTrue(win.isVisible())
+            self.assertFalse(win.isMinimized())
+            self.assertTrue(win.isMaximized())
+        finally:
+            win.showNormal()
+            self.app.processEvents()
+
     def test_memory_review_panel_toggles(self):
 
         self.assertFalse(self.window.memory_panel.isVisible())
@@ -1345,7 +1534,7 @@ class WindowTests(unittest.TestCase):
         from palace_config import FAIRYBREAD_VERSION, bump_minor_letter_version
         from search_service import is_terse_patch_confirmation, parse_turn_commands
 
-        self.assertEqual(FAIRYBREAD_VERSION, '1.0.0.d')
+        self.assertEqual(FAIRYBREAD_VERSION, '1.0.0.e')
         gui_src = Path(__file__).with_name('palace_gui.py').read_text(encoding='utf-8')
         self.assertIn('Proprietary Source-Available Donationware (NOT Open Source)', gui_src)
         self.assertNotIn('open-source', gui_src.lower())
