@@ -18244,9 +18244,9 @@ class PalaceWindow(QMainWindow):
                 f'<div style="font-size:12px; color:#c9d1d9; margin:2px 0;"><b>Local Usage:</b> {usage_summary_html}</div>'
                 '<div style="font-size:11.5px; color:#94a3b8; margin-top:6px;">'
                 '<b>Model Tiers:</b> <b>Free Public Beta</b> (all v0.x builds) &bull; '
-                '<b>Core Per-Person v1.x License</b> at <b>$29 AUD per person</b> covering <b>all personal PCs</b> &bull; '
+                '<b>Core Per-Person v1.x License</b> at <b>$29 USD per person</b> covering <b>all personal PCs</b> &bull; '
                 '<b>Optional v2.0 renewal</b> for future major upgrades &bull; <b>Planned Movie Maker add-on</b>.<br>'
-                f'<a style="color:#58a6ff;" href="{buy_url}">Buy Core v1.x License ($29 AUD)</a> &nbsp;&bull;&nbsp; '
+                f'<a style="color:#58a6ff;" href="{buy_url}">Buy Core v1.x License ($29 USD)</a> &nbsp;&bull;&nbsp; '
                 f'<a style="color:#58a6ff;" href="{comm_url}">Request Free Needs-Based Community Key</a>'
                 '</div>'
             )
@@ -34798,7 +34798,7 @@ class PalaceWindow(QMainWindow):
         layout.addWidget(heading)
 
         body = QLabel(
-            'Fairybread is an independent desktop workspace with a one-time per-person v1.x license ($29 AUD — no subscription). '
+            'Fairybread is an independent desktop workspace with a one-time per-person v1.x license ($29 USD — no subscription). '
             'Paste your FB1- license key or load a .fblicense file below to unlock immediately.'
         )
         body.setWordWrap(True)
@@ -34861,7 +34861,7 @@ class PalaceWindow(QMainWindow):
         browse_btn.clicked.connect(_browse_file)
 
         links_row = QHBoxLayout()
-        buy_btn = QPushButton('Buy License ($29 AUD)')
+        buy_btn = QPushButton('Buy License ($29 USD)')
         buy_btn.clicked.connect(
             lambda: QDesktopServices.openUrl(QUrl(license_service.BUY_CORE_LICENSE_URL))
         )

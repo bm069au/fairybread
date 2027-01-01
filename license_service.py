@@ -68,6 +68,26 @@ def _resolve_public_key_b64(public_b64: str = "") -> str:
     loaded = _load_public_key_b64(get_app_install_dir())
     return str(loaded or "").strip()
 
+def _sanitize_visible_part(value: str) -> str:
+    cleaned = " ".join(str(value or "").split())
+    return cleaned.replace("[", "(").replace("]", ")").replace("|", "/")
+
+
+def _normalize_token_line(line: str) -> str:
+    stripped = line.strip()
+    matched_prefix = next((p for p in _ACCEPTED_PREFIXES if stripped.startswith(p)), "")
+    if not matched_prefix:
+        return "".join(stripped.split())
+    body = stripped[len(matched_prefix):]
+    if body.startswith("["):
+        end_idx = body.find("]-")
+        if end_idx != -1:
+            tag_inner = " ".join(body[1:end_idx].split())
+            rest = "".join(body[end_idx + 2:].split())
+            return f"{matched_prefix}[{tag_inner}]-{rest}"
+    return "".join(stripped.split())
+
+
 def _extract_token_from_text(raw_text: str) -> str:
     """Strip comments/whitespace and select the first FB1-/FBM1-/FBP1- token line."""
     raw = str(raw_text or "")
@@ -76,13 +96,15 @@ def _extract_token_from_text(raw_text: str) -> str:
         if not stripped or stripped.startswith("#"):
             continue
         if stripped.startswith(_ACCEPTED_PREFIXES):
-            return "".join(stripped.split())
-    return "".join(raw.split())
+            return _normalize_token_line(stripped)
+    return _normalize_token_line(raw)
 
 def verify_license_token(token: str, public_b64: str = "") -> dict[str, Any]:
     """Verify an Ed25519-signed Fairybread license token and return the normalized payload.
 
-    Token format: <PREFIX><base64url(payload_json)>.<base64url(ed25519_sig_raw)>
+    Token format:
+      <PREFIX>[<holder>|<email>]-<base64url(payload_json)>.<base64url(ed25519_sig_raw)>
+      (or legacy <PREFIX><base64url(payload_json)>.<base64url(ed25519_sig_raw)>)
     Accepted prefixes: FBM1- (add-on), FBP1- (product), FB1- (core v1.x).
     """
     clean_token = _extract_token_from_text(token)
@@ -94,6 +116,22 @@ def verify_license_token(token: str, public_b64: str = "") -> dict[str, Any]:
         raise ValueError(f"Unrecognized license token prefix (expected one of {_ACCEPTED_PREFIXES})")
 
     body = clean_token[len(matched_prefix):]
+    vis_holder: str | None = None
+    vis_email: str | None = None
+    if body.startswith("["):
+        end_idx = body.find("]-")
+        if end_idx == -1:
+            raise ValueError("Malformed license token (unterminated visible identity tag)")
+        tag_inner = body[1:end_idx]
+        body = body[end_idx + 2:]
+        if "|" in tag_inner:
+            h_part, e_part = tag_inner.split("|", 1)
+            vis_holder = " ".join(h_part.split())
+            vis_email = " ".join(e_part.split())
+        else:
+            vis_holder = " ".join(tag_inner.split())
+            vis_email = ""
+
     parts = body.split(".")
     if len(parts) != 2 or not parts[0] or not parts[1]:
         raise ValueError("Malformed license token (expected payload.signature)")
@@ -165,6 +203,12 @@ def verify_license_token(token: str, public_b64: str = "") -> dict[str, Any]:
             products.append(normalized)
     if not products:
         raise ValueError("License payload field 'products' cannot be empty")
+
+    if vis_holder is not None:
+        expected_holder = _sanitize_visible_part(holder)
+        expected_email = _sanitize_visible_part(email)
+        if vis_holder != expected_holder or (vis_email or "") != expected_email:
+            raise ValueError("Visible license holder/email does not match signed payload")
 
     return {
         "key_id": key_id,

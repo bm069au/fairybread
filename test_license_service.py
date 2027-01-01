@@ -175,6 +175,44 @@ class TestLicenseServiceTrialAndActivation(unittest.TestCase):
         self.assertFalse(status["is_workspace_locked"])
         self.assertEqual(status["status_bar_license_text"], "")
 
+    def test_owner_keygen_visible_identity_mint_verify_and_tamper_rejection(self) -> None:
+        import owner_keygen
+
+        token, payload = owner_keygen.mint_license_key(
+            holder="Corvin Example",
+            email="corvin.rtcm@gmail.com",
+            private_pem=self.priv_pem,
+        )
+        self.assertTrue(token.startswith("FB1-[Corvin Example|corvin.rtcm@gmail.com]-"))
+        self.assertEqual(payload["holder"], "Corvin Example")
+        self.assertEqual(payload["email"], "corvin.rtcm@gmail.com")
+
+        verified = license_service.verify_license_token(token, public_b64=self.pub_b64)
+        self.assertEqual(verified["holder"], "Corvin Example")
+        self.assertEqual(verified["email"], "corvin.rtcm@gmail.com")
+
+        # Tampering with visible name or email must fail verification
+        tampered_name = token.replace("Corvin Example", "Other Person", 1)
+        with self.assertRaises(ValueError):
+            license_service.verify_license_token(tampered_name, public_b64=self.pub_b64)
+
+        tampered_email = token.replace("corvin.rtcm@gmail.com", "other@example.com", 1)
+        with self.assertRaises(ValueError):
+            license_service.verify_license_token(tampered_email, public_b64=self.pub_b64)
+
+        # Stripping the visible tag falls back to legacy payload, OR if corrupted fails
+        broken_tag = token.replace("]-", "", 1)
+        with self.assertRaises(ValueError):
+            license_service.verify_license_token(broken_tag, public_b64=self.pub_b64)
+
+        # Activating via keyring works cleanly
+        activated = license_service.activate_license_key(
+            token,
+            public_b64=self.pub_b64,
+            store_path=self.store_path,
+        )
+        self.assertEqual(activated["holder"], "Corvin Example")
+
 class TestPalaceGuiLicenseEnforcement(unittest.TestCase):
     def setUp(self) -> None:
         self._tmpdir = tempfile.TemporaryDirectory()

@@ -35,8 +35,8 @@ Fairybread includes an automated **Experimental Mode** that gives the agents the
 Fairybread is **proprietary source-available software** (you can inspect the Python source to verify zero telemetry, Windows DPAPI vault encryption, and 100% local SQLite memory):
 
 - **14-Day Full Evaluation Trial:** Every fresh install runs unlocked for 14 days so you can test your own API keys and local Ollama models thoroughly.
-- **Personal `v1.x` License — \$29 AUD One-Time Per Person:** Covers **all personal PCs you own** (desktop + laptop) and every `v1.0–v1.99` update, verified 100% offline with an Ed25519 key (`FB1-...`). Zero monthly subscriptions, zero token markup.
-  - 📧 **Order Direct:** Email **Brett Martin Moore** at [`bm069au@gmail.com`](mailto:bm069au@gmail.com?subject=Fairybread%20v1.x%20Personal%20License%20Order%20%28%2429%20AUD%29) (or visit [**fairybread.me/#pricing**](https://fairybread.me/#pricing)).
+- **Personal `v1.x` License — \$29 USD One-Time Per Person:** Covers **all personal PCs you own** (desktop + laptop) and every `v1.0–v1.99` update, verified 100% offline with an Ed25519 key (`FB1-...`). Zero monthly subscriptions, zero token markup.
+  - 💳 **Buy Online (Instant Key):** [**Purchase Personal v1.x License ($29 USD)**](https://buy.stripe.com/8x228kbUZ1Fr2PaaMHabK00) (or visit [**fairybread.me/#pricing**](https://fairybread.me/#pricing)).
 - **Pay-What-You-Can Hardship Keys (Even \$1):** Pensioner, student, or genuinely strapped for cash? Email [`bm069au@gmail.com`](mailto:bm069au@gmail.com?subject=Fairybread%20Hardship%20Pay-What-You-Can%20License) directly and offer what you can afford.
 - **Corporate & Team Multi-Seat Licensing:** Businesses and teams can request multi-seat offline Ed25519 keys via [`bm069au@gmail.com`](mailto:bm069au@gmail.com?subject=Fairybread%20Corporate%20%26%20Team%20Multi-Seat%20License).
 
