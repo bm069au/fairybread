@@ -907,9 +907,10 @@ def execute_sandbox_tool(
                 raw_v = (query_arg or file_arg or "").strip()
                 target_ver = cur_ver
                 if raw_v:
-                    m_v = re.search(r"\b(\d+\.\d+(?:\.\d+)?[a-zA-Z]?)\b", raw_v)
+                    # Optional v prefix sits outside the group; the lookbehind stops 'v1.0.2' matching as '0.2'.
+                    m_v = re.search(r"(?<![\w.])[vV]?(\d+\.\d+(?:\.\d+)?[a-zA-Z]?)\b", raw_v)
                     if m_v:
-                        target_ver = m_v.group(1).lstrip("vV")
+                        target_ver = m_v.group(1)
                     elif any(tok in raw_v.lower() for tok in ("next", "bump", "new", "website", "auto")):
                         target_ver = bump_minor_letter_version(cur_ver)
                 if target_ver != cur_ver or raw_v:

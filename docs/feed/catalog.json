@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
-  "updated_at": "2027-01-01T08:21:04Z",
-  "latest_app_version": "1.0.1",
+  "updated_at": "2027-01-01T09:19:07Z",
+  "latest_app_version": "1.0.2",
   "release_summary": "v1.0.0.a Unified Release: Direct 1-Step xAI Grok Voice 3.0 Realtime + compiled C++ WASAPI Echo Barge-In Filter (fairybread_audio_aec.dll), Natural Human Prosody & 11-Engine Vocal Tag Translator, Full Agentic Peer-AI Voice Handoff, live $0.08/min Realtime Voice spend ticker, always-active full Tool Card + Python/C++ Auto-Tool Builder + JS/YouTube web_fetch, persistent 1480x908 window geometry, and Windows Start Menu disaster-recovery shortcuts.",
-  "download_url": "https://github.com/bm069au/fairybread/releases/download/v1.0.1/Fairybread_v1.0.1_Win_x64_Setup.exe",
+  "download_url": "https://github.com/bm069au/fairybread/releases/download/v1.0.2/Fairybread_v1.0.2_Win_x64_Setup.exe",
   "release_page_url": "https://github.com/bm069au/fairybread/releases/latest",
-  "installer_sha256": "a6e117b88871dfcb96da8ff8356a81049a4605271471d12eaa107153fac27f4e",
+  "installer_sha256": "d5055e832b8a9610a1cbf98751975fefffe66779cf5694cbb7144af032da552a",
   "model_token_rates_per_1m": {
     "gemini-4-carbon": [
       2.0,

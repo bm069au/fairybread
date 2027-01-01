@@ -539,6 +539,17 @@ make_wide(310, 150, 'Wide310x150Logo.png')
     subprocess.run([str(python_exe), "-c", script], check=True)
 
 
+def validate_msix_store_version(version: str) -> None:
+    """Raise ValueError unless version is a 4-part numeric version whose Revision is 0."""
+    parts = str(version).strip().split(".")
+    is_numeric = len(parts) == 4 and all(p.isascii() and p.isdigit() for p in parts)
+    if not is_numeric or int(parts[3]) != 0:
+        raise ValueError(
+            f"MSIX manifest Version '{version}' is not Microsoft Store compliant: it must be "
+            "Major.Minor.Build.0 (4th Revision digit must be 0). Use a 3-part "
+            "FAIRYBREAD_VERSION such as '1.0.2', without a letter suffix."
+        )
+
 def build_msix_package(
     *,
     makeappx_exe: Path,
@@ -548,6 +559,9 @@ def build_msix_package(
     private_pem: bytes,
     public_key_b64: str,
 ) -> Path:
+    # Same value written to the AppxManifest.xml Identity Version below.
+    validate_msix_store_version(FAIRYBREAD_WINDOWS_VERSION)
+
     from xml.sax.saxutils import escape as _xml_escape
 
     def _xesc(val: object) -> str:

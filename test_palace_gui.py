@@ -269,15 +269,22 @@ class WindowTests(unittest.TestCase):
 
         win = self.window
         btn = win.parked_work_btn
-        parent = win.manage_ais_button.parentWidget()
+        parent = win.no_history_btn.parentWidget()
         self.assertIsNotNone(parent)
+        self.assertIs(parent, win.manage_ais_button.parentWidget())
+        self.assertIsNotNone(btn.parentWidget())
         self.assertIs(btn.parentWidget(), parent)
+        self.assertFalse(btn.isWindow())
         layout = parent.layout()
         self.assertIsNotNone(layout)
+        parked_index = layout.indexOf(btn)
+        history_index = layout.indexOf(win.no_history_btn)
+        memory_index = layout.indexOf(win.memory_split_frame)
         settings_index = layout.indexOf(win.manage_ais_button)
-        self.assertGreaterEqual(settings_index, 0)
-        self.assertEqual(layout.indexOf(btn), settings_index + 1)
-        self.assertEqual(layout.indexOf(btn), layout.count() - 1)
+        self.assertGreaterEqual(parked_index, 0)
+        self.assertEqual(parked_index, history_index - 1)
+        self.assertGreater(memory_index, history_index)
+        self.assertGreater(settings_index, memory_index)
         self.assertEqual(btn.objectName(), 'parkedWorkButton')
 
         with patch('parked_work_service.counts') as counts:
@@ -293,8 +300,20 @@ class WindowTests(unittest.TestCase):
                         counts.return_value = (total, critical)
                         win._refresh_parked_work_pill()
                         self.assertEqual(btn.isHidden(), total == 0)
+                        self.assertIsNotNone(btn.parentWidget())
                         self.assertIs(btn.parentWidget(), parent)
-                        self.assertEqual(layout.indexOf(btn), settings_index + 1)
+                        self.assertFalse(btn.isWindow())
+                        self.assertIs(btn.window(), win.window())
+                        self.assertGreaterEqual(layout.indexOf(btn), 0)
+                        self.assertEqual(
+                            layout.indexOf(btn),
+                            layout.indexOf(win.no_history_btn) - 1,
+                        )
+                        # Check visibility relative to the sidebar even when
+                        # the offscreen test window itself has not been shown.
+                        self.assertEqual(btn.isVisibleTo(parent), total > 0)
+                        if parent.isVisible():
+                            self.assertEqual(btn.isVisible(), total > 0)
                         style = btn.styleSheet()
                         self.assertIn('background: transparent', style)
                         self.assertIn('border: none', style)
@@ -1534,13 +1553,17 @@ class WindowTests(unittest.TestCase):
         from palace_config import FAIRYBREAD_VERSION, bump_minor_letter_version
         from search_service import is_terse_patch_confirmation, parse_turn_commands
 
-        self.assertEqual(FAIRYBREAD_VERSION, '1.0.1')
+        self.assertEqual(FAIRYBREAD_VERSION, '1.0.2')
         gui_src = Path(__file__).with_name('palace_gui.py').read_text(encoding='utf-8')
         self.assertIn('Proprietary Source-Available Donationware (NOT Open Source)', gui_src)
         self.assertNotIn('open-source', gui_src.lower())
         self.assertEqual(bump_minor_letter_version('0.9.1'), '0.9.1a')
         self.assertEqual(bump_minor_letter_version('0.9.1a'), '0.9.1b')
         self.assertEqual(bump_minor_letter_version('0.9.1y'), '0.9.1z')
+        # 1.x+ three-part versions bump the numeric patch so the MSIX Revision digit stays 0
+        self.assertEqual(bump_minor_letter_version('1.0.1'), '1.0.2')
+        self.assertEqual(bump_minor_letter_version('1.0.9'), '1.0.10')
+        self.assertEqual(bump_minor_letter_version('1.2.9'), '1.2.10')
 
         self.assertTrue(parse_turn_commands('Please autopatch the experimental notice')['autopatch'])
         self.assertTrue(parse_turn_commands('apply experimental mode patches')['autopatch'])

@@ -8,8 +8,31 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from contextlib import ExitStack
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+def setUpModule():
+    """Keep failed and held test autopatches out of the user's Parked Work Library."""
+    global _parked_work_test_stack
+    import parked_work_service
+
+    with ExitStack() as stack:
+        temp_dir = stack.enter_context(
+            tempfile.TemporaryDirectory(prefix="fairybread_autopatch_")
+        )
+        parked_root = Path(temp_dir) / "parked_work"
+        parked_root.mkdir(parents=True, exist_ok=True)
+        stack.enter_context(
+            patch.dict(os.environ, {"FAIRYBREAD_PARKED_WORK_ROOT": str(parked_root)})
+        )
+        _parked_work_test_stack = stack.pop_all()
+
+
+def tearDownModule():
+    """Restore the real storage resolver before removing temporary test data."""
+    _parked_work_test_stack.close()
 
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
@@ -138,6 +161,48 @@ class PipelineAndAutopatchTests(unittest.TestCase):
             mm.assert_called_once_with(api_key="mk", model="codestral-latest")
             mc.assert_called_once_with(api_key="ck", model="gpt-oss-120b")
             mcoh.assert_called_once_with(api_key="coh", model="command-a-03-2025")
+
+    def test_version_bump_uses_numeric_patch_for_1x_semver(self):
+        from palace_config import bump_minor_letter_version
+
+        cases = [
+            # 1.x+ three-part versions bump the numeric patch
+            ("1.0.1", "1.0.2"),
+            ("1.0.9", "1.0.10"),
+            ("1.2.9", "1.2.10"),
+            ("v1.0.1", "1.0.2"),
+            # Legacy 0.x versions keep the letter-bump behavior
+            ("0.9.1", "0.9.1a"),
+            ("0.9.1a", "0.9.1b"),
+            ("0.9.1Z", "0.9.2A"),
+        ]
+        for current, expected in cases:
+            with self.subTest(current=current):
+                self.assertEqual(bump_minor_letter_version(current), expected)
+
+    def test_msix_build_rejects_nonzero_revision_before_makeappx(self):
+        import build_release
+
+        build_release.validate_msix_store_version("1.0.1.0")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            with patch.object(build_release, "FAIRYBREAD_WINDOWS_VERSION", "1.0.1.1"), \
+                 patch.object(build_release.shutil, "copytree") as mock_copytree, \
+                 patch.object(build_release.shutil, "rmtree") as mock_rmtree, \
+                 patch.object(build_release.subprocess, "run") as mock_run:
+                with self.assertRaises(ValueError):
+                    build_release.build_msix_package(
+                        makeappx_exe=tmp_dir / "makeappx.exe",
+                        app_dir=tmp_dir / "app",
+                        dist_dir=tmp_dir / "dist",
+                        venv_python=tmp_dir / "python.exe",
+                        private_pem=b"",
+                        public_key_b64="",
+                    )
+                mock_run.assert_not_called()
+                mock_copytree.assert_not_called()
+                mock_rmtree.assert_not_called()
 
     def test_openai_provider_rejects_empty_thinking_output(self):
         p = OpenAIProvider("k", model="Qwen/Qwen3.8-27B", base_url="https://example.invalid/v1", provider_name="qwen", max_tokens=4096)
@@ -4192,7 +4257,7 @@ class V092fConformanceWeatherAndIntegrityTests(unittest.TestCase):
         self.assertEqual(version_to_windows_4part("0.95"), "0.95.0.0")
         self.assertEqual(version_to_windows_4part("0.95a"), "0.95.1.0")
         self.assertEqual(version_to_windows_4part("0.95b"), "0.95.2.0")
-        self.assertEqual(FAIRYBREAD_WINDOWS_VERSION, "1.0.1.0")
+        self.assertEqual(FAIRYBREAD_WINDOWS_VERSION, "1.0.2.0")
         self.assertEqual(version_to_windows_4part("0.9.1a"), "0.9.1.1")
         self.assertFalse(DEFAULT_UI_SETTINGS["close_to_tray"])
         self.assertTrue((Path(__file__).with_name("PRIVACY.md")).is_file())
@@ -4775,8 +4840,8 @@ class V093ReleaseFeaturesTests(unittest.TestCase):
 
     def test_7_installer_iss_v093_and_update_only(self):
         iss = (Path(__file__).with_name("fairybread_setup.iss")).read_text(encoding="utf-8")
-        self.assertIn('AppDispVer "1.0.1"', iss)
-        self.assertIn('AppWinVer "1.0.1.0"', iss)
+        self.assertIn('AppDispVer "1.0.2"', iss)
+        self.assertIn('AppWinVer "1.0.2.0"', iss)
         self.assertIn("1. Update only (Recommended", iss)
         self.assertIn("/UPDATEONLY", iss)
         self.assertIn("ShouldAutoRelaunchUpdateOnly", iss)

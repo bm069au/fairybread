@@ -20,8 +20,17 @@ def _now():
 
 
 def _root():
-    from palace_config import get_palace_data_root
-    root = Path(get_palace_data_root()) / "parked_work"
+    """Resolve the journal and lease directory, allowing isolated test storage."""
+    override = os.environ.get("FAIRYBREAD_PARKED_WORK_ROOT")
+    if override is not None:
+        if not override.strip():
+            raise ValueError("FAIRYBREAD_PARKED_WORK_ROOT must not be empty")
+        root = Path(override).expanduser()
+        if not root.is_absolute():
+            raise ValueError("FAIRYBREAD_PARKED_WORK_ROOT must be an absolute path")
+    else:
+        from palace_config import get_palace_data_root
+        root = Path(get_palace_data_root()) / "parked_work"
     root.mkdir(parents=True, exist_ok=True)
     return root
 

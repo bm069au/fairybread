@@ -13911,6 +13911,23 @@ class PalaceWindow(QMainWindow):
         self.session_list.customContextMenuRequested.connect(lambda pos: self._show_session_context_menu(self.session_list, pos))
         side.addWidget(self.session_list, 1)
 
+        # Keep parked work in the sidebar immediately above History.
+        # An unparented button becomes a top-level window when shown.
+        self.parked_work_btn = QPushButton('⚠ 0 Parked', sidebar)
+        self.parked_work_btn.setObjectName('parkedWorkButton')
+        self.parked_work_btn.setFixedHeight(26)
+        self.parked_work_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.parked_work_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.parked_work_btn.setToolTip('View failed or interrupted jobs safely parked in Memory Palace')
+        self.parked_work_btn.clicked.connect(self.show_parked_work_dialog)
+        self.parked_work_btn.hide()
+        self.parked_work_btn.setStyleSheet(
+            'QPushButton#parkedWorkButton { background: transparent; border: none; text-align: left; '
+            'color: #e3b341; padding: 1px 9px; border-radius: 6px; font-weight: 600; font-size: 11px; } '
+            'QPushButton#parkedWorkButton:hover { background: #1f242d; color: #f0c674; }'
+        )
+        side.addWidget(self.parked_work_btn)
+
         self.no_history_btn = QPushButton(' History')
         self.no_history_btn.setIcon(no_history_qicon(False))
         self.no_history_btn.setIconSize(QSize(14, 14))
@@ -16268,24 +16285,6 @@ class PalaceWindow(QMainWindow):
         self.idle_switch_btn.toggled.connect(self._on_idle_switch_toggled)
         self.idle_switch_btn.hide()
         top_dock_layout.addWidget(self.idle_switch_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self.parked_work_btn = QPushButton('⚠ 0 Parked')
-        self.parked_work_btn.setObjectName('parkedWorkButton')
-        self.parked_work_btn.setFixedHeight(26)
-        self.parked_work_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.parked_work_btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.parked_work_btn.setToolTip('View failed or interrupted jobs safely parked in Memory Palace')
-        self.parked_work_btn.clicked.connect(self.show_parked_work_dialog)
-        self.parked_work_btn.hide()
-        self.parked_work_btn.setStyleSheet(
-            'QPushButton#parkedWorkButton { background: transparent; border: none; text-align: left; '
-            'color: #e3b341; padding: 1px 9px; border-radius: 6px; font-weight: 600; font-size: 11px; } '
-            'QPushButton#parkedWorkButton:hover { background: #1f242d; color: #f0c674; }'
-        )
-        if hasattr(self, 'manage_ais_button') and self.manage_ais_button is not None:
-            sidebar_parent = self.manage_ais_button.parentWidget()
-            if sidebar_parent is not None and sidebar_parent.layout() is not None:
-                sidebar_parent.layout().addWidget(self.parked_work_btn)
 
         menubar.setCornerWidget(top_dock_widget, Qt.Corner.TopRightCorner)
 

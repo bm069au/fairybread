@@ -277,7 +277,7 @@ def _resolve_default_config_path() -> Path:
 CONFIG_PATH = _resolve_default_config_path()
 
 FAIRYBREAD_BASE_VERSION = "1.0.0"
-FAIRYBREAD_VERSION = "1.0.1"
+FAIRYBREAD_VERSION = "1.0.2"
 FAIRYBREAD_WINDOWS_VERSION = version_to_windows_4part(FAIRYBREAD_VERSION)
 # Single unified Fairybread release: self-patch / developer controls are gated by in-app Access Policy switches.
 FAIRYBREAD_EDITION = "unified"
@@ -323,7 +323,12 @@ def get_model_context_window(provider_name: str, model_name: str = "") -> int:
 
 
 def bump_minor_letter_version(version_str: str = FAIRYBREAD_VERSION) -> str:
-    """Increment the minor letter suffix ('1.0.0.a' -> '1.0.0.b', '0.9.1' -> '0.9.1a' -> '0.9.1b')."""
+    """Return the next release version.
+
+    Three-part 1.x+ versions bump the numeric patch ('1.0.1' -> '1.0.2', '1.0.9' -> '1.0.10') so the
+    Windows/MSIX Revision digit stays 0. Legacy 0.x and letter-suffixed versions bump the letter
+    ('0.9.1' -> '0.9.1a' -> '0.9.1b').
+    """
     v = (version_str or FAIRYBREAD_VERSION).strip().lstrip("vV")
     if not v:
         return "1.0.0.a"
@@ -343,6 +348,12 @@ def bump_minor_letter_version(version_str: str = FAIRYBREAD_VERSION) -> str:
                 return f"{'.'.join(parts)}{sep}{next_ch}"
             return f"{clean_base}{sep}{next_ch}"
         return f"{clean_base}{sep}{chr(ord(last_ch) + 1)}"
+    semver = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", v)
+    if semver:
+        major, minor, patch = semver.groups()
+        if int(major) >= 1:
+            return f"{major}.{minor}.{int(patch) + 1}"
+        return f"{v}a"
     if v.count(".") >= 2:
         return f"{v}.a"
     return f"{v}a"
